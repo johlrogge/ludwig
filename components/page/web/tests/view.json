@@ -13,7 +13,8 @@
           "kind": "text"
         }
       ],
-      "proven": true
+      "proven": true,
+      "issue": 13
     },
     {
       "kind": "document",
@@ -28,7 +29,8 @@
           "kind": "picture"
         }
       ],
-      "proven": true
+      "proven": true,
+      "issue": null
     }
   ],
   "later": [
@@ -39,7 +41,8 @@
       "at": "21 Dec 12:04",
       "text": "Which port?",
       "files": [],
-      "proven": false
+      "proven": false,
+      "issue": null
     }
   ],
   "sessions": [
@@ -138,6 +141,19 @@
   ],
   "messages": [
     {
+      "id": 10,
+      "from": null,
+      "to": "beacon",
+      "at": "21 Dec 12:12",
+      "text": "work on #2 (Read the sensors)",
+      "files": [],
+      "taken": false,
+      "open": false,
+      "reply": null,
+      "proven": true,
+      "issue": 2
+    },
+    {
       "id": 9,
       "from": null,
       "to": "utsikt",
@@ -147,7 +163,8 @@
       "taken": false,
       "open": false,
       "reply": null,
-      "proven": true
+      "proven": true,
+      "issue": null
     },
     {
       "id": 8,
@@ -164,7 +181,8 @@
         "text": "0.1.0",
         "proven": true
       },
-      "proven": false
+      "proven": false,
+      "issue": null
     },
     {
       "id": 7,
@@ -182,7 +200,8 @@
       "taken": true,
       "open": true,
       "reply": null,
-      "proven": true
+      "proven": true,
+      "issue": 13
     }
   ],
   "repos": [
@@ -267,5 +286,137 @@
     }
   ],
   "problem": "line 9: there is no directory /projects/gone\nutsikt: no answer\nbeacon: systemctl gave MemoryMax as \"\"",
-  "sharedLimit": "20 GB"
+  "sharedLimit": "20 GB",
+  "decks": [
+    {
+      "repo": "ludwig",
+      "session": "runs",
+      "lastSeen": "21 Dec 12:11",
+      "listening": false,
+      "asking": [
+        3
+      ],
+      "forYou": 2,
+      "untaken": 0,
+      "issues": {
+        "state": "read",
+        "cards": [
+          {
+            "number": 13,
+            "title": "Overview of decks and cards",
+            "stage": {
+              "state": "doing",
+              "session": "runs"
+            },
+            "forYou": 1,
+            "waitsFor": [
+              "mdma"
+            ]
+          },
+          {
+            "number": 20,
+            "title": "Measure sessions opened by hand",
+            "stage": {
+              "state": "next"
+            },
+            "forYou": 0,
+            "waitsFor": []
+          }
+        ]
+      }
+    },
+    {
+      "repo": "utsikt",
+      "session": "runs",
+      "lastSeen": null,
+      "listening": true,
+      "asking": [],
+      "forYou": 0,
+      "untaken": 1,
+      "issues": {
+        "state": "read",
+        "cards": [
+          {
+            "number": 8,
+            "title": "Typed events",
+            "stage": {
+              "state": "next"
+            },
+            "forYou": 0,
+            "waitsFor": []
+          }
+        ]
+      }
+    },
+    {
+      "repo": "mdma",
+      "session": "runs",
+      "lastSeen": "21 Dec 12:09",
+      "listening": false,
+      "asking": [],
+      "forYou": 0,
+      "untaken": 0,
+      "issues": {
+        "state": "none",
+        "why": "no issues directory"
+      }
+    },
+    {
+      "repo": "beacon",
+      "session": "none",
+      "lastSeen": null,
+      "listening": false,
+      "asking": [],
+      "forYou": 0,
+      "untaken": 1,
+      "issues": {
+        "state": "read",
+        "cards": [
+          {
+            "number": 1,
+            "title": "Measure the memory",
+            "stage": {
+              "state": "doing",
+              "session": "none"
+            },
+            "forYou": 0,
+            "waitsFor": []
+          },
+          {
+            "number": 2,
+            "title": "Read the sensors",
+            "stage": {
+              "state": "handed",
+              "message": 10,
+              "taken": false
+            },
+            "forYou": 0,
+            "waitsFor": []
+          },
+          {
+            "number": 3,
+            "title": "Show the battery",
+            "stage": {
+              "state": "next"
+            },
+            "forYou": 0,
+            "waitsFor": []
+          }
+        ]
+      }
+    },
+    {
+      "repo": "kiosk",
+      "session": "unknown",
+      "lastSeen": null,
+      "listening": false,
+      "asking": [],
+      "forYou": 0,
+      "untaken": 0,
+      "issues": {
+        "state": "bad",
+        "problem": "issues/0007-screen.md: missing the title"
+      }
+    }
+  ]
 }
