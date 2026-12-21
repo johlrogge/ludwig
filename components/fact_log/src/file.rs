@@ -3,12 +3,12 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
-use bus::{Fact, SessionId, Source, Value};
+use bus::{Fact, Source, Subject, Value};
 use stainless_facts::{FactStore, StoreError, StreamPosition};
 
 use crate::{Log, LogError};
 
-type Store = FactStore<SessionId, Value, Source>;
+type Store = FactStore<Subject, Value, Source>;
 
 /// `facts.jsonl` in a directory. The log is locked for as long as this value lives,
 /// so there is never a second writer.

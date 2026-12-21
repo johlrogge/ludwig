@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::view::View;
-use bus::{Answer, Bus, Fact, MessageId, Refusal, Sender};
+use bus::{Answer, Bus, Fact, MessageId, Refusal, RepoName, Sender};
 use chrono::{DateTime, TimeZone, Utc};
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
@@ -63,17 +63,25 @@ impl Hub {
         }))))
     }
 
-    pub fn say(&self, sender: &Sender, text: String) -> Result<MessageId, HubError> {
-        self.send(Vec::new(), |bus, _, now| bus.say(sender, text, now))
+    pub fn say(
+        &self,
+        sender: &Sender,
+        to: Option<RepoName>,
+        text: String,
+    ) -> Result<MessageId, HubError> {
+        self.send(Vec::new(), |bus, _, now| bus.say(sender, to, text, now))
     }
 
     pub fn ask(
         &self,
         sender: &Sender,
+        to: Option<RepoName>,
         text: String,
         files: Vec<File>,
     ) -> Result<MessageId, HubError> {
-        self.send(files, |bus, files, now| bus.ask(sender, text, files, now))
+        self.send(files, |bus, files, now| {
+            bus.ask(sender, to, text, files, now)
+        })
     }
 
     pub fn show(
@@ -203,6 +211,7 @@ mod tests {
         Sender {
             id: "session-a".parse().unwrap(),
             dir: "/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
         }
     }
 
@@ -236,7 +245,7 @@ mod tests {
     fn everything_survives_a_restart() {
         let (log, files) = (MemoryLog::default(), MemoryStorage::default());
         let hub = open_with(log.clone(), files.clone());
-        let ask = |text: &str| hub.ask(&sender(), text.into(), vec![]).unwrap();
+        let ask = |text: &str| hub.ask(&sender(), None, text.into(), vec![]).unwrap();
         let (answered, put_off) = (ask("Which port?"), ask("Merge?"));
         hub.reply(answered, "5839".into()).unwrap();
         hub.later(put_off, true).unwrap();
@@ -260,7 +269,7 @@ mod tests {
             hub.file(document, 1).unwrap(),
             (FileKind::Text, b"two".to_vec())
         );
-        let next = hub.say(&sender(), "Back".into()).unwrap();
+        let next = hub.say(&sender(), None, "Back".into()).unwrap();
         assert!(next > document, "ids continue: {next}");
     }
 
@@ -274,9 +283,9 @@ mod tests {
             changed
         };
         assert!(!changed());
-        hub.say(&sender(), "Building".into()).unwrap();
+        hub.say(&sender(), None, "Building".into()).unwrap();
         assert!(changed());
-        let question = hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+        let question = hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
         assert!(changed());
         hub.later(question, true).unwrap();
         assert!(changed());
@@ -293,7 +302,7 @@ mod tests {
         let log = MemoryLog::default();
         let no_room_for_facts = open(FullLog);
         let no_room_for_files = open_with(log.clone(), FullStorage);
-        let ask = |hub: &Hub| hub.ask(&sender(), "Merge?".into(), vec![file("one")]);
+        let ask = |hub: &Hub| hub.ask(&sender(), None, "Merge?".into(), vec![file("one")]);
         assert!(matches!(
             ask(&no_room_for_facts),
             Err(HubError::Log(LogError::Broken))
@@ -313,7 +322,7 @@ mod tests {
     fn a_refused_message_stores_no_files() {
         let files = MemoryStorage::default();
         let hub = open_with(MemoryLog::default(), files.clone());
-        let refused = hub.ask(&sender(), " ".into(), vec![file("one")]);
+        let refused = hub.ask(&sender(), None, " ".into(), vec![file("one")]);
         assert!(matches!(
             refused,
             Err(HubError::Refused(Refusal::EmptyText))

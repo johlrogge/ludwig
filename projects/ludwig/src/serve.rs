@@ -85,12 +85,12 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 
 fn reply(hub: &Hub, request: Request) -> Reply {
     let posted = match request {
-        Request::Say { sender, text } => hub.say(&sender, text),
+        Request::Say { sender, text } => hub.say(&sender, None, text),
         Request::Ask {
             sender,
             text,
             files,
-        } => hub.ask(&sender, text, files),
+        } => hub.ask(&sender, None, text, files),
         Request::Show {
             sender,
             text,
@@ -128,6 +128,7 @@ mod tests {
         let sender = Sender {
             id: "session-a".parse().unwrap(),
             dir: "/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
         };
         let say = |text: &str| Request::Say {
             sender: sender.clone(),

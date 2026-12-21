@@ -19,6 +19,7 @@ fn sender() -> Sender {
     Sender {
         id: "session-a".parse().unwrap(),
         dir: "/projects/ludwig".into(),
+        repo: "ludwig".parse().unwrap(),
     }
 }
 
@@ -29,7 +30,7 @@ fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
 /// A hub with one open question, number 1.
 fn asked() -> Hub {
     let hub = open(MemoryLog::default(), MemoryStorage::default());
-    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
     hub
 }
 
@@ -37,7 +38,7 @@ fn asked() -> Hub {
 /// and a picture.
 fn shown(files: MemoryStorage) -> Hub {
     let hub = open(MemoryLog::default(), files);
-    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
     let files = [("a.html", HTML), ("b.png", PNG)].map(|(name, contents)| File {
         name: name.into(),
         contents: contents.into(),
@@ -284,7 +285,7 @@ async fn a_failed_write_is_an_error() {
     }
     let log = MemoryLog::default();
     let hub = open(log.clone(), MemoryStorage::default());
-    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
     let hub = open(FullLog(log), MemoryStorage::default());
     let response = send(&hub, post("/replies"), r#"{"item":1,"text":"Yes"}"#).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);

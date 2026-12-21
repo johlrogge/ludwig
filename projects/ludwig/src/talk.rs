@@ -12,6 +12,7 @@ use ipc::{Client, ClientError};
 
 use crate::Ctx;
 use crate::files::read_files;
+use crate::repo::repo_of;
 
 /// The exit code of `answer --no-wait` for an item that is still open.
 const STILL_OPEN: u8 = 3;
@@ -77,16 +78,16 @@ pub fn ask(
     attached: Attached,
     text: Text,
     ctx: &Ctx,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<Success, Box<dyn Error>> {
     let files = read_files(&attached.0)?;
     let client = client(ctx)?;
     let question = client.ask(sender(session)?, text.0, files)?;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
     if no_wait.0 {
-        return Ok(());
+        return Ok(Success::code(0));
     }
-    print_reply(question, wait_for_reply(&client, question)?)
+    Ok(report(question, wait_for_answer(&client, question)?)?)
 }
 
 /// Show the operator files, without a question
@@ -109,10 +110,32 @@ pub fn show(session: Session, note: Note, shown: Shown, ctx: &Ctx) -> Result<(),
 #[command]
 pub fn answer(no_wait: NoWait, item: Item, ctx: &Ctx) -> Result<Success, Box<dyn Error>> {
     let client = client(ctx)?;
-    let item = item.0;
-    let reply = match client.answer_to(item)? {
-        Answer::Closed { reply } => reply,
-        Answer::Open { later } if no_wait.0 => {
+    let answer = if no_wait.0 {
+        client.answer_to(item.0)?
+    } else {
+        wait_for_answer(&client, item.0)?
+    };
+    Ok(report(item.0, answer)?)
+}
+
+fn client(ctx: &Ctx) -> Result<Client, Box<dyn Error>> {
+    Ok(Client::new(ctx.paths.socket_address()?))
+}
+
+fn sender(session: Session) -> Result<Sender, Box<dyn Error>> {
+    let dir = std::env::current_dir()?;
+    Ok(Sender {
+        id: session.0,
+        repo: repo_of(&dir)?,
+        dir: dir.to_string_lossy().into_owned(),
+    })
+}
+
+/// Print where an item stands. Only a reply goes to stdout, so a session can tell it
+/// from a document that was read. Stderr says so when it isn't the operator's.
+fn report(item: MessageId, answer: Answer) -> io::Result<Success> {
+    let reply = match answer {
+        Answer::Open { later } => {
             let state = if later {
                 "is put off"
             } else {
@@ -121,31 +144,21 @@ pub fn answer(no_wait: NoWait, item: Item, ctx: &Ctx) -> Result<Success, Box<dyn
             eprintln!("{item} {state}");
             return Ok(Success::code(STILL_OPEN));
         }
-        Answer::Open { .. } => wait_for_reply(&client, item)?,
+        Answer::Closed { reply: None } => {
+            eprintln!("{item} was read, without a reply");
+            return Ok(Success::code(0));
+        }
+        Answer::Closed { reply: Some(reply) } => reply,
+        Answer::Answered { by, reply } => {
+            eprintln!("{item} was answered by the repo {by}, not by the operator");
+            reply
+        }
     };
-    print_reply(item, reply)?;
+    writeln!(io::stdout(), "{reply}")?;
     Ok(Success::code(0))
 }
 
-fn client(ctx: &Ctx) -> Result<Client, Box<dyn Error>> {
-    Ok(Client::new(ctx.paths.socket_address()?))
-}
-
-fn sender(session: Session) -> io::Result<Sender> {
-    let dir = std::env::current_dir()?.to_string_lossy().into_owned();
-    Ok(Sender { id: session.0, dir })
-}
-
-/// Only a reply goes to stdout, so a session can tell it from a document that was read.
-fn print_reply(item: MessageId, reply: Option<String>) -> Result<(), Box<dyn Error>> {
-    match reply {
-        Some(reply) => writeln!(io::stdout(), "{reply}")?,
-        None => eprintln!("{item} was read, without a reply"),
-    }
-    Ok(())
-}
-
-fn wait_for_reply(client: &Client, item: MessageId) -> Result<Option<String>, ClientError> {
+fn wait_for_answer(client: &Client, item: MessageId) -> Result<Answer, ClientError> {
     poll(
         || client.answer_to(item),
         || eprintln!("{item} is put off; still waiting"),
@@ -153,23 +166,23 @@ fn wait_for_reply(client: &Client, item: MessageId) -> Result<Option<String>, Cl
     )
 }
 
-/// What the item is closed with. `put_off` is called each time it is put off. Any error
-/// ends the wait, one from a daemon that went away included.
+/// The first answer that isn't open. `put_off` is called each time the item is put off.
+/// Any error ends the wait, one from a daemon that went away included.
 fn poll(
     mut answer: impl FnMut() -> Result<Answer, ClientError>,
     mut put_off: impl FnMut(),
     mut pause: impl FnMut(),
-) -> Result<Option<String>, ClientError> {
+) -> Result<Answer, ClientError> {
     let mut was_later = false;
     loop {
         match answer()? {
-            Answer::Closed { reply } => return Ok(reply),
             Answer::Open { later } => {
                 if later && !was_later {
                     put_off();
                 }
                 was_later = later;
             }
+            closed => return Ok(closed),
         }
         pause();
     }
@@ -183,16 +196,23 @@ mod tests {
 
     #[test]
     fn a_wait_ends_when_the_item_is_closed() {
-        for reply in [Some("Yes".to_owned()), None] {
+        let reply = Some("Yes".to_owned());
+        let by_repo = Answer::Answered {
+            by: "utsikt".parse().unwrap(),
+            reply: "Yes".into(),
+        };
+        for closed in [
+            Answer::Closed { reply },
+            Answer::Closed { reply: None },
+            by_repo,
+        ] {
             let open = |later| Ok(Answer::Open { later });
-            let closed = Ok(Answer::Closed {
-                reply: reply.clone(),
-            });
-            let answers = [open(false), open(true), open(true), open(false), closed];
+            let end = Ok(closed.clone());
+            let answers = [open(false), open(true), open(true), open(false), end];
             let mut answers = answers.into_iter();
             let (mut told, mut pauses) = (0, 0);
             let end = poll(|| answers.next().unwrap(), || told += 1, || pauses += 1);
-            assert_eq!(end.unwrap(), reply);
+            assert_eq!(end.unwrap(), closed);
             assert_eq!((told, pauses), (1, 4));
         }
     }

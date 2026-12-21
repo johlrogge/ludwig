@@ -4,23 +4,43 @@ use std::str::FromStr;
 use attachment::Attachment;
 use serde::{Deserialize, Serialize};
 
-/// One line of the log. Every fact is about a session: the one that spoke, or the one
-/// whose item the operator dealt with.
-pub type Fact = stainless_facts::Fact<SessionId, Value, Source>;
+use crate::RepoName;
+
+/// One line of the log.
+pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
+
+/// What a fact is about: the session that did something, or whose item the operator
+/// dealt with, or the repo that the operator wrote to. A session is a plain string in
+/// the log and a repo is an object, so lines from before repos read as sessions.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Subject {
+    Session(SessionId),
+    Repo { repo: RepoName },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", content = "v")]
 pub enum Value {
-    /// The directory the session works in.
+    /// The directory the session works in, from before repos had names of their own.
+    /// Still read, no longer written: the repo is named after the directory.
     Directory(String),
+    /// Where the session works.
+    Place { dir: String, repo: RepoName },
     Status {
         id: MessageId,
         text: String,
+        /// The repo it is for; without one it is for the operator.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<RepoName>,
     },
     Question {
         id: MessageId,
         text: String,
         files: Vec<Attachment>,
+        /// The repo it is for; without one it is for the operator.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<RepoName>,
     },
     Document {
         id: MessageId,
@@ -28,20 +48,17 @@ pub enum Value {
         text: String,
         files: Files,
     },
-    /// Closes a question or a document.
-    Reply {
-        item: MessageId,
-        text: String,
-    },
+    /// From the operator to the repo that the fact is about.
+    Message { id: MessageId, text: String },
+    /// The session has got a message to its repo.
+    Taken { message: MessageId },
+    /// From the operator, or from the session that the fact is about. Closes a question
+    /// or a document.
+    Reply { item: MessageId, text: String },
     /// Closes a document without a reply.
-    Read {
-        document: MessageId,
-    },
+    Read { document: MessageId },
     /// Puts an open item off, or takes it back.
-    Later {
-        item: MessageId,
-        later: bool,
-    },
+    Later { item: MessageId, later: bool },
 }
 
 /// The files of a document: at least one.
@@ -123,9 +140,11 @@ impl From<SessionId> for String {
 pub struct Sender {
     pub id: SessionId,
     pub dir: String,
+    /// The same for all the repo's worktrees and subdirectories.
+    pub repo: RepoName,
 }
 
-/// A status, a question or a document. One small number series, so a human can type them.
+/// A status, a question, a document or a message. One small number series, so a human can type them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct MessageId(u32);

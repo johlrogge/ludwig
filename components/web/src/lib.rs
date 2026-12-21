@@ -199,11 +199,17 @@ async fn on_blocking_thread<T: Send + 'static>(
 fn status_of(error: &HubError) -> StatusCode {
     match error {
         HubError::Refused(refusal) => match refusal {
-            Refusal::EmptyText | Refusal::NoFiles(_) | Refusal::NotADocument(_) => {
-                StatusCode::BAD_REQUEST
+            Refusal::EmptyText
+            | Refusal::NoFiles(_)
+            | Refusal::NotADocument(_)
+            | Refusal::NotAQuestion(_)
+            | Refusal::OwnMessage(_)
+            | Refusal::ForARepo(_)
+            | Refusal::NotFor { .. } => StatusCode::BAD_REQUEST,
+            Refusal::UnknownItem(_) | Refusal::UnknownMessage(_) | Refusal::UnknownFile(_) => {
+                StatusCode::NOT_FOUND
             }
-            Refusal::UnknownItem(_) | Refusal::UnknownFile(_) => StatusCode::NOT_FOUND,
-            Refusal::AlreadyClosed(_) => StatusCode::CONFLICT,
+            Refusal::AlreadyClosed(_) | Refusal::AlreadyTaken(_) => StatusCode::CONFLICT,
         },
         HubError::Unfit(_) => StatusCode::BAD_REQUEST,
         HubError::Log(_) | HubError::Files(_) => StatusCode::INTERNAL_SERVER_ERROR,

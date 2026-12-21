@@ -1,5 +1,6 @@
 mod files;
 mod paths;
+mod repo;
 mod serve;
 mod talk;
 

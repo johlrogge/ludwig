@@ -61,6 +61,7 @@ mod tests {
         Sender {
             id: "session-a".parse().unwrap(),
             dir: "/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
         }
     }
 
