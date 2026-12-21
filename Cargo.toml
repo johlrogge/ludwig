@@ -22,6 +22,8 @@ ipc = { path = "components/ipc" }
 issue = { path = "components/issue" }
 nng = "1.0"
 page = { path = "components/page" }
+repos = { path = "components/repos" }
+runner = { path = "components/runner" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
@@ -30,6 +32,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
+toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 web = { path = "components/web" }
 
 [workspace.lints.rust]

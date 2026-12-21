@@ -12,6 +12,7 @@ axum.workspace = true
 bus.workspace = true
 hub.workspace = true
 page.workspace = true
+runner.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt"] }
@@ -21,6 +22,7 @@ tokio-stream.workspace = true
 chrono.workspace = true
 fact-log.workspace = true
 file-store.workspace = true
+repos.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower = { version = "0.5", features = ["util"] }
 

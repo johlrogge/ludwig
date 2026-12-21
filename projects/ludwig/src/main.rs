@@ -2,8 +2,8 @@ mod files;
 mod inbox;
 mod paths;
 mod quote;
-mod repo;
 mod serve;
+mod sessions;
 mod talk;
 
 use std::io;
@@ -17,6 +17,7 @@ use paths::Paths;
 // Globs, because each command brings a hidden companion that `app!` needs.
 use inbox::*;
 use serve::*;
+use sessions::*;
 use talk::*;
 
 struct Ctx {
@@ -60,7 +61,7 @@ fn read_issue_files(dir: &Path) -> io::Result<Vec<(String, String)>> {
 }
 
 fn app() -> App<(), Ctx> {
-    app! { globals: pure(()), commands: [say, ask, show, answer, inbox, reply, serve, issues] }
+    app! { globals: pure(()), commands: [say, ask, show, answer, inbox, reply, start, join, stop, serve, issues] }
         .about("ludwig: coordinate Claude Code work across repos")
         .version(env!("CARGO_PKG_VERSION"))
 }
@@ -122,6 +123,12 @@ mod tests {
         assert!(app().parse(cli! { inbox --session a --no-wait }).is_ok());
         assert!(app().parse(cli! { inbox --session a --open }).is_ok());
         assert!(app().parse(cli! { reply --session a 3 "5839" }).is_ok());
+        assert!(app().parse(cli! { start utsikt }).is_ok());
+        assert!(app().parse(cli! { start utsikt --resume }).is_ok());
+        assert!(app().parse(cli! { join utsikt }).is_ok());
+        assert!(app().parse(cli! { stop utsikt }).is_ok());
+        assert!(app().parse(cli! { stop utsikt --yes }).is_ok());
+        assert!(app().parse(cli! { start "../utsikt" }).is_err());
         assert!(
             app()
                 .parse(cli! { show --session a --note "Look" "a.md" "b.png" })

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { type Browser, type EventStream, runner } from "../src/effects.ts";
-import type { Action, Request, Subject } from "../src/state.ts";
+import type { Action, Request, RunAttempt, Subject } from "../src/state.ts";
 import { sample } from "./sample.ts";
 
 const unused = () => assert.fail("not expected");
@@ -41,6 +41,12 @@ Deno.test("every request goes to its own path, and the result to its subject", a
     [{ path: "/read", body: { item: 3 } }, 3],
     [{ path: "/later", body: { item: 3, later: true } }, 3],
     [MESSAGE, "outgoing"],
+    [{ path: "/start", body: { repo: "utsikt", resume: true } }, {
+      repo: "utsikt",
+    }],
+    [{ path: "/stop", body: { repo: "utsikt", run: "run-1" } }, {
+      repo: "utsikt",
+    }],
   ];
   for (const [request, item] of requests) {
     assert.deepEqual(await sending(recorded, undefined, request), {
@@ -94,6 +100,24 @@ Deno.test("a request without a response in time is aborted and fails", async () 
   const action = await outcome;
   assert.ok(action.type === "failed");
   assert.match(action.error, /may or may not have been recorded/);
+});
+
+Deno.test("an accepted act that is expected to show is overdue after its delay", () => {
+  const attempt: RunAttempt = { act: "start", shown: false, phase: "sent" };
+  const timers: { run: () => void; delayMs: number }[] = [];
+  const actions: Action[] = [];
+  runner({
+    fetch: unused,
+    openEvents: unused,
+    later: (run, delayMs) => timers.push({ run, delayMs }),
+  })(
+    { type: "expect", repo: "utsikt", attempt, delayMs: 500 },
+    (action) => actions.push(action),
+  );
+  assert.deepEqual(timers.map(({ delayMs }) => delayMs), [500]);
+  assert.deepEqual(actions, []);
+  timers[0]!.run();
+  assert.deepEqual(actions, [{ type: "overdue", repo: "utsikt", attempt }]);
 });
 
 Deno.test("the event stream gives views, and tells when it drops", () => {

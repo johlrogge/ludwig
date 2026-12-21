@@ -12,4 +12,6 @@ What a repo gets, and from where. Copied by hand for now; #4 (bootstrap a repo) 
 | `KICKOFF.md` | nothing | what the repo's first session needs to know |
 | `devenv.nix`, `devenv.yaml`, `justfile`, `.gitignore` | written for the project | `just` has at least `check`, `test`, `lint` and `issues` |
 
+`templates/repos.toml` is not for a repo but for the operator: a copy in `~/.config/ludwig/` lists the repos that Ludwig starts sessions for.
+
 What is specific to a project goes in its own documents, never in the agents.

@@ -1,38 +1,68 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-/// Where the daemon's files are, by the XDG base directory rules.
+use runner::Instance;
+
+/// Where the daemon's files and the operator's settings are, by the XDG base directory rules.
 pub struct Paths {
+    home: Option<PathBuf>,
+    config: Option<PathBuf>,
     data: Option<PathBuf>,
     runtime: Option<PathBuf>,
 }
 
+/// Which place is unknown.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PathError {
     #[error("set XDG_DATA_HOME or HOME to an absolute path: the log and the files are kept there")]
-    NoData,
+    Data,
     #[error("set XDG_RUNTIME_DIR to an absolute path: the daemon's socket is there")]
-    NoRuntime,
+    Runtime,
+    #[error("set XDG_CONFIG_HOME or HOME to an absolute path: the list of repos is there")]
+    Config,
 }
 
 impl Paths {
     pub fn from_env(var: impl Fn(&str) -> Option<OsString>) -> Self {
         // An empty or relative path counts as unset, as XDG asks.
         let dir = |name| var(name).map(PathBuf::from).filter(|p| p.is_absolute());
+        let home = dir("HOME");
+        let in_home = |sub: &str| home.as_ref().map(|home| home.join(sub));
         Self {
-            data: dir("XDG_DATA_HOME").or_else(|| Some(dir("HOME")?.join(".local/share"))),
+            data: dir("XDG_DATA_HOME").or_else(|| in_home(".local/share")),
+            config: dir("XDG_CONFIG_HOME").or_else(|| in_home(".config")),
             runtime: dir("XDG_RUNTIME_DIR"),
+            home,
         }
     }
 
     pub fn data_dir(&self) -> Result<PathBuf, PathError> {
-        let data = self.data.as_ref().ok_or(PathError::NoData)?;
+        let data = self.data.as_ref().ok_or(PathError::Data)?;
         Ok(data.join("ludwig"))
     }
 
     pub fn socket_address(&self) -> Result<String, PathError> {
-        let runtime = self.runtime.as_ref().ok_or(PathError::NoRuntime)?;
-        Ok(format!("ipc://{}", runtime.join("ludwig.sock").display()))
+        let socket = self.runtime()?.join("ludwig.sock");
+        Ok(format!("ipc://{}", socket.display()))
+    }
+
+    /// The operator's list of repos.
+    pub fn repos_file(&self) -> Result<PathBuf, PathError> {
+        let config = self.config.as_ref().ok_or(PathError::Config)?;
+        Ok(config.join("ludwig/repos.toml"))
+    }
+
+    pub fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    /// Which Ludwig this is: the daemon and the commands that go with it agree.
+    pub fn instance(&self) -> Result<Instance, PathError> {
+        Ok(Instance::new(&self.data_dir()?, self.runtime()?))
+    }
+
+    fn runtime(&self) -> Result<&Path, PathError> {
+        self.runtime.as_deref().ok_or(PathError::Runtime)
     }
 }
 
@@ -59,6 +89,22 @@ mod tests {
             paths.socket_address(),
             Ok("ipc:///run/user/1/ludwig.sock".into())
         );
+        assert_eq!(
+            paths.repos_file(),
+            Ok("/home/j/.config/ludwig/repos.toml".into())
+        );
+    }
+
+    #[test]
+    fn a_ludwig_on_other_directories_is_another_one() {
+        let of = |data, runtime| {
+            let vars = [("XDG_DATA_HOME", data), ("XDG_RUNTIME_DIR", runtime)];
+            paths(&[&vars[..], &[("HOME", "/home/j")]].concat()).instance()
+        };
+        let real = of("/home/j/.local/share", "/run/user/1");
+        assert_eq!(of("", "/run/user/1"), real, "the default is the same place");
+        assert_eq!(of("/home/j/.local/share/", "/run/user/1/"), real);
+        assert_ne!(of("/tmp/a", "/tmp/b"), real);
     }
 
     #[test]
@@ -71,7 +117,8 @@ mod tests {
 
     #[test]
     fn missing_directories_are_errors() {
-        assert_eq!(paths(&[]).data_dir(), Err(PathError::NoData));
-        assert_eq!(paths(&[]).socket_address(), Err(PathError::NoRuntime));
+        assert_eq!(paths(&[]).data_dir(), Err(PathError::Data));
+        assert_eq!(paths(&[]).socket_address(), Err(PathError::Runtime));
+        assert_eq!(paths(&[]).repos_file(), Err(PathError::Config));
     }
 }

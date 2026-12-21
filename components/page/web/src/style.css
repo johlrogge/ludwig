@@ -100,7 +100,12 @@ h2 {
 }
 
 [data-connection="lost"]
-  :is(.sessions, .history, .messages li > :is(.sent, .content, .quote)) {
+  :is(
+    .sessions,
+    .history,
+    .repos .about,
+    .messages li > :is(.sent, .content, .quote)
+  ) {
   opacity: 0.6;
 }
 
@@ -121,6 +126,7 @@ h2 {
 .dir,
 .empty,
 .hint,
+.note,
 .reply-label {
   color: var(--muted);
 }
@@ -128,6 +134,8 @@ h2 {
 .at,
 .dir,
 .hint,
+.note,
+.join,
 .count,
 .untaken,
 label {
@@ -201,6 +209,59 @@ img {
   gap: 0.75rem;
   align-items: start;
   justify-content: space-between;
+}
+
+/* The buttons beside what they are about, or below it when there is no room. */
+.repos li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem 0.75rem;
+  align-items: start;
+}
+
+.about {
+  flex: 1 1 22rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.repos .acts {
+  gap: 0.5rem;
+  margin-top: 0;
+}
+
+.repos .error {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+/* One problem a line. */
+.repos > .error {
+  margin: 0.375rem 0;
+  white-space: pre-line;
+}
+
+.question {
+  flex: 1 1 100%;
+  padding: 0.375rem 0.5rem;
+  background: var(--ask-bg);
+  border-left: 0.25rem solid var(--ask-line);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.failed {
+  color: var(--bad);
+}
+
+/* One click selects it all, ready to copy. */
+.command {
+  padding: 0.0625rem 0.25rem;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  font-family: ui-monospace, monospace;
+  user-select: all;
 }
 
 /* Side by side when there is room, else the repo above the message. */
@@ -285,10 +346,15 @@ button {
 }
 
 /* `:where` keeps this weaker than `button:disabled`. */
-:is(.putOff, .takeBack, :where(.messages) .reply) {
+:is(.putOff, .takeBack, :where(.messages) .reply, :where(.repos button)) {
   flex: none;
   background: transparent;
   color: var(--action);
+}
+
+.stop {
+  color: var(--bad);
+  border-color: var(--bad);
 }
 
 button:disabled {
@@ -322,6 +388,7 @@ li {
 }
 
 .count,
+.doubt,
 .untaken {
   color: var(--ask-line);
   font-weight: 600;
@@ -329,6 +396,7 @@ li {
 
 @media (prefers-color-scheme: light) {
   .count,
+  .doubt,
   .untaken {
     color: #8a5200;
   }

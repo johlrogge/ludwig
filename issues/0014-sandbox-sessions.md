@@ -27,3 +27,7 @@ A logged-in Claude Code session in the sandbox has not been tried.
 - **The Nix daemon's socket:** needed to enter a devenv, and lets a session build and download packages.
 - **Git:** worktrees inside the repo work. Pushing stays impossible, since the keys aren't there.
 - **Memory:** a cgroup per session could also cap what it uses, and shows what it uses.
+
+## Correction to the trial
+
+The Nix daemon's socket was reachable in the trial, and Joakim is a trusted Nix user, which amounts to root. A sandbox with that socket isn't one. The design in `docs/start-sessions.md` puts an untrusted proxy in front of it, and gives each session a network of its own.

@@ -1,0 +1,145 @@
+//! All that the page shows: the contract is `components/page/web/src/api.ts`.
+
+use std::fmt::Display;
+
+use bus::view::show_time;
+use bus::{Bus, RepoName};
+use chrono::TimeZone;
+use runner::{Run, RunId, TOTAL_MEMORY};
+use serde::Serialize;
+
+use crate::runs::{Known, Runs};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    #[serde(flatten)]
+    pub bus: bus::view::View,
+    /// The repos Ludwig starts sessions for, in the operator's order, and then others whose
+    /// session still runs.
+    pub managed: Vec<Managed>,
+    /// What is wrong with that list or with reading what runs, one thing a line.
+    pub problem: Option<String>,
+    /// The most memory all sessions may use together.
+    pub shared_limit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Managed {
+    pub name: RepoName,
+    pub dir: String,
+    pub limit: String,
+    /// Whether the repo is on the operator's list.
+    pub listed: bool,
+    /// Whether the run is the last one known, because the latest look at it failed.
+    pub stale: bool,
+    pub run: RunView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum RunView {
+    /// It was never read.
+    Unknown,
+    Stopped,
+    Running {
+        id: RunId,
+        since: String,
+        memory: String,
+        processes: usize,
+        join: String,
+    },
+    LeftBehind {
+        processes: usize,
+    },
+    Failed {
+        at: Option<String>,
+        why: String,
+    },
+}
+
+impl View {
+    pub(crate) fn of<Z: TimeZone>(bus: &Bus, runs: &Runs, zone: &Z) -> Self
+    where
+        Z::Offset: Display,
+    {
+        Self {
+            bus: bus.view(zone),
+            managed: runs.known.iter().map(|k| managed(k, zone)).collect(),
+            problem: runs.problem(),
+            shared_limit: TOTAL_MEMORY.to_string(),
+        }
+    }
+}
+
+fn managed<Z: TimeZone>(known: &Known, zone: &Z) -> Managed
+where
+    Z::Offset: Display,
+{
+    let listed = known.listed.as_ref();
+    // What runs may be from before the list was changed.
+    let (dir, limit) = match &known.run {
+        Some(Run::Running { dir, limit, .. }) => (Some(dir), Some(limit)),
+        _ => (listed.map(|r| &r.dir), listed.map(|r| &r.memory)),
+    };
+    let run = known.run.as_ref();
+    Managed {
+        name: known.name.clone(),
+        dir: dir.map_or_else(String::new, |dir| dir.display().to_string()),
+        limit: limit.map_or_else(String::new, ToString::to_string),
+        listed: listed.is_some(),
+        stale: known.stale,
+        run: run.map_or(RunView::Unknown, |run| run_view(&known.name, run, zone)),
+    }
+}
+
+fn run_view<Z: TimeZone>(repo: &RepoName, run: &Run, zone: &Z) -> RunView
+where
+    Z::Offset: Display,
+{
+    match run {
+        Run::Stopped => RunView::Stopped,
+        Run::Running {
+            id, since, usage, ..
+        } => RunView::Running {
+            id: id.clone(),
+            since: show_time(*since, zone),
+            memory: usage.memory.rounded().to_string(),
+            processes: usage.processes,
+            join: format!("ludwig join {}", quoted(repo)),
+        },
+        Run::LeftBehind { processes } => RunView::LeftBehind {
+            processes: *processes,
+        },
+        Run::Failed { at, why } => RunView::Failed {
+            at: at.map(|at| show_time(at, zone)),
+            why: why.to_string(),
+        },
+    }
+}
+
+/// The name as one word in a shell.
+fn quoted(repo: &RepoName) -> String {
+    let name = repo.to_string();
+    let plain = |c: char| c.is_alphanumeric() || "-_.".contains(c);
+    if name.chars().all(plain) && !name.starts_with('-') {
+        return name;
+    }
+    format!("'{}'", name.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_name_is_one_word_in_the_command_to_join() {
+        for (name, word) in [
+            ("utsikt", "utsikt"),
+            ("my repo", "'my repo'"),
+            ("it's; ls", r"'it'\''s; ls'"),
+        ] {
+            assert_eq!(quoted(&name.parse().unwrap()), word);
+        }
+    }
+}

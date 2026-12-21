@@ -5,11 +5,16 @@ use bus::{Answer, MessageId, RepoName, Sender};
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
 use nng::{Error, Protocol, Socket};
+use runner::{Conversation, RunId};
 
-use crate::{Inbox, MAX_MESSAGE, Reply, Request, Sent};
+use crate::{Inbox, MAX_MESSAGE, Reply, Request, RunNow, Sent};
 
-/// Replies are immediate, so this only bounds a daemon that hangs.
+/// Most replies are immediate, so this only bounds a daemon that hangs.
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What needs systemd takes as long as the daemon gives systemd, and may wait for another
+/// start.
+const SYSTEMD_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -123,22 +128,47 @@ impl Client {
         }
     }
 
-    fn request(&self, request: &Request) -> Result<Reply, ClientError> {
-        let request = serde_json::to_vec(request).expect("a request is plain data");
-        self.exchange(&request)
+    /// Start the session of a repo on the operator's list.
+    pub fn start(&self, repo: RepoName, conversation: Conversation) -> Result<(), ClientError> {
+        let request = Request::Start { repo, conversation };
+        done(self.request_within(SYSTEMD_TIMEOUT, &request)?)
     }
 
-    pub(crate) fn exchange(&self, request: &[u8]) -> Result<Reply, ClientError> {
+    /// Begin to end this run, and never a newer one. It is gone once [`run`](Self::run) says
+    /// so.
+    pub fn stop(&self, repo: RepoName, run: RunId) -> Result<(), ClientError> {
+        let request = Request::Stop { repo, run };
+        done(self.request_within(SYSTEMD_TIMEOUT, &request)?)
+    }
+
+    /// What Ludwig runs for the repo now.
+    pub fn run(&self, repo: RepoName) -> Result<RunNow, ClientError> {
+        match self.request_within(SYSTEMD_TIMEOUT, &Request::Run(repo))? {
+            Reply::Run(run) => Ok(run),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    fn request(&self, request: &Request) -> Result<Reply, ClientError> {
+        self.request_within(TIMEOUT, request)
+    }
+
+    fn request_within(&self, limit: Duration, request: &Request) -> Result<Reply, ClientError> {
+        let request = serde_json::to_vec(request).expect("a request is plain data");
+        self.exchange(limit, &request)
+    }
+
+    pub(crate) fn exchange(&self, limit: Duration, request: &[u8]) -> Result<Reply, ClientError> {
         if request.len() > MAX_MESSAGE {
             return Err(ClientError::TooLarge);
         }
-        let socket = self.connect()?;
+        let socket = self.connect(limit)?;
         socket.send(request).map_err(|(_, e)| lost(e))?;
         let reply = socket.recv().map_err(lost)?;
         serde_json::from_slice(&reply).map_err(|e| ClientError::Unexpected(e.to_string()))
     }
 
-    fn connect(&self) -> Result<Socket, ClientError> {
+    fn connect(&self, limit: Duration) -> Result<Socket, ClientError> {
         let socket = Socket::new(Protocol::Req0).map_err(ClientError::Transport)?;
         // NNG would otherwise send the request again after a lost connection, and a
         // question could be recorded twice.
@@ -146,7 +176,7 @@ impl Client {
             .set_opt::<ResendTime>(None)
             .and_then(|()| socket.set_opt::<RecvMaxSize>(MAX_MESSAGE))
             .and_then(|()| socket.set_opt::<SendTimeout>(Some(TIMEOUT)))
-            .and_then(|()| socket.set_opt::<RecvTimeout>(Some(TIMEOUT)))
+            .and_then(|()| socket.set_opt::<RecvTimeout>(Some(limit)))
             .map_err(ClientError::Transport)?;
         socket.dial(&self.address).map_err(|e| match e {
             Error::ConnectionRefused | Error::EntryNotFound => ClientError::NotRunning,

@@ -12,7 +12,7 @@ Joakim's tool for coordinating Claude Code work across his repos: a bus (agents 
 
 - Rust for the daemon and CLI, with `stainless-facts` (fact log), `hicli` (CLI) and `nng` (transport).
 - The page is TypeScript on our own view layer, started here: views are data, typed `h()`, no JSX. Prior art: MDMA's ADR-068.
-- State lives in `~/.local/share/ludwig` (`$XDG_DATA_HOME`); the socket in `$XDG_RUNTIME_DIR`.
+- State lives in `~/.local/share/ludwig` (`$XDG_DATA_HOME`); the sockets in `$XDG_RUNTIME_DIR`; the list of repos that Ludwig starts sessions for in `~/.config/ludwig/repos.toml` (`$XDG_CONFIG_HOME`), read when the daemon starts.
 
 ## Layout
 
@@ -23,11 +23,13 @@ Joakim's tool for coordinating Claude Code work across his repos: a bus (agents 
 
 Work goes through `just` recipes, the same for humans and agents: `just check`, `just test`, `just lint`, `just issues`, `just serve`. Outside the devenv shell: `devenv shell -- just check`. A new recurring task gets a recipe.
 
-Entering the devenv shell starts the daemon and its page, http://127.0.0.1:5839/, as a background process; it does not for agents or in a worktree. `devenv processes restart ludwig` puts new code to use, `devenv processes logs ludwig` shows its output and `devenv down` stops it. Agents never start or restart it themselves. For trying things out: `just serve --port N`, with `XDG_DATA_HOME` and `XDG_RUNTIME_DIR` in temporary directories.
+Entering the devenv shell starts the daemon and its page, http://127.0.0.1:5839/, as a background process; it does not for agents or in a worktree. `devenv processes restart ludwig` puts new code to use, `devenv processes logs ludwig` shows its output and `devenv down` stops it. Agents never start or restart it themselves. For trying things out: `just serve --port N`, with `XDG_DATA_HOME`, `XDG_RUNTIME_DIR` and `XDG_CONFIG_HOME` in temporary directories. Such a daemon has systemd units of its own and can't reach the real one's, but `ludwig` inside a session that it starts talks to the real daemon.
 
 A session uses `ludwig say "…"` for a status and `ludwig ask "…"` for a question he answers on the page. `--file <path>` attaches a text file or a picture to a question, and `ludwig show <path>… --note "…"` shows him files without one. If the wait is cut off, `ludwig answer <id>` resumes it.
 
 Repos write to each other by name, the name of the main checkout's directory. `ludwig ask --to <repo> "…"` and `ludwig say --to <repo> "…"` send a question or a message, which waits until a session of that repo takes it; `ludwig answer <id>` works for these questions too. An answer from Joakim is printed as it is; one from a repo starts with a line that says so, and is indented. `ludwig inbox` waits for the next message to this repo, prints it and takes it: the first line says whether it is from the operator or from a repo, and what they wrote is indented. `--no-wait` exits with 3 if there is nothing, and `ludwig inbox --open` lists what was taken but has no reply yet: questions, and messages from Joakim. `ludwig reply <id> "…"` replies to either.
+
+`ludwig start <repo>` starts a session in the background for a repo on the list, `--resume` with its latest conversation. `ludwig join <repo>` shows it in a terminal, where Ctrl+\ leaves it running, and `ludwig stop <repo>` ends it with everything it started: it says first what that is, and asks, or takes `--yes` where there is no terminal to ask in. They run as systemd user units, so they live on when the daemon restarts. Never start a real session to try something out: it costs money.
 
 Tools are added to `devenv.nix`, never installed imperatively.
 

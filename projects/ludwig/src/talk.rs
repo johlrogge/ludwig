@@ -9,11 +9,11 @@ use std::time::Duration;
 use bus::{Answer, MessageId, RepoName, Sender, SessionId};
 use hicli::{Arg, Success, command};
 use ipc::{Client, ClientError, Sent};
+use repos::repo_of;
 
 use crate::Ctx;
 use crate::files::read_files;
 use crate::quote::{author, quote};
-use crate::repo::repo_of;
 
 /// The exit code of `--no-wait` when there is nothing yet.
 pub const STILL_OPEN: u8 = 3;

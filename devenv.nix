@@ -13,6 +13,7 @@
     pkgs.cmake # nng-sys builds the NNG C library
     pkgs.esbuild # TypeScript to JS for the web page, per file
     pkgs.deno # type check and tests for the web page
+    pkgs.dtach # holds the terminal of a session that Ludwig starts
   ];
 
   # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.

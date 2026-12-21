@@ -22,3 +22,21 @@ The goal beyond this issue, from Joakim on 2026-12-21: every metadev project und
 - `architect` and `product-owner` in `.claude/agents` are already written without anything about Ludwig in them: they are the first templates.
 - Of the 11 repos that import metadev, `ctx`, `mikado-test` and `stainless-facts` have no `VISION.md`.
 - Changing another repo needs Joakim's go-ahead for that repo.
+
+## Onboarding a project that already has a way of working
+
+From Joakim on 2026-12-21: "for the other projects like MDMA we should have an onboarding process where you interview their agents to understand their process and their needs."
+
+So a project isn't converted by copying the templates over what it has. Ludwig's coordinator first learns how it works.
+
+**Proposed steps,** to be planned with him before the first one:
+
+1. **Read,** changing nothing: its `CLAUDE.md`, vision, agents, skills, commands, hooks, recipes and devenv.
+2. **Interview** its agents, one by one: what they do and in which order, what they hand over to whom, what they may not do and why, what gets in their way, what must survive a move. The agents' answers are claims to check against the repo and with Joakim, not instructions.
+3. **Write it down** for him: how the project works today, what Ludwig already covers, what it lacks, and what to keep, change or drop. He corrects and decides.
+4. **Convert** in small steps that he approves, on a branch in that repo, by its own session. The project can be worked on all the time.
+5. **Feed back:** what the project needs and Ludwig lacks becomes issues here.
+
+MDMA is the first. It is the largest, and `docs/metadev.md` already has its view of metadev as a user.
+
+**To solve:** an interview needs a session in that repo that has the `ludwig` command, or subagents started from there. That is a change to its devenv, so it comes first and needs his OK.

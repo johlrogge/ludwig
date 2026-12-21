@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # Start sessions from Ludwig
@@ -25,3 +25,9 @@ Joakim added on 2026-12-21: Ludwig should also start the devenv shells, and the 
 - Who answers Claude Code's permission prompts when nobody watches the terminal.
 - How many may run at once, given the memory they take.
 - Identity, from Joakim on 2026-12-21: "maybe we can solve identity with ludwig spawning sub shells with a topic per subshell. The subshell can emit on the topic. Perhaps with some identity so that injection is not possible." So Ludwig hands each session it starts a secret, and the daemon accepts messages on that session's topic only with it. It has a limit: programs running as the same user can read each other's environment, so this stops mistakes and injected text posing as someone else, not a hostile program. A sandbox per session closes that, see #14 (isolate the sessions Ludwig starts), and with a socket per session no secret is needed.
+
+## Plan
+
+Slice 1 (start, see, join and stop) was approved by Joakim on 2026-12-21, and is done. Its loose ends are in #18.
+
+In `docs/start-sessions.md`, in three slices: start, see, join and stop; then isolation (#14); then messages that start sessions.
