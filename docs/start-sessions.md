@@ -92,7 +92,7 @@ Each repo gets **a home of its own**, `~/.local/share/ludwig/homes/<repo>`, moun
 - `pasta` is not installed, so this is **[untested]**. The fallback is no network at all plus a small HTTPS proxy.
 
 ### 6. A socket per session
-One started session per repo, so one socket per repo: `$XDG_RUNTIME_DIR/ludwig/<repo>/ludwig.sock`. In the sandbox it appears where the CLI already looks. A `say` got through with no network, and again after the daemon was restarted, because the directory is mounted and not the socket file **[tested]**.
+One started session per repo, so one socket per repo: `$XDG_RUNTIME_DIR/ludwig-<key>/doors/<repo>/ludwig.sock`, where the key tells one Ludwig from another. In the sandbox it appears where the CLI already looks. A `say` got through with no network, and again after the daemon was restarted, because the directory is mounted and not the socket file **[tested]**.
 
 - **`ipc`:** today `NextMessage`, `Unanswered` and `AnswerTo` carry no sender, so any session can take another repo's messages or read its answers. Change `Request` to `Call { from: Sender, what: Request }` and drop the repo arguments. The check then has one place.
 - **`Door`:** `Shared` or `Of(RepoName)`, one `Server` each. It turns a claimed `Sender` into a `Speaker`, the only thing `Hub` and `Bus` accept. A repo's door refuses another repo's name, and a session id known from another repo.
@@ -145,7 +145,7 @@ One started session per repo, so one socket per repo: `$XDG_RUNTIME_DIR/ludwig/<
 |---|---|---|
 | A. `repos` and `runner` with systemd | 1 | `Repo`, `Run`, `Units` |
 | B. hub, web, page, CLI | 1 | builds on `Run` with `MemoryUnits`; view field `managed: [{ name, run, waiting }]` |
-| C. `Call`, `Door`, `Speaker`, `Source::Started`, files over the socket | 2 | needs nothing from D; every door listens at `<runtime>/ludwig/<repo>/ludwig.sock` |
+| C. `Call`, `Door`, `Speaker`, `Source::Started`, files over the socket | 2 | needs nothing from D; every door listens at `<runtime>/ludwig-<key>/doors/<repo>/ludwig.sock` |
 | D. `sandbox`, Nix proxy, `pasta`, probe recipe | 2 | mounts that directory; uses `Repo.read` |
 | E. waking on a message, hooks, sessions he opened | 3 | after B and C |
 
@@ -182,6 +182,12 @@ A and B can run in parallel once the types are agreed, and so can C and D.
 - `devenv shell` from an empty home through the Nix guard took about 6 s, with everything in the store already. Nix says `trusted: false`. `just check` and `just test`, a commit and `git worktree add` work.
 - `socat` splits the command it runs by its own rules: the guard has to be a script or a program of its own.
 - Claude Code runs. Joakim logged in once, by opening the address in his own browser and pasting the code back. After a full stop, a fresh start in the same home answered a question without a new login. Not tried: whether the login still holds after days, when it has to renew itself.
+
+**Found while building slice 2, on 2026-12-21:**
+
+- `pasta` alone leaves the host's other addresses open, such as docker's 172.17.0.1: a service that listens on every address was reached there. Routes don't close that, since a datagram from a socket bound to the interface goes round them. A packet filter in the sandbox's network does (`nftables`). It has the addresses from when the session started.
+- `devenv` and `just` write in `XDG_RUNTIME_DIR`, so that is a directory of the sandbox's own, with a link to the socket in the read-only door.
+- A connection to a Ludwig socket that closes without a word jams that socket until the daemon restarts. A session can do that to its own door only.
 
 **Before slice 2** (add `passt` to `devenv.nix`)
 

@@ -1,0 +1,383 @@
+//! What a session that Ludwig starts can see and reach: its repo, a home of its own, the
+//! tools of its devenv, what the operator's list gives it, and the network outside this
+//! computer.
+//!
+//! Around the session is bubblewrap, for what it sees; around that pasta, for a network of
+//! its own; and beside them the guard in front of the Nix daemon. [`Sandboxes`] looks at the
+//! host and prepares the places, and [`arguments`](bubble::arguments) decides what is mounted.
+
+mod bubble;
+mod guard;
+mod network;
+mod place;
+
+use std::ffi::{OsStr, OsString};
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use program::{CallError, Missing, Program, call};
+use repos::{Private, PrivateError, Repo};
+
+use bubble::{Host, Seen};
+use network::Addresses;
+use place::{private_dir, real_dir, real_dirs, unless_missing};
+
+/// How long the sandbox may take to be tried out before a session starts in it.
+const TRY_LIMIT: Duration = Duration::from_secs(30);
+
+/// Runs in pasta's network, where it may still change that: closes it and then runs its
+/// arguments. `$1` is nft and `$2` the filter.
+const CLOSED: &str = r#"printf '%s' "$2" | "$1" -f - || exit 1
+shift 2
+"$@"
+exit $?
+"#;
+
+/// The programs that set up a sandbox, and the one that enters a repo's tools in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tools {
+    pasta: Program,
+    nft: Program,
+    bwrap: Program,
+    socat: Program,
+    nix: Program,
+    devenv: Program,
+}
+
+impl Tools {
+    /// `path` is the daemon's `PATH`.
+    pub fn find(path: &OsStr) -> Self {
+        let find = |name| Program::find(name, path);
+        Self {
+            pasta: find("pasta"),
+            nft: find("nft"),
+            bwrap: find("bwrap"),
+            socat: find("socat"),
+            nix: find("nix"),
+            devenv: find("devenv"),
+        }
+    }
+
+    pub fn missing(&self) -> Option<Missing> {
+        let Self {
+            pasta,
+            nft,
+            bwrap,
+            socat,
+            nix,
+            devenv,
+        } = self;
+        let all = [pasta, nft, bwrap, socat, nix, devenv];
+        all.into_iter().find_map(|program| program.path().err())
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SandboxError {
+    #[error(transparent)]
+    Missing(#[from] Missing),
+    #[error(transparent)]
+    Private(#[from] PrivateError),
+    #[error("the ludwig daemon has no HOME, and a session's home is put in its place")]
+    NoHome,
+    #[error("cannot prepare the sandbox: {0}")]
+    Prepare(#[from] io::Error),
+    #[error("{} is no directory: a session needs the repo's main checkout", .0.display())]
+    NoMainCheckout(PathBuf),
+    #[error("{name} is {}, which can't be seen from a sandbox", .path.display())]
+    Hidden { name: &'static str, path: PathBuf },
+    #[error("the sandbox does not start: {0}")]
+    Broken(CallError),
+}
+
+/// The places of one repo, which nothing else uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Places {
+    /// The home of its sessions, which lasts.
+    pub home: PathBuf,
+    /// Where the socket is through which its sessions reach Ludwig.
+    pub door: PathBuf,
+    /// For the guard in front of the Nix daemon.
+    pub guard: PathBuf,
+}
+
+/// Makes the sandboxes of one Ludwig.
+pub struct Sandboxes {
+    tools: Tools,
+    private: Private,
+    /// The operator's home. A session's own is mounted in its place.
+    home: Option<PathBuf>,
+    /// The directory of the `ludwig` program, and not the program: a rebuild replaces that.
+    ludwig: PathBuf,
+}
+
+impl Sandboxes {
+    pub fn new(tools: Tools, private: Private, home: Option<PathBuf>, ludwig: PathBuf) -> Self {
+        Self {
+            tools,
+            private,
+            home,
+            ludwig,
+        }
+    }
+
+    pub fn tools(&self) -> &Tools {
+        &self.tools
+    }
+
+    /// Everything that a sandbox for the repo needs, tried out. An error means that no
+    /// session may start.
+    pub fn prepare(&self, repo: &Repo, places: Places) -> Result<Sandbox, SandboxError> {
+        if let Some(missing) = self.tools.missing() {
+            return Err(missing.into());
+        }
+        let home = self.home.as_deref().ok_or(SandboxError::NoHome)?;
+        let dir = self.private.resolve(&repo.dir)?;
+        let read = repo.read.iter().map(|dir| self.private.resolve(dir));
+        let read = read.collect::<Result<Vec<_>, _>>()?;
+        let seen = Seen {
+            hooks: hooks(&dir)?,
+            dir,
+            read,
+            ludwig: self.ludwig.canonicalize()?,
+            places,
+        };
+        private_dir(&seen.places.home)?;
+        private_dir(&seen.places.door)?;
+        guard::prepare(&seen.places.guard, self.tools.nix.path()?)?;
+        for mounted in seen.mounts().map(|(dir, _)| dir) {
+            if let Ok(below) = mounted.strip_prefix(home) {
+                real_dirs(&seen.places.home, below)?;
+            }
+        }
+        introduce(&seen.places.home, git_identity)?;
+
+        let sandbox = Sandbox {
+            around: self.around(&seen, &host(home)?)?,
+            devenv: visible("devenv", self.tools.devenv.path()?)?,
+            told: seen.told(),
+        };
+        let version = [sandbox.devenv(), OsStr::new("version")];
+        let [first, rest @ ..] = &sandbox.command(version)[..] else {
+            unreachable!("a command has a program");
+        };
+        call(Command::new(first).args(rest), TRY_LIMIT).map_err(SandboxError::Broken)?;
+        Ok(sandbox)
+    }
+
+    /// What goes before a command that is to run in the sandbox.
+    fn around(&self, seen: &Seen, host: &Host) -> Result<Vec<OsString>, SandboxError> {
+        let tools = &self.tools;
+        let devenv = visible("devenv", tools.devenv.path()?)?;
+        let mut args: Vec<OsString> = ["/bin/sh", "-c", guard::GUARDED].map(Into::into).into();
+        args.push(seen.places.guard.clone().into());
+        args.push(tools.socat.path()?.into());
+        // The operator's environment ends here: what sets the sandbox up can be looked at
+        // from inside.
+        args.extend(["env", "-i"].map(Into::into));
+        args.push(tools.pasta.path()?.into());
+        // No port leads from the sandbox to the host or back.
+        args.extend(["--config-net", "--no-map-gw", "--quiet"].map(Into::into));
+        args.extend(["-t", "none", "-u", "none", "-T", "none", "-U", "none"].map(Into::into));
+        args.extend(["--", "/bin/sh", "-c", CLOSED, "closed"].map(Into::into));
+        args.push(tools.nft.path()?.into());
+        args.push(host.addresses.filter().into());
+        args.push(tools.bwrap.path()?.into());
+        args.extend(bubble::arguments(seen, host, &devenv));
+        Ok(args)
+    }
+}
+
+/// A sandbox that works, for one session.
+#[derive(Debug)]
+pub struct Sandbox {
+    around: Vec<OsString>,
+    devenv: PathBuf,
+    told: String,
+}
+
+impl Sandbox {
+    /// A command line that runs this one in the sandbox.
+    pub fn command<S: Into<OsString>>(&self, inside: impl IntoIterator<Item = S>) -> Vec<OsString> {
+        let inside = inside.into_iter().map(Into::into);
+        self.around.iter().cloned().chain(inside).collect()
+    }
+
+    /// The program that enters the repo's tools.
+    pub fn devenv(&self) -> &OsStr {
+        self.devenv.as_os_str()
+    }
+
+    /// What the session must know about where it is.
+    pub fn told(&self) -> &str {
+        &self.told
+    }
+}
+
+/// The directory of the repo's git hooks, which the operator's own git runs. One that is
+/// missing is made, or else the session could make it.
+fn hooks(repo: &Path) -> Result<Option<PathBuf>, SandboxError> {
+    let git = repo.join(".git");
+    match unless_missing(fs::symlink_metadata(&git))? {
+        None => Ok(None),
+        Some(found) if found.is_dir() => {
+            let hooks = git.join("hooks");
+            real_dir(&hooks)?;
+            Ok(Some(hooks))
+        }
+        Some(_) => Err(SandboxError::NoMainCheckout(git)),
+    }
+}
+
+/// Where a program is really, if that is in a directory that every sandbox has.
+fn visible(name: &'static str, path: &Path) -> Result<PathBuf, SandboxError> {
+    let path = path.canonicalize()?;
+    if ["/nix", "/usr"].iter().any(|dir| path.starts_with(dir)) {
+        return Ok(path);
+    }
+    Err(SandboxError::Hidden { name, path })
+}
+
+fn host(home: &Path) -> io::Result<Host> {
+    let own = fs::metadata("/proc/self")?;
+    let (uid, gid) = (own.uid(), own.gid());
+    let passwd = fs::read_to_string("/etc/passwd")?;
+    let link = |name: &str| {
+        let path = Path::new("/").join(name);
+        fs::read_link(&path).ok().map(|to| (path, to))
+    };
+    Ok(Host {
+        user: user(&passwd, uid).unwrap_or_else(|| uid.to_string()),
+        uid,
+        gid,
+        home: home.to_owned(),
+        links: ["bin", "sbin", "lib", "lib64"]
+            .into_iter()
+            .filter_map(link)
+            .collect(),
+        addresses: Addresses::read()?,
+    })
+}
+
+fn user(passwd: &str, uid: u32) -> Option<String> {
+    let mut users = passwd.lines().map(|line| line.split(':'));
+    users.find_map(|mut user| {
+        let name = user.next()?;
+        (user.nth(1)?.parse() == Ok(uid)).then(|| name.to_owned())
+    })
+}
+
+/// Give a home without git settings the name and address for its commits, and no more of
+/// the operator's settings.
+fn introduce(home: &Path, identity: impl Fn(&str) -> Option<String>) -> io::Result<()> {
+    let file = home.join(".gitconfig");
+    if unless_missing(fs::symlink_metadata(&file))?.is_some() {
+        return Ok(());
+    }
+    let quoted = |text: String| text.replace('\\', r"\\").replace('"', "\\\"");
+    let line = |key| identity(key).map(|value| format!("\t{key} = \"{}\"\n", quoted(value)));
+    let lines: String = ["name", "email"].into_iter().filter_map(line).collect();
+    match lines.is_empty() {
+        true => Ok(()),
+        false => fs::write(file, format!("[user]\n{lines}")),
+    }
+}
+
+/// Not finding one is no reason not to start: git says itself what it misses.
+fn git_identity(key: &str) -> Option<String> {
+    const LIMIT: Duration = Duration::from_secs(5);
+    let mut git = Command::new("git");
+    git.args(["config", "--global", "--get", &format!("user.{key}")]);
+    let value = call(&mut git, LIMIT).ok()?;
+    Some(value.trim().to_owned()).filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn hooks_are_made_but_never_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = |name: &str| {
+            let dir = root.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            dir
+        };
+        assert_eq!(hooks(&repo("no-git")).unwrap(), None);
+        let plain = repo("plain");
+        fs::create_dir(plain.join(".git")).unwrap();
+        let made = plain.join(".git/hooks");
+        assert_eq!(hooks(&plain).unwrap(), Some(made.clone()));
+        assert!(made.is_dir());
+
+        fs::remove_dir(&made).unwrap();
+        symlink(root.path(), &made).unwrap();
+        assert!(hooks(&plain).is_err());
+        let worktree = repo("worktree");
+        fs::write(worktree.join(".git"), "gitdir: /elsewhere").unwrap();
+        let error = hooks(&worktree).unwrap_err().to_string();
+        assert!(error.contains("main checkout"), "{error}");
+        let linked = repo("linked");
+        symlink(plain.join(".git"), linked.join(".git")).unwrap();
+        assert!(hooks(&linked).is_err());
+    }
+
+    #[test]
+    fn a_missing_program_is_named_before_anything_is_made() {
+        let root = tempfile::tempdir().unwrap();
+        let tools = Tools::find(OsStr::new("/no/such/directory"));
+        let home = root.path().to_owned();
+        let private = Private::new(None, []);
+        let sandboxes = Sandboxes::new(tools, private, Some(home.clone()), home.clone());
+        let repo = Repo {
+            name: "utsikt".parse().unwrap(),
+            dir: home.clone(),
+            read: vec![],
+            memory: repos::Bytes::gb(8),
+        };
+        let places = Places {
+            home: home.join("home"),
+            door: home.join("door"),
+            guard: home.join("guard"),
+        };
+        let error = sandboxes.prepare(&repo, places).unwrap_err();
+        let expected = "pasta is not on the PATH of the ludwig daemon";
+        assert_eq!(error.to_string(), expected);
+        assert_eq!(fs::read_dir(home).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_program_in_the_operators_home_is_not_seen() {
+        let root = tempfile::tempdir().unwrap();
+        let error = visible("devenv", root.path()).unwrap_err().to_string();
+        assert!(error.starts_with("devenv is /"), "{error}");
+        assert!(visible("env", Path::new("/usr/bin/env")).is_ok());
+    }
+
+    #[test]
+    fn a_new_home_gets_the_name_for_commits_and_keeps_what_it_has() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(".gitconfig");
+        introduce(home.path(), |_| None).unwrap();
+        assert!(!file.exists());
+        let identity = |key: &str| (key == "name").then(|| r#"Nan "N" \ette"#.to_owned());
+        introduce(home.path(), identity).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert_eq!(text, "[user]\n\tname = \"Nan \\\"N\\\" \\\\ette\"\n");
+        introduce(home.path(), |_| Some("other".into())).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+
+    #[test]
+    fn a_user_is_found_by_its_number() {
+        let passwd = "root:x:0:0::/root:/bin/sh\nnannette:x:1000:1000::/home/n:/bin/zsh\n";
+        assert_eq!(user(passwd, 1000).as_deref(), Some("nannette"));
+        assert_eq!(user(passwd, 100), None);
+    }
+}

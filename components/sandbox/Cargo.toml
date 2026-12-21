@@ -1,0 +1,18 @@
+[package]
+name = "sandbox"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "What a session that Ludwig starts can see and reach"
+
+[dependencies]
+program.workspace = true
+repos.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

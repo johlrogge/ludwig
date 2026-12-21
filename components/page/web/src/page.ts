@@ -80,8 +80,9 @@ const RUN_ACTS: Readonly<Record<RunAct, { label: string; busy: string }>> = {
   stop: { label: "Stop", busy: "Stopping…" },
 };
 
-const NOT_ISOLATED = "Sessions started here are not isolated yet: " +
-  "they can do whatever a session you open in a terminal can.";
+const NOT_ISOLATED =
+  "Not isolated: it can reach your files, your keys and this page. " +
+  "To isolate it, stop it and start it again.";
 
 const STALE = "This is the last that was known: the latest look at it failed.";
 
@@ -139,12 +140,12 @@ function waiting(state: State, { waiting }: Data): View<Action> {
 }
 
 function waitingItem(item: Item, work: Work): View<Action> {
-  const { id, session, at, kind } = item;
+  const { id, session, proven, at, kind } = item;
   const { box, acts } = KINDS[kind];
   return h(
     "article",
     { key: id, class: "item" },
-    byline(session, at),
+    byline(sender(session, proven), at),
     h("div", { id: `item-${id}`, class: "content" }, content(item)),
     answerBox(id, box, acts, work),
   );
@@ -253,7 +254,7 @@ function repos(
       h(
         "p",
         { class: "note" },
-        `${NOT_ISOLATED} Together they may use ${sharedLimit} of memory.`,
+        `Together the sessions may use ${sharedLimit} of memory.`,
       ),
       problem === null
         ? null
@@ -326,7 +327,7 @@ function startButtons(
 
 type Running = Extract<Run, { state: "running" }>;
 
-function runState(run: Run, limit: string): View<Action>[] {
+function runState(run: Run, limit: string): (View<Action> | null)[] {
   switch (run.state) {
     case "unknown":
       return [h("p", { class: "doubt" }, "Not known: this wasn't read yet.")];
@@ -347,6 +348,7 @@ function runState(run: Run, limit: string): View<Action>[] {
           "Join it in any terminal: ",
           h("span", { class: "command" }, run.join),
         ),
+        run.isolated ? null : h("p", { class: "doubt" }, NOT_ISOLATED),
       ];
     case "leftBehind":
       return [
@@ -435,7 +437,12 @@ function laterItem(item: Item, work: Work): View<Action> {
     h(
       "div",
       { class: "put-off" },
-      h("div", {}, byline(item.session, item.at), content(item)),
+      h(
+        "div",
+        {},
+        byline(sender(item.session, item.proven), item.at),
+        content(item),
+      ),
       actButton(item.id, ["takeBack", "Take back"], work),
     ),
     failure(work),
@@ -659,14 +666,14 @@ function messages(state: State, { messages }: Data): View<Action> {
 }
 
 function message(message: Message, work: Work): View<Action> {
-  const { id, from, to, at, taken, open, reply } = message;
+  const { id, from, proven, to, at, taken, open, reply } = message;
   return h(
     "li",
     { key: id },
     h(
       "div",
       { class: "sent" },
-      byline(`${party(from)} to ${party(to)}`, at),
+      byline([...sender(party(from), proven), ` to ${party(to)}`], at),
       taken ? null : h("p", { class: "untaken" }, "Not taken yet"),
     ),
     h("div", { id: `item-${id}`, class: "content" }, content(message)),
@@ -677,11 +684,13 @@ function message(message: Message, work: Work): View<Action> {
   );
 }
 
-function messageReply({ from, at, text }: MessageReply): View<Action> {
+function messageReply(
+  { from, proven, at, text }: MessageReply,
+): View<Action> {
   return h(
     "div",
     { class: "quote" },
-    byline(party(from), at),
+    byline(sender(party(from), proven), at),
     h("p", { class: "text" }, text),
   );
 }
@@ -724,11 +733,22 @@ function outcome({ kind, reply }: HistoryEntry): View<Action> | null {
   return kind === "document" ? h("p", { class: "quote" }, "Read") : null;
 }
 
-function byline(session: string, at: string): View<Action> {
+/** Who something is from, and whether that is only what they say themselves. */
+function sender(name: string, proven: boolean): View<Action>[] {
+  return [
+    name,
+    ...(proven ? [] : [h("span", { class: "claimed" }, " (not verified)")]),
+  ];
+}
+
+function byline(
+  who: View<Action> | readonly View<Action>[],
+  at: string,
+): View<Action> {
   return h(
     "p",
     { class: "byline" },
-    h("span", { class: "session" }, session),
+    h("span", { class: "session" }, who),
     " ",
     h("span", { class: "at" }, at),
   );

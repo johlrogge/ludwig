@@ -42,6 +42,13 @@ impl MemoryUnits {
         }
     }
 
+    /// The repo's session is from before there were sandboxes.
+    pub fn is_not_isolated(&self, repo: &RepoName) {
+        if let Some(Run::Running { isolated, .. }) = self.state().runs.get_mut(&repo.to_string()) {
+            *isolated = false;
+        }
+    }
+
     /// This is what became of the repo's session.
     pub fn becomes(&self, repo: &RepoName, run: Run) {
         self.state().runs.insert(repo.to_string(), run);
@@ -84,6 +91,7 @@ impl Units for MemoryUnits {
             usage: Usage::default(),
             dir: repo.dir.clone(),
             limit: repo.memory,
+            isolated: true,
         };
         state.runs.insert(repo.name.to_string(), run);
         Ok(())

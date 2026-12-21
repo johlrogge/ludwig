@@ -10,6 +10,8 @@ pub struct Runs {
     pub ludwig: String,
     /// What is wrong for as long as the daemon runs.
     lasting: Vec<String>,
+    /// What is wrong with the repos' own doors.
+    pub doors: Vec<String>,
     /// What went wrong at the latest look.
     latest: Vec<String>,
 }
@@ -37,6 +39,7 @@ impl Runs {
             known: known.collect(),
             ludwig: runner.ludwig().display().to_string(),
             lasting,
+            doors: Vec::new(),
             latest: Vec::new(),
         }
     }
@@ -77,6 +80,7 @@ impl Runs {
     }
 
     pub fn problems(&self) -> impl Iterator<Item = String> {
-        self.lasting.iter().chain(&self.latest).cloned()
+        let now = self.doors.iter().chain(&self.latest);
+        self.lasting.iter().chain(now).cloned()
     }
 }
