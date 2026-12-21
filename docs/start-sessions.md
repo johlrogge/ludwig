@@ -92,7 +92,7 @@ Each repo gets **a home of its own**, `~/.local/share/ludwig/homes/<repo>`, moun
 - `pasta` is not installed, so this is **[untested]**. The fallback is no network at all plus a small HTTPS proxy.
 
 ### 6. A socket per session
-One started session per repo, so one socket per repo: `$XDG_RUNTIME_DIR/ludwig/<repo>/ludwig.sock`. In the sandbox it appears where the CLI already looks. A `say` got through with no network, and again after the daemon was restarted, because the directory is mounted and not the socket file **[tested]**.
+One started session per repo, so one socket per repo: `$XDG_RUNTIME_DIR/ludwig-<key>/doors/<repo>/ludwig.sock`, where the key tells one Ludwig from another. In the sandbox it appears where the CLI already looks. A `say` got through with no network, and again after the daemon was restarted, because the directory is mounted and not the socket file **[tested]**.
 
 - **`ipc`:** today `NextMessage`, `Unanswered` and `AnswerTo` carry no sender, so any session can take another repo's messages or read its answers. Change `Request` to `Call { from: Sender, what: Request }` and drop the repo arguments. The check then has one place.
 - **`Door`:** `Shared` or `Of(RepoName)`, one `Server` each. It turns a claimed `Sender` into a `Speaker`, the only thing `Hub` and `Bus` accept. A repo's door refuses another repo's name, and a session id known from another repo.
@@ -145,7 +145,7 @@ One started session per repo, so one socket per repo: `$XDG_RUNTIME_DIR/ludwig/<
 |---|---|---|
 | A. `repos` and `runner` with systemd | 1 | `Repo`, `Run`, `Units` |
 | B. hub, web, page, CLI | 1 | builds on `Run` with `MemoryUnits`; view field `managed: [{ name, run, waiting }]` |
-| C. `Call`, `Door`, `Speaker`, `Source::Started`, files over the socket | 2 | needs nothing from D; every door listens at `<runtime>/ludwig/<repo>/ludwig.sock` |
+| C. `Call`, `Door`, `Speaker`, `Source::Started`, files over the socket | 2 | needs nothing from D; every door listens at `<runtime>/ludwig-<key>/doors/<repo>/ludwig.sock` |
 | D. `sandbox`, Nix proxy, `pasta`, probe recipe | 2 | mounts that directory; uses `Repo.read` |
 | E. waking on a message, hooks, sessions he opened | 3 | after B and C |
 
