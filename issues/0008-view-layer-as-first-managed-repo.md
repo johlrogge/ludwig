@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # Make the view layer the first repo Ludwig manages
