@@ -62,14 +62,22 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Waiting for you: 2",
     ],
     ["mdma 21 Dec 12:09", "No status yet", "/home/nannette/projects/mdma"],
-    ["You to utsikt 21 Dec 12:10", "Not taken yet", "Start with the README"],
     [
-      "mdma to ludwig 21 Dec 12:09",
+      "You to repo utsikt 21 Dec 12:10",
+      "Not taken yet",
+      "Start with the README",
+    ],
+    [
+      "repo mdma to repo ludwig 21 Dec 12:09",
       "Which version runs?",
-      "ludwig 21 Dec 12:11",
+      "repo ludwig 21 Dec 12:11",
       "0.1.0",
     ],
-    ["ludwig to mdma 21 Dec 12:08", "Can you use this view?", "view.ts"],
+    [
+      "repo ludwig to repo mdma 21 Dec 12:08",
+      "Can you use this view?",
+      "view.ts",
+    ],
     ["mdma 21 Dec 12:07", "The release notes", "NOTES.md", "Read"],
     ["ludwig 21 Dec 12:06", "Merge the page branch?", "You: Yes"],
     ["ludwig 21 Dec 12:02", "Building the page"],
@@ -144,6 +152,26 @@ Deno.test("a lost connection shows, and nothing claims to be current", () => {
   dispatch(arrived());
   assert.equal(shown.title, "(2) Ludwig");
   assert.doesNotMatch(root.text, /Not connected/);
+});
+
+Deno.test("a repo called You doesn't look like the operator", () => {
+  const bylines = (party: string | null) => {
+    const reply = { from: party, at: "12:01", text: "Yes" };
+    const sent = sample.messages.slice(0, 1).map((message) => ({
+      ...message,
+      from: party,
+      at: "12:00",
+      reply,
+    }));
+    const { root } = open(arrived({ ...withItems([]), messages: sent }));
+    const shown = texts(root.all("p"));
+    return shown.filter((text) => /12:0[01]$/.test(text));
+  };
+  assert.deepEqual(bylines(null), ["You to repo utsikt 12:00", "You 12:01"]);
+  assert.deepEqual(bylines("You"), [
+    "repo You to repo utsikt 12:00",
+    "repo You 12:01",
+  ]);
 });
 
 Deno.test("text from sessions stays text", () => {

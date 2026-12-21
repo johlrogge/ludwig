@@ -408,7 +408,7 @@ function message(message: Message, work: Work): View<Action> {
     h(
       "div",
       { class: "sent" },
-      byline(`${sender(from)} to ${to}`, at),
+      byline(`${party(from)} to ${party(to)}`, at),
       taken ? null : h("p", { class: "untaken" }, "Not taken yet"),
     ),
     h("div", { id: `item-${id}`, class: "content" }, content(message)),
@@ -423,14 +423,14 @@ function messageReply({ from, at, text }: MessageReply): View<Action> {
   return h(
     "div",
     { class: "quote" },
-    byline(sender(from), at),
+    byline(party(from), at),
     h("p", { class: "text" }, text),
   );
 }
 
-/** A repo by its name; null is the operator. */
-function sender(from: string | null): string {
-  return from ?? "You";
+/** Null is the operator. "repo" tells a repo that is called "You" apart. */
+function party(name: string | null): string {
+  return name === null ? "You" : `repo ${name}`;
 }
 
 function history({ history }: Data): View<Action> {
