@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::net::Ipv4Addr;
+use std::thread;
 use std::time::Duration;
 
 use bus::MessageId;
@@ -8,7 +9,7 @@ use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
-use ipc::{Inbox, Reply, Request, Sent, Server, Stopping};
+use ipc::{Inbox, Reply, Request, Responder, Sent, Server, Stopping};
 use repos::Repo;
 use runner::{Programs, Runner, SystemdUnits};
 use tokio::net::TcpListener;
@@ -61,7 +62,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         let hub = hub.clone();
         move || {
             let _alive = ipc_alive;
-            ipc.run(|request| reply(&hub, port, request))
+            ipc.run(|request, responder| respond(&hub, port, request, responder))
         }
     });
 
@@ -129,6 +130,18 @@ async fn look_again_and_again(hub: Hub) {
         {
             return;
         }
+    }
+}
+
+/// Every session's requests come through here, so what waits for systemd does that on a
+/// thread of its own.
+fn respond(hub: &Hub, port: u16, request: Request, responder: Responder) {
+    match request {
+        Request::Start { .. } | Request::Stop(_) | Request::Runs { .. } => {
+            let hub = hub.clone();
+            thread::spawn(move || responder.reply(&reply(&hub, port, request)));
+        }
+        _ => responder.reply(&reply(hub, port, request)),
     }
 }
 

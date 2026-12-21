@@ -10,7 +10,7 @@ use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError};
-pub use server::{Server, ServerError};
+pub use server::{Responder, Server, ServerError};
 
 /// The largest request or reply, in bytes. NNG drops the connection over a larger one.
 const MAX_MESSAGE: usize = 8 << 20;
@@ -118,6 +118,7 @@ pub struct Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
     use std::thread;
 
     fn id(id: &str) -> MessageId {
@@ -145,33 +146,35 @@ mod tests {
         let server = Server::listen(address).unwrap();
         let stop = server.stopper();
         let serving = thread::spawn(move || {
-            server.run(|request| match request {
-                Request::Say { text, .. } => Reply::Refused(format!("no: {text}")),
-                Request::Ask { to: None, .. } => Reply::Posted("7".parse().unwrap()),
-                Request::Ask { to: Some(to), .. } => Reply::Sent(Sent {
-                    id: "8".parse().unwrap(),
-                    known_repos: vec![to],
-                }),
-                Request::Show { files, .. } => Reply::Refused(format!(
-                    "no: {} of {} bytes",
-                    files[0].name,
-                    files[0].contents.len()
-                )),
-                Request::AnswerTo(id) => Reply::Answer(Answer::Closed {
-                    reply: Some(format!("answer {id}")),
-                }),
-                Request::NextMessage(_) | Request::Unanswered(_) => Reply::Inbox(Inbox {
-                    port: 6000,
-                    messages: vec![],
-                }),
-                Request::Arrive(_) | Request::Take { .. } => Reply::Done,
-                Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
-                Request::Start { conversation, .. } => match conversation {
-                    Conversation::New => Reply::Done,
-                    Conversation::Latest => Reply::Refused("no: it runs".into()),
-                },
-                Request::Stop(_) => Reply::Stopping(stopping()),
-                Request::Runs { run, .. } => Reply::Runs(run == stopping().run),
+            server.run(|request, responder| {
+                responder.reply(&match request {
+                    Request::Say { text, .. } => Reply::Refused(format!("no: {text}")),
+                    Request::Ask { to: None, .. } => Reply::Posted("7".parse().unwrap()),
+                    Request::Ask { to: Some(to), .. } => Reply::Sent(Sent {
+                        id: "8".parse().unwrap(),
+                        known_repos: vec![to],
+                    }),
+                    Request::Show { files, .. } => Reply::Refused(format!(
+                        "no: {} of {} bytes",
+                        files[0].name,
+                        files[0].contents.len()
+                    )),
+                    Request::AnswerTo(id) => Reply::Answer(Answer::Closed {
+                        reply: Some(format!("answer {id}")),
+                    }),
+                    Request::NextMessage(_) | Request::Unanswered(_) => Reply::Inbox(Inbox {
+                        port: 6000,
+                        messages: vec![],
+                    }),
+                    Request::Arrive(_) | Request::Take { .. } => Reply::Done,
+                    Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
+                    Request::Start { conversation, .. } => match conversation {
+                        Conversation::New => Reply::Done,
+                        Conversation::Latest => Reply::Refused("no: it runs".into()),
+                    },
+                    Request::Stop(_) => Reply::Stopping(stopping()),
+                    Request::Runs { run, .. } => Reply::Runs(run == stopping().run),
+                })
             })
         });
         test(&Client::new(address));
@@ -252,11 +255,38 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_that_takes_time_holds_up_no_other() {
+        let server = Server::listen("inproc://slow").unwrap();
+        let stop = server.stopper();
+        let (kept, keep) = mpsc::channel();
+        let serving = thread::spawn(move || {
+            server.run(|request, responder| match request {
+                Request::Start { .. } => kept.send(responder).unwrap(),
+                _ => responder.reply(&Reply::Done),
+            })
+        });
+        let client = || Client::new("inproc://slow");
+        thread::scope(|scope| {
+            let starting = scope.spawn(|| client().start(sender().repo, Conversation::New));
+            let slow = keep.recv().unwrap();
+            client().arrive(sender()).unwrap();
+            client().arrive(sender()).unwrap();
+            assert!(!starting.is_finished());
+            slow.reply(&Reply::Done);
+            starting.join().unwrap().unwrap();
+        });
+        stop.stop();
+        serving.join().unwrap().unwrap();
+    }
+
+    #[test]
     fn a_reply_of_the_wrong_kind_is_an_error() {
         let server = Server::listen("inproc://wrong-kind").unwrap();
         let stop = server.stopper();
-        let serving =
-            thread::spawn(move || server.run(|_| Reply::Answer(Answer::Open { later: false })));
+        let serving = thread::spawn(move || {
+            let open = Reply::Answer(Answer::Open { later: false });
+            server.run(|_, responder| responder.reply(&open))
+        });
         let result = Client::new("inproc://wrong-kind").ask(sender(), None, "?".into(), vec![]);
         assert!(matches!(result, Err(ClientError::Unexpected(_))));
         stop.stop();
@@ -267,7 +297,10 @@ mod tests {
     fn a_daemon_that_ignores_the_address_did_not_send_the_message() {
         let server = Server::listen("inproc://no-repos").unwrap();
         let stop = server.stopper();
-        let serving = thread::spawn(move || server.run(|_| Reply::Posted("7".parse().unwrap())));
+        let serving = thread::spawn(move || {
+            let posted = Reply::Posted("7".parse().unwrap());
+            server.run(|_, responder| responder.reply(&posted))
+        });
         let to = Some(sender().repo);
         let result = Client::new("inproc://no-repos").say(sender(), to, "Hi".into());
         assert!(matches!(result, Err(ClientError::Unexpected(_))));
