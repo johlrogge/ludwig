@@ -716,6 +716,7 @@ name = "repos"
 version = "0.1.0"
 dependencies = [
  "bus",
+ "program",
  "serde",
  "serde_json",
  "tempfile",
