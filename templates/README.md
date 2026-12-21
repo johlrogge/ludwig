@@ -15,8 +15,15 @@ What a repo gets, and from where. Copied by hand for now; #4 (bootstrap a repo) 
 `templates/repos.json` is not for a repo but for the operator: a copy in `~/.config/ludwig/` lists the repos that Ludwig starts sessions for.
 
 - `dir`: the repo's main checkout. The repo is called what that directory is called. Its devenv shell must have `claude` and `ludwig`.
+- `read`: other directories that its session may read, such as `["~/projects/modular-digital-music-array"]`. Nothing if it isn't given. Refused, also through a symbolic link: your home itself, anything hidden in it (keys, logins and settings are there), Ludwig's own files, and directories with sockets, such as `/run` and `/nix`.
 - `memory`: the most its session may use, in G or M; 8G if it isn't given.
 
 The list is read when the daemon starts, so restart that after a change. An entry that Ludwig can't use is named on the page, and the others work. A session of a repo that is no longer listed goes on, and can be stopped on the page.
+
+A session that Ludwig starts sees its repo, what `read` gives it, `/nix`, `/usr` and a few files of `/etc`, and reaches the internet and the local network but no service on this computer. The repo must be the main checkout, and its `.git/hooks` is read-only.
+
+Each repo has a home of its own in `~/.local/share/ludwig/homes/<repo>`, which its sessions see in the place of yours. Logins, caches and Claude Code's memory of that repo stay there between sessions, so you log in to Claude Code once per repo, by joining its first session. Your name and address for commits are put in its `.gitconfig` when there is none; nothing else of yours is. Deleting the home withdraws the login.
+
+`just probe-sandbox` in Ludwig's repo tries to break out of such a sandbox, and says if anything is open.
 
 What is specific to a project goes in its own documents, never in the agents.

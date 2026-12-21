@@ -1,6 +1,6 @@
 {
   "repos": [
-    { "dir": "~/projects/utsikt" },
+    { "dir": "~/projects/utsikt", "read": ["~/projects/modular-digital-music-array"] },
     { "dir": "~/projects/modular-digital-music-array", "memory": "16G" }
   ]
 }

@@ -183,6 +183,12 @@ A and B can run in parallel once the types are agreed, and so can C and D.
 - `socat` splits the command it runs by its own rules: the guard has to be a script or a program of its own.
 - Claude Code starts and shows its welcome screen. The login is still to be tried, in utsikt's lasting home.
 
+**Found while building slice 2, on 2026-12-21:**
+
+- `pasta` alone leaves the host's other addresses open, such as docker's 172.17.0.1: a service that listens on every address was reached there. Routes don't close that, since a datagram from a socket bound to the interface goes round them. A packet filter in the sandbox's network does (`nftables`). It has the addresses from when the session started.
+- `devenv` and `just` write in `XDG_RUNTIME_DIR`, so that is a directory of the sandbox's own, with a link to the socket in the read-only door.
+- A connection to a Ludwig socket that closes without a word jams that socket until the daemon restarts. A session can do that to its own door only.
+
 **Before slice 2** (add `passt` to `devenv.nix`)
 
 3. `pasta` around bubblewrap with `-t none -u none -T none -U none --no-map-gw`: internet works, 127.0.0.1:5839 doesn't, and files keep the right owner.
