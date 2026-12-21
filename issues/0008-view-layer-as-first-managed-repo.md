@@ -4,7 +4,7 @@ status: open
 
 # Make the view layer the first repo Ludwig manages
 
-The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, with its own vision, kickoff, architect, product-owner, minion and reviewer, in its own devenv. Decided by Joakim on 2026-12-21. Its coordinator is the first agent that Ludwig's coordinator talks to, see #9 (sessions talk to each other).
+The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, with its own vision, kickoff, architect, product-owner, minion and reviewer, in its own devenv. Decided by Joakim on 2026-12-21. It is called **utsikt** (Swedish for a view) and lives in `~/projects/utsikt`. Its coordinator is the first agent that Ludwig's coordinator talks to, see #9 (sessions talk to each other).
 
 ## Done when
 
@@ -20,5 +20,4 @@ The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, 
 
 ## To settle
 
-- The name, and where it lives.
 - How a project takes it into use, when each one compiles its TypeScript file by file without a bundler.

@@ -1,3 +1,4 @@
+mod files;
 mod paths;
 mod serve;
 mod talk;
@@ -55,7 +56,7 @@ fn read_issue_files(dir: &Path) -> io::Result<Vec<(String, String)>> {
 }
 
 fn app() -> App<(), Ctx> {
-    app! { globals: pure(()), commands: [say, ask, answer, serve, issues] }
+    app! { globals: pure(()), commands: [say, ask, show, answer, serve, issues] }
         .about("ludwig: coordinate Claude Code work across repos")
         .version(env!("CARGO_PKG_VERSION"))
 }
@@ -101,7 +102,12 @@ mod tests {
         );
         assert!(
             app()
-                .parse(cli! { ask --session a --no-wait "Merge?" })
+                .parse(cli! { ask --session a --no-wait --file "a.md" --file "b.png" "Merge?" })
+                .is_ok()
+        );
+        assert!(
+            app()
+                .parse(cli! { show --session a --note "Look" "a.md" "b.png" })
                 .is_ok()
         );
     }

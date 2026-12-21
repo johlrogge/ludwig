@@ -120,19 +120,19 @@ h2 {
 .dir,
 .empty,
 .hint,
-.answer-label {
+.reply-label {
   color: var(--muted);
 }
 
 .at,
 .dir,
 .hint,
-.waiting,
+.count,
 label {
   font-size: 0.8125rem;
 }
 
-.question {
+.item {
   margin-bottom: 0.75rem;
   padding: 0.75rem;
   background: var(--ask-bg);
@@ -142,18 +142,62 @@ label {
 }
 
 .closed {
+  display: grid;
+  gap: 0.375rem;
+  justify-items: start;
   margin-bottom: 0.75rem;
   padding: 0.75rem;
   border: 1px solid var(--ask-line);
   border-radius: 0.25rem;
 }
-[data-connection="lost"] .question {
+
+.closed .error {
+  margin-top: 0;
+}
+
+[data-connection="lost"] .item {
   border-style: dashed;
 }
 
-.question .text {
+.content {
   margin: 0.25rem 0 0.5rem;
+}
+
+.content .text {
   font-size: 1.0625rem;
+}
+
+.files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  align-items: end;
+  margin-top: 0.125rem;
+}
+
+a {
+  color: var(--action);
+  overflow-wrap: anywhere;
+}
+
+img {
+  display: block;
+  height: 6rem;
+  max-width: 100%;
+  object-fit: contain;
+  object-position: left;
+}
+
+.later img,
+.history img {
+  height: 3rem;
+}
+
+.put-off {
+  display: flex;
+  gap: 0.75rem;
+  align-items: start;
+  justify-content: space-between;
 }
 
 label {
@@ -179,7 +223,7 @@ textarea:read-only {
   color: var(--muted);
 }
 
-.send {
+.acts {
   display: flex;
   flex-wrap: wrap;
   gap: 0.75rem;
@@ -196,6 +240,12 @@ button {
   font: inherit;
   font-weight: 600;
   cursor: pointer;
+}
+
+:is(.putOff, .takeBack) {
+  flex: none;
+  background: transparent;
+  color: var(--action);
 }
 
 button:disabled {
@@ -228,18 +278,18 @@ li {
   overflow-wrap: anywhere;
 }
 
-.waiting {
+.count {
   color: var(--ask-line);
   font-weight: 600;
 }
 
 @media (prefers-color-scheme: light) {
-  .waiting {
+  .count {
     color: #8a5200;
   }
 }
 
-.answer {
+.quote {
   margin-top: 0.125rem;
   padding-left: 0.625rem;
   border-left: 2px solid var(--line);

@@ -23,7 +23,9 @@ Joakim's tool for coordinating Claude Code work across his repos: a bus (agents 
 
 Work goes through `just` recipes, the same for humans and agents: `just check`, `just test`, `just lint`, `just issues`, `just serve`. Outside the devenv shell: `devenv shell -- just check`. A new recurring task gets a recipe.
 
-`just serve` runs the daemon and its page; Joakim starts it. A session then uses `ludwig say "…"` for a status and `ludwig ask "…"` for a question he answers on the page. If the wait is cut off, `ludwig answer <id>` resumes it.
+Entering the devenv shell starts the daemon and its page, http://127.0.0.1:5839/, as a background process; it does not for agents or in a worktree. `devenv processes restart ludwig` puts new code to use, `devenv processes logs ludwig` shows its output and `devenv down` stops it. Agents never start or restart it themselves. For trying things out: `just serve --port N`, with `XDG_DATA_HOME` and `XDG_RUNTIME_DIR` in temporary directories.
+
+A session uses `ludwig say "…"` for a status and `ludwig ask "…"` for a question he answers on the page. `--file <path>` attaches a text file or a picture to a question, and `ludwig show <path>… --note "…"` shows him files without one. If the wait is cut off, `ludwig answer <id>` resumes it.
 
 Tools are added to `devenv.nix`, never installed imperatively.
 
@@ -57,6 +59,8 @@ Be terse. Pair every issue number with a short description: "#1 (kick bike bus)"
 
 The main session is the coordinator: it talks to Joakim, plans, and dispatches subagents for heavy work. Subagents skip this section.
 
+- When the daemon runs, put questions, plans and documents to Joakim on the page, not only in the terminal. Run `ludwig ask` in the background, so that his answer wakes the session.
+- Keep one open question, "What next?", so that he can always start something from the browser.
 - Get Joakim's OK on a slice's plan before building it.
 - `product-owner` scopes and `architect` designs, both against `VISION.md`; use them when a slice is unclear or costly to undo. `minion` builds, in its own worktree. `reviewer` reads the diff before a merge.
 - Briefs are self-contained: goal, files to read, what is ruled out, how to verify. Standing rules are here; don't repeat them.

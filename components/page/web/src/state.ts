@@ -1,6 +1,12 @@
 // The page's state: the daemon's latest view as it came, plus the page's own UI state.
 
-import type { AnswerRequest, View } from "./api.js";
+import type {
+  Item,
+  LaterRequest,
+  ReadRequest,
+  ReplyRequest,
+  View,
+} from "./api.js";
 import type { Step } from "./app.js";
 
 export interface State {
@@ -8,64 +14,105 @@ export interface State {
   readonly view: View | null;
   /** Live only once a view has arrived on the current connection. */
   readonly connection: "connecting" | "live" | "lost";
-  /** What is typed for each open question, by question id. */
-  readonly answers: Readonly<Record<number, Answer>>;
-  /** Text typed for questions that closed before it was known to be recorded. */
-  readonly closed: readonly ClosedAnswer[];
+  /** The page's side of each open item, put off or not, by item id. */
+  readonly work: Readonly<Record<number, Work>>;
+  /** Text typed for items that closed before it was known to be recorded. */
+  readonly closed: readonly ClosedDraft[];
 }
 
-export interface ClosedAnswer {
-  readonly question: number;
-  /** The question's text. */
-  readonly asked: string;
+export interface Work {
+  /** What is typed in the item's box. */
   readonly text: string;
-  /** While "sending", the reply can still say that it was recorded. */
+  /** The last thing done with the item, until it is over. */
+  readonly attempt: Attempt | null;
+}
+
+export type Attempt =
+  | { readonly act: Act; readonly phase: "sending" | "sent" }
+  | { readonly act: Act; readonly phase: "failed"; readonly error: string };
+
+export interface ClosedDraft {
+  readonly item: Item;
+  readonly text: string;
+  /** While "sending", the response can still say that the text was recorded. */
   readonly phase: "sending" | "unsent";
 }
 
-export interface Answer {
-  readonly text: string;
-  /** A sent answer stays "sent" until a view without the question arrives. */
-  readonly phase: "editing" | "sending" | "sent";
-  readonly error: string | null;
-}
+/** What can be done with an item. */
+export type Act = "reply" | "read" | "putOff" | "takeBack";
+
+export type Request =
+  | { readonly path: "/replies"; readonly body: ReplyRequest }
+  | { readonly path: "/read"; readonly body: ReadRequest }
+  | { readonly path: "/later"; readonly body: LaterRequest };
 
 export type Action =
   | { readonly type: "view"; readonly view: View }
   | { readonly type: "disconnected"; readonly retrying: boolean }
-  | {
-    readonly type: "draft";
-    readonly question: number;
-    readonly text: string;
-  }
-  | { readonly type: "send"; readonly question: number }
-  | { readonly type: "sent"; readonly question: number }
-  | {
-    readonly type: "failed";
-    readonly question: number;
-    readonly error: string;
-  }
-  | { readonly type: "dismiss"; readonly question: number };
+  | { readonly type: "draft"; readonly item: number; readonly text: string }
+  | { readonly type: "act"; readonly item: number; readonly act: Act }
+  | { readonly type: "sent"; readonly item: number }
+  | { readonly type: "failed"; readonly item: number; readonly error: string }
+  | { readonly type: "dismiss"; readonly item: number };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
-  | { readonly type: "send"; readonly request: AnswerRequest };
+  | { readonly type: "send"; readonly request: Request };
 
 const RECONNECT_MS = 3000;
 
 export const init: Step<State, Effect> = {
-  state: { view: null, connection: "connecting", answers: {}, closed: [] },
+  state: { view: null, connection: "connecting", work: {}, closed: [] },
   effects: [{ type: "connect", delayMs: 0 }],
 };
 
-const UNTOUCHED: Answer = { text: "", phase: "editing", error: null };
+type Place = "waiting" | "later" | "closed";
 
-export function answerTo(state: State, question: number): Answer {
-  return state.answers[question] ?? UNTOUCHED;
+interface ActRules {
+  /** Where the item is once the view shows the result. */
+  readonly lands: Place;
+  /** Null when there is nothing to send. */
+  readonly request: (item: number, text: string) => Request | null;
 }
 
-export function canSend(answer: Answer): boolean {
-  return answer.phase === "editing" && answer.text.trim() !== "";
+const ACTS: Readonly<Record<Act, ActRules>> = {
+  reply: {
+    lands: "closed",
+    request: (item, text) =>
+      text.trim() === "" ? null : { path: "/replies", body: { item, text } },
+  },
+  read: {
+    lands: "closed",
+    request: (item) => ({ path: "/read", body: { item } }),
+  },
+  putOff: {
+    lands: "later",
+    request: (item) => ({ path: "/later", body: { item, later: true } }),
+  },
+  takeBack: {
+    lands: "waiting",
+    request: (item) => ({ path: "/later", body: { item, later: false } }),
+  },
+};
+
+const UNTOUCHED: Work = { text: "", attempt: null };
+
+export function workOn(state: State, item: number): Work {
+  return state.work[item] ?? UNTOUCHED;
+}
+
+/** In flight, or closed but still in the view. */
+export function isBusy({ attempt }: Work): boolean {
+  return attempt !== null && attempt.phase !== "failed";
+}
+
+/** The request for an act, or null when it can't be done now. */
+export function requestFor(
+  item: number,
+  act: Act,
+  work: Work,
+): Request | null {
+  return isBusy(work) ? null : ACTS[act].request(item, work.text);
 }
 
 export function update(state: State, action: Action): Step<State, Effect> {
@@ -74,8 +121,11 @@ export function update(state: State, action: Action): Step<State, Effect> {
       return still({
         view: action.view,
         connection: "live",
-        answers: Object.fromEntries(
-          action.view.questions.map(({ id }) => [id, answerTo(state, id)]),
+        work: Object.fromEntries(
+          openItems(action.view).map(({ id }) => [
+            id,
+            settled(workOn(state, id), placeOf(action.view, id)),
+          ]),
         ),
         closed: [...state.closed, ...closedBy(state, action.view)],
       });
@@ -87,33 +137,39 @@ export function update(state: State, action: Action): Step<State, Effect> {
           : [{ type: "connect", delayMs: RECONNECT_MS }],
       };
     case "draft":
-      return still(withAnswer(state, action.question, { text: action.text }));
-    case "send": {
-      const { question } = action;
-      const answer = answerTo(state, question);
-      if (!canSend(answer)) return still(state);
+      return still(withWork(state, action.item, { text: action.text }));
+    case "act": {
+      const { item, act } = action;
+      const work = state.work[item];
+      const request = work ? requestFor(item, act, work) : null;
+      if (request === null) return still(state);
       return {
-        state: withAnswer(state, question, { phase: "sending", error: null }),
-        effects: [{ type: "send", request: { question, text: answer.text } }],
+        state: withWork(state, item, { attempt: { act, phase: "sending" } }),
+        effects: [{ type: "send", request }],
       };
     }
     case "sent":
-      return still(withoutClosed(
-        withAnswer(state, action.question, { phase: "sent" }),
-        action.question,
-      ));
+      return still({
+        ...withResult(state, action.item, { phase: "sent" }),
+        closed: state.closed.filter((c) =>
+          c.item.id !== action.item || c.phase !== "sending"
+        ),
+      });
     case "failed":
       return still({
-        ...withAnswer(state, action.question, {
-          phase: "editing",
+        ...withResult(state, action.item, {
+          phase: "failed",
           error: action.error,
         }),
         closed: state.closed.map((c) =>
-          c.question === action.question ? { ...c, phase: "unsent" } : c
+          c.item.id === action.item ? { ...c, phase: "unsent" } : c
         ),
       });
     case "dismiss":
-      return still(withoutClosed(state, action.question));
+      return still({
+        ...state,
+        closed: state.closed.filter((c) => c.item.id !== action.item),
+      });
   }
 }
 
@@ -121,37 +177,66 @@ function still(state: State): Step<State, Effect> {
   return { state, effects: [] };
 }
 
-/** What was typed, but isn't known to be recorded, for questions the new view closes. */
-function closedBy({ view, answers }: State, next: View): ClosedAnswer[] {
-  const open = new Set(next.questions.map(({ id }) => id));
-  return (view?.questions ?? []).flatMap(({ id, text: asked }) => {
-    const { text, phase } = answers[id] ?? UNTOUCHED;
-    return open.has(id) || phase === "sent" || text.trim() === "" ? [] : [{
-      question: id,
-      asked,
-      text,
-      phase: phase === "sending" ? "sending" : "unsent",
-    }];
+function openItems(view: View | null): readonly Item[] {
+  return view === null ? [] : [...view.waiting, ...view.later];
+}
+
+function placeOf(view: View | null, item: number): Place {
+  const has = (items: readonly Item[] = []) =>
+    items.some(({ id }) => id === item);
+  if (has(view?.waiting)) return "waiting";
+  return has(view?.later) ? "later" : "closed";
+}
+
+/**
+ * Drops an attempt that is over. One in flight stays until its response. One that seemed
+ * to fail is over if the item is where it was to land after all. One that is recorded is
+ * over at once, except that a closing one waits for the view without the item: closing
+ * is final, so that view always comes. A move can be undone elsewhere before any view
+ * shows it, and doing it twice is harmless.
+ */
+function settled(work: Work, place: Place): Work {
+  const { attempt } = work;
+  if (attempt === null || attempt.phase === "sending") return work;
+  const { lands } = ACTS[attempt.act];
+  const over = attempt.phase === "sent" ? lands !== "closed" : lands === place;
+  return over ? { ...work, attempt: null } : work;
+}
+
+/** What was typed, but isn't known to be recorded, for items the new view closes. */
+function closedBy(state: State, next: View): ClosedDraft[] {
+  return openItems(state.view).flatMap((item) => {
+    const { text, attempt } = workOn(state, item.id);
+    // Only a reply records the text.
+    const reply = attempt?.act === "reply" ? attempt.phase : null;
+    const isOpen = placeOf(next, item.id) !== "closed";
+    return isOpen || reply === "sent" || text.trim() === ""
+      ? []
+      : [{ item, text, phase: reply === "sending" ? "sending" : "unsent" }];
   });
 }
 
-function withoutClosed(state: State, question: number): State {
+/** Changes the work on an open item; a closed one has none to change. */
+function withWork(state: State, item: number, change: Partial<Work>): State {
+  const work = state.work[item];
+  if (!work) return state;
   return {
     ...state,
-    closed: state.closed.filter((c) => c.question !== question),
+    work: { ...state.work, [item]: { ...work, ...change } },
   };
 }
 
-/** Changes the answer to an open question; a closed question has none to change. */
-function withAnswer(
+function withResult(
   state: State,
-  question: number,
-  change: Partial<Answer>,
+  item: number,
+  result: { phase: "sent" } | { phase: "failed"; error: string },
 ): State {
-  const answer = state.answers[question];
-  if (!answer) return state;
-  return {
-    ...state,
-    answers: { ...state.answers, [question]: { ...answer, ...change } },
-  };
+  const work = state.work[item];
+  if (!work?.attempt) return state;
+  const attempt: Attempt = { act: work.attempt.act, ...result };
+  return withWork(
+    state,
+    item,
+    settled({ ...work, attempt }, placeOf(state.view, item)),
+  );
 }

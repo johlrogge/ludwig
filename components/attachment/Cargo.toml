@@ -1,0 +1,19 @@
+[package]
+name = "attachment"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Files attached to a message: their contents, kind and hash"
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

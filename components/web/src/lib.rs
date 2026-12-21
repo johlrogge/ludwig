@@ -8,9 +8,11 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::body::Bytes;
+use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
 use axum::http::header::{
     CONTENT_SECURITY_POLICY, CONTENT_TYPE, HOST, HeaderName, HeaderValue, ORIGIN,
+    X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::middleware::{self, Next};
@@ -21,9 +23,20 @@ use axum::{Json, Router};
 use bus::view::View;
 use bus::{MessageId, Refusal};
 use hub::{Hub, HubError};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
 use tokio_stream::wrappers::WatchStream;
+
+/// For the page and everything else that doesn't bring a policy of its own.
+const PAGE_POLICY: HeaderValue = HeaderValue::from_static("frame-ancestors 'none'");
+
+/// A file comes from a session: a browser that opens it must not run any of it.
+const FILE_POLICY: HeaderValue =
+    HeaderValue::from_static("sandbox; default-src 'none'; frame-ancestors 'none'");
+
+const CROSS_ORIGIN_RESOURCE_POLICY: HeaderName =
+    HeaderName::from_static("cross-origin-resource-policy");
 
 /// Everything the daemon serves on `127.0.0.1:<port>`.
 pub fn router(hub: Hub, port: u16) -> Router {
@@ -32,14 +45,17 @@ pub fn router(hub: Hub, port: u16) -> Router {
         .route("/", get(|| asset(Path("index.html".to_owned()))))
         .route("/{name}", get(asset))
         .route("/events", get(events))
-        .route("/answers", post(answer))
+        .route("/files/{item}/{n}", get(file))
+        .route("/replies", post(reply))
+        .route("/read", post(read))
+        .route("/later", post(later))
         .with_state(hub)
         .layer(middleware::from_fn_with_state(hosts, only_this_page))
 }
 
 /// A site that points its own name at 127.0.0.1 has the wrong `Host`. A site that sends
 /// a request here has the wrong `Origin`, and can't send JSON without asking first. No
-/// site may put the page in a frame, where it could trick Joakim into clicking.
+/// site may put the page in a frame, where it could trick the operator into clicking.
 async fn only_this_page(
     State(hosts): State<Arc<[String]>>,
     request: Request,
@@ -58,10 +74,10 @@ async fn only_this_page(
         }
     }
     let mut response = next.run(request).await;
-    response.headers_mut().insert(
-        CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static("frame-ancestors 'none'"),
-    );
+    response
+        .headers_mut()
+        .entry(CONTENT_SECURITY_POLICY)
+        .or_insert(PAGE_POLICY);
     response
 }
 
@@ -96,10 +112,46 @@ fn event(view: &View) -> Event {
     Event::default().event("view").data(json)
 }
 
+async fn file(
+    State(hub): State<Hub>,
+    path: Result<Path<(MessageId, usize)>, PathRejection>,
+) -> Response {
+    let Ok(Path((item, n))) = path else {
+        return failure(StatusCode::NOT_FOUND, "no such file");
+    };
+    match on_blocking_thread(move || hub.file(item, n)).await {
+        Ok((kind, contents)) => (
+            [
+                (CONTENT_TYPE, HeaderValue::from_static(kind.content_type())),
+                (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+                (CONTENT_SECURITY_POLICY, FILE_POLICY),
+                (
+                    CROSS_ORIGIN_RESOURCE_POLICY,
+                    HeaderValue::from_static("same-origin"),
+                ),
+            ],
+            contents,
+        )
+            .into_response(),
+        Err(response) => response,
+    }
+}
+
 #[derive(Deserialize)]
-struct AnswerRequest {
-    question: MessageId,
+struct ReplyRequest {
+    item: MessageId,
     text: String,
+}
+
+#[derive(Deserialize)]
+struct ReadRequest {
+    item: MessageId,
+}
+
+#[derive(Deserialize)]
+struct LaterRequest {
+    item: MessageId,
+    later: bool,
 }
 
 #[derive(Serialize)]
@@ -107,25 +159,54 @@ struct ErrorResponse {
     error: String,
 }
 
-async fn answer(State(hub): State<Hub>, body: Bytes) -> Response {
-    let AnswerRequest { question, text } = match serde_json::from_slice(&body) {
+async fn reply(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: ReplyRequest| hub.reply(r.item, r.text)).await
+}
+
+async fn read(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: ReadRequest| hub.read(r.item)).await
+}
+
+async fn later(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: LaterRequest| hub.later(r.item, r.later)).await
+}
+
+async fn record<R: DeserializeOwned + Send + 'static>(
+    body: Bytes,
+    act: impl FnOnce(R) -> Result<(), HubError> + Send + 'static,
+) -> Response {
+    let request = match serde_json::from_slice(&body) {
         Ok(request) => request,
         Err(e) => return failure(StatusCode::BAD_REQUEST, e),
     };
-    let recorded = tokio::task::spawn_blocking(move || hub.answer(question, text)).await;
-    match recorded {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(error)) => failure(status_of(&error), error),
-        Err(panic) => failure(StatusCode::INTERNAL_SERVER_ERROR, panic),
+    match on_blocking_thread(move || act(request)).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Run what uses the disk, and turn its error into a response.
+async fn on_blocking_thread<T: Send + 'static>(
+    act: impl FnOnce() -> Result<T, HubError> + Send + 'static,
+) -> Result<T, Response> {
+    match tokio::task::spawn_blocking(act).await {
+        Ok(Ok(outcome)) => Ok(outcome),
+        Ok(Err(error)) => Err(failure(status_of(&error), error)),
+        Err(panic) => Err(failure(StatusCode::INTERNAL_SERVER_ERROR, panic)),
     }
 }
 
 fn status_of(error: &HubError) -> StatusCode {
     match error {
-        HubError::Refused(Refusal::EmptyText) => StatusCode::BAD_REQUEST,
-        HubError::Refused(Refusal::UnknownQuestion(_)) => StatusCode::NOT_FOUND,
-        HubError::Refused(Refusal::AlreadyAnswered(_)) => StatusCode::CONFLICT,
-        HubError::Log(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        HubError::Refused(refusal) => match refusal {
+            Refusal::EmptyText | Refusal::NoFiles(_) | Refusal::NotADocument(_) => {
+                StatusCode::BAD_REQUEST
+            }
+            Refusal::UnknownItem(_) | Refusal::UnknownFile(_) => StatusCode::NOT_FOUND,
+            Refusal::AlreadyClosed(_) => StatusCode::CONFLICT,
+        },
+        HubError::Unfit(_) => StatusCode::BAD_REQUEST,
+        HubError::Log(_) | HubError::Files(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
 

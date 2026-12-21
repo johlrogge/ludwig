@@ -6,6 +6,7 @@
   packages = [
     inputs.claude-code-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
     pkgs.socat # Claude Code sandboxing
+    pkgs.curl
     pkgs.git
     pkgs.gitflow
     pkgs.just
@@ -17,6 +18,32 @@
   # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.
   scripts.ludwig.exec = ''
     exec cargo run --quiet --manifest-path "$DEVENV_ROOT/Cargo.toml" -p ludwig -- "$@"
+  '';
+
+  # The daemon and its page, as a background process. `devenv down` stops it.
+  processes.ludwig = {
+    exec = "exec ludwig serve";
+    ready.http.get = {
+      host = "127.0.0.1";
+      port = 5839;
+      path = "/";
+    };
+  };
+
+  # Entering the shell starts Ludwig. Agents enter it too, for every command and from
+  # their own worktrees (where .git is a file), and must not start daemons.
+  enterShell = ''
+    # `devenv up` runs this hook too: LUDWIG_STARTING keeps it from starting itself.
+    if [ -z "''${CLAUDECODE:-}''${LUDWIG_STARTING:-}" ] && [ -d "$DEVENV_ROOT/.git" ]; then
+      # `devenv up` takes seconds even when there is nothing to start.
+      if curl -sf --max-time 2 -o /dev/null http://127.0.0.1:5839/; then
+        echo "Ludwig: http://127.0.0.1:5839/"
+      elif LUDWIG_STARTING=1 devenv up -d ludwig; then
+        echo "Ludwig is starting: http://127.0.0.1:5839/ (if it doesn't come up: devenv processes logs ludwig)"
+      else
+        echo "Ludwig did not start; see: devenv processes logs ludwig" >&2
+      fi
+    fi
   '';
 
   # The stable channel comes from rust-overlay: hicli 0.9 needs Rust 1.99.

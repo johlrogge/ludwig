@@ -1,24 +1,31 @@
 use std::time::Duration;
 
-use bus::{MessageId, Sender};
+use attachment::File;
+use bus::{Answer, MessageId, Sender};
 use nng::options::protocol::reqrep::ResendTime;
-use nng::options::{Options, RecvTimeout, SendTimeout};
+use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
 use nng::{Error, Protocol, Socket};
 
-use crate::{Reply, Request};
+use crate::{MAX_MESSAGE, Reply, Request};
 
 /// Replies are immediate, so this only bounds a daemon that hangs.
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    #[error("the ludwig daemon isn't running; start it with `just serve`")]
+    #[error(
+        "the ludwig daemon isn't running; the operator starts it by entering ludwig's devenv shell"
+    )]
     NotRunning,
     /// It may or may not have done what was asked.
-    #[error("lost the ludwig daemon before it replied ({0}); is `just serve` still running?")]
+    #[error(
+        "lost the ludwig daemon before it replied ({0}); once it is back, `ludwig answer <id>` resumes a wait"
+    )]
     Lost(Error),
     #[error("cannot talk to the ludwig daemon: {0}")]
     Transport(Error),
+    #[error("the message is too large: at most {} MiB, files included", MAX_MESSAGE >> 20)]
+    TooLarge,
     #[error("{0}")]
     Refused(String),
     #[error("the ludwig daemon sent an unexpected reply: {0}")]
@@ -41,13 +48,35 @@ impl Client {
         posted(self.request(&Request::Say { sender, text })?)
     }
 
-    pub fn ask(&self, sender: Sender, text: String) -> Result<MessageId, ClientError> {
-        posted(self.request(&Request::Ask { sender, text })?)
+    pub fn ask(
+        &self,
+        sender: Sender,
+        text: String,
+        files: Vec<File>,
+    ) -> Result<MessageId, ClientError> {
+        posted(self.request(&Request::Ask {
+            sender,
+            text,
+            files,
+        })?)
     }
 
-    /// The answer to a question, or `None` while it is open.
-    pub fn answer_to(&self, question: MessageId) -> Result<Option<String>, ClientError> {
-        match self.request(&Request::AnswerTo(question))? {
+    pub fn show(
+        &self,
+        sender: Sender,
+        text: String,
+        files: Vec<File>,
+    ) -> Result<MessageId, ClientError> {
+        posted(self.request(&Request::Show {
+            sender,
+            text,
+            files,
+        })?)
+    }
+
+    /// Where a question or a document stands.
+    pub fn answer_to(&self, item: MessageId) -> Result<Answer, ClientError> {
+        match self.request(&Request::AnswerTo(item))? {
             Reply::Answer(answer) => Ok(answer),
             other => Err(unexpected(other)),
         }
@@ -59,6 +88,9 @@ impl Client {
     }
 
     pub(crate) fn exchange(&self, request: &[u8]) -> Result<Reply, ClientError> {
+        if request.len() > MAX_MESSAGE {
+            return Err(ClientError::TooLarge);
+        }
         let socket = self.connect()?;
         socket.send(request).map_err(|(_, e)| lost(e))?;
         let reply = socket.recv().map_err(lost)?;
@@ -71,6 +103,7 @@ impl Client {
         // question could be recorded twice.
         socket
             .set_opt::<ResendTime>(None)
+            .and_then(|()| socket.set_opt::<RecvMaxSize>(MAX_MESSAGE))
             .and_then(|()| socket.set_opt::<SendTimeout>(Some(TIMEOUT)))
             .and_then(|()| socket.set_opt::<RecvTimeout>(Some(TIMEOUT)))
             .map_err(ClientError::Transport)?;

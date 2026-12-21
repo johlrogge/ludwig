@@ -1,45 +1,95 @@
 {
-  "questions": [
+  "waiting": [
     {
+      "kind": "question",
       "id": 3,
       "session": "ludwig",
       "at": "21 Dec 12:03",
-      "text": "Merge the page branch?"
+      "text": "Is this the right vision?",
+      "files": [
+        {
+          "name": "VISION.md",
+          "url": "/files/3/0",
+          "kind": "text"
+        }
+      ]
+    },
+    {
+      "kind": "document",
+      "id": 5,
+      "session": "ludwig",
+      "at": "21 Dec 12:05",
+      "text": "",
+      "files": [
+        {
+          "name": "shots/dark.png",
+          "url": "/files/5/0",
+          "kind": "picture"
+        }
+      ]
+    }
+  ],
+  "later": [
+    {
+      "kind": "question",
+      "id": 4,
+      "session": "mdma",
+      "at": "21 Dec 12:04",
+      "text": "Which port?",
+      "files": []
     }
   ],
   "sessions": [
     {
-      "id": "session-a",
-      "name": "ludwig",
-      "dir": "/home/joakim/projects/ludwig",
-      "lastSeen": "21 Dec 12:03",
-      "status": "Building the page",
-      "openQuestions": 1
-    },
-    {
       "id": "session-b",
       "name": "mdma",
-      "dir": "/home/joakim/projects/mdma",
-      "lastSeen": "21 Dec 12:01",
+      "dir": "/home/nannette/projects/mdma",
+      "lastSeen": "21 Dec 12:06",
       "status": null,
-      "openQuestions": 0
+      "waiting": 0
+    },
+    {
+      "id": "session-a",
+      "name": "ludwig",
+      "dir": "/home/nannette/projects/ludwig",
+      "lastSeen": "21 Dec 12:05",
+      "status": "Building the page",
+      "waiting": 2
     }
   ],
   "history": [
+    {
+      "kind": "document",
+      "id": 6,
+      "session": "mdma",
+      "at": "21 Dec 12:07",
+      "text": "The release notes",
+      "files": [
+        {
+          "name": "NOTES.md",
+          "url": "/files/6/0",
+          "kind": "text"
+        }
+      ],
+      "reply": null
+    },
+    {
+      "kind": "question",
+      "id": 1,
+      "session": "ludwig",
+      "at": "21 Dec 12:06",
+      "text": "Merge the page branch?",
+      "files": [],
+      "reply": "Yes"
+    },
     {
       "kind": "status",
       "id": 2,
       "session": "ludwig",
       "at": "21 Dec 12:02",
-      "text": "Building the page"
-    },
-    {
-      "kind": "answered",
-      "id": 1,
-      "session": "mdma",
-      "at": "21 Dec 12:01",
-      "text": "Which port?",
-      "answer": "5839"
+      "text": "Building the page",
+      "files": [],
+      "reply": null
     }
   ]
 }
