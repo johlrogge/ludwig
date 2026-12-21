@@ -1,21 +1,23 @@
-import type { Question, View } from "../src/api.ts";
+import type { Item, View } from "../src/api.ts";
 import { type Action, init, type State, update } from "../src/state.ts";
 import json from "./view.json" with { type: "json" };
 
-/** The sample both sides test against. Its open question has id 3. */
+/** The sample both sides test against: question 3 and document 5 wait, 4 is put off. */
 export const sample = json as View;
 
-export const question = (id: number): Question => ({
+export const question = (id: number): Item => ({
+  kind: "question",
   id,
   session: "mdma",
   at: "21 Dec 12:04",
   text: `Question ${id}`,
+  files: [],
 });
 
-export const withQuestions = (...questions: Question[]): View => ({
-  ...sample,
-  questions,
-});
+export const withItems = (
+  waiting: readonly Item[],
+  later: readonly Item[] = [],
+): View => ({ ...sample, waiting, later });
 
 /** The state after the actions, from the start. */
 export const after = (...actions: Action[]): State =>
