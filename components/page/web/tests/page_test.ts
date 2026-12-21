@@ -107,6 +107,11 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ],
     ["ludwig 21 Dec 12:00", "Ended", "No status yet", "/projects/ludwig"],
     [
+      "You to repo beacon 21 Dec 12:12",
+      "Not taken yet",
+      "work on #2 (Read the sensors)",
+    ],
+    [
       "You to repo utsikt 21 Dec 12:10",
       "Not taken yet",
       "Start with the README",
@@ -213,9 +218,9 @@ Deno.test("a repo called You doesn't look like the operator", () => {
     const shown = texts(root.all("p"));
     return shown.filter((text) => /12:0[01]$/.test(text));
   };
-  assert.deepEqual(bylines(null), ["You to repo utsikt 12:00", "You 12:01"]);
+  assert.deepEqual(bylines(null), ["You to repo beacon 12:00", "You 12:01"]);
   assert.deepEqual(bylines("You"), [
-    "repo You to repo utsikt 12:00",
+    "repo You to repo beacon 12:00",
     "repo You 12:01",
   ]);
 });

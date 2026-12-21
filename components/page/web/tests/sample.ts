@@ -13,6 +13,7 @@ export const question = (id: number): Item => ({
   at: "21 Dec 12:04",
   text: `Question ${id}`,
   files: [],
+  issue: null,
 });
 
 /** The sample with these items, and no messages or managed repos. */
