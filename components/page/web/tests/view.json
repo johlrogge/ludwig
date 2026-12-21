@@ -46,7 +46,10 @@
       "dir": "/home/nannette/projects/ludwig",
       "lastSeen": "21 Dec 12:11",
       "status": "Building the page",
-      "waiting": 2
+      "waiting": 2,
+      "activity": {
+        "state": "working"
+      }
     },
     {
       "id": "session-b",
@@ -54,7 +57,33 @@
       "dir": "/home/nannette/projects/mdma",
       "lastSeen": "21 Dec 12:09",
       "status": null,
-      "waiting": 0
+      "waiting": 0,
+      "activity": {
+        "state": "waiting",
+        "for": "permission prompt"
+      }
+    },
+    {
+      "id": "session-c",
+      "name": "utsikt",
+      "dir": "/projects/utsikt",
+      "lastSeen": null,
+      "status": null,
+      "waiting": 0,
+      "activity": {
+        "state": "idle"
+      }
+    },
+    {
+      "id": "session-d",
+      "name": "ludwig",
+      "dir": "/projects/ludwig",
+      "lastSeen": "21 Dec 12:00",
+      "status": null,
+      "waiting": 0,
+      "activity": {
+        "state": "ended"
+      }
     }
   ],
   "history": [

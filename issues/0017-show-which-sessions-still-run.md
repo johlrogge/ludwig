@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # Show which sessions still run
