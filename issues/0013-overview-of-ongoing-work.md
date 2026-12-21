@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # Show an overview of ongoing work
