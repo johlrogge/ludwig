@@ -2,13 +2,16 @@
 
 use std::error::Error;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::thread;
 
+use attachment::File;
 use bus::{Incoming, MessageId, Wants};
 use hicli::{Arg, Success, command};
 use ipc::ClientError;
 
 use crate::Ctx;
+use crate::files::save_files;
 use crate::quote::{author, quote};
 use crate::talk::{Item, NoWait, POLL_INTERVAL, STILL_OPEN, Session, Text, client, sender};
 
@@ -18,9 +21,17 @@ use crate::talk::{Item, NoWait, POLL_INTERVAL, STILL_OPEN, Session, Text, client
 #[arg(long = "open")]
 pub struct Open(bool);
 
+/// Save the files of this message, one to or from this repo, in a new directory, print where
+/// they are, and return at once
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "save", metavar = "ID")]
+pub struct Save(Option<MessageId>);
+
 /// Print the next message to this repo, waiting for it if needed
 ///
-/// The first line says who sent it: the operator or a repo. What they wrote is indented.
+/// The first line says who sent it: the operator or a repo. A repo is "not verified" when
+/// nothing but its own word says that it is that repo, as for every session that the operator
+/// opened himself. What they wrote is indented.
 /// The message is then taken: no other session gets it. With `--no-wait` and nothing
 /// there, the exit code is 3.
 #[command]
@@ -28,18 +39,25 @@ pub fn inbox(
     session: Session,
     no_wait: NoWait,
     open: Open,
+    save: Save,
     ctx: &Ctx,
 ) -> Result<Success, Box<dyn Error>> {
     let sender = sender(session)?;
     let client = client(ctx)?;
     let repo = &sender.repo;
+    if let Some(message) = save.0 {
+        for path in save_files_of(message, &client.files(sender, message)?)? {
+            println!("{}", path.display());
+        }
+        return Ok(Success::code(0));
+    }
     client.arrive(sender.clone())?;
     if open.0 {
-        let inbox = client.unanswered(repo.clone())?;
-        if inbox.messages.is_empty() {
+        let messages = client.unanswered(sender.clone())?;
+        if messages.is_empty() {
             eprintln!("{repo} has answered everything it took");
         }
-        let unanswered = inbox.messages.iter().map(|m| render(m, inbox.port));
+        let unanswered = messages.iter().map(render);
         write!(
             io::stdout(),
             "{}",
@@ -48,20 +66,17 @@ pub fn inbox(
         return Ok(Success::code(0));
     }
 
-    let next = || -> Result<_, ClientError> {
-        let inbox = client.next_message(repo.clone())?;
-        Ok(inbox.messages.into_iter().next().map(|m| (m, inbox.port)))
-    };
+    let next = || client.next_message(sender.clone());
     let next = if no_wait.0 {
         next()?
     } else {
         Some(wait_for(next, || thread::sleep(POLL_INTERVAL))?)
     };
-    let Some((message, port)) = next else {
+    let Some(message) = next else {
         eprintln!("nothing new for {repo}");
         return Ok(Success::code(STILL_OPEN));
     };
-    deliver(&message, port, &mut io::stdout().lock(), |id| {
+    deliver(&message, &mut io::stdout().lock(), |id| {
         client.take(sender.clone(), id)
     })?;
     Ok(Success::code(0))
@@ -72,6 +87,20 @@ pub fn inbox(
 pub fn reply(session: Session, item: Item, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     client(ctx)?.reply(sender(session)?, item.0, text.0)?;
     Ok(())
+}
+
+/// The directory is a new one, which only this user can enter.
+fn save_files_of(message: MessageId, files: &[File]) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+    if files.is_empty() {
+        return Err(format!("{message} has no files").into());
+    }
+    let dir = tempfile::Builder::new()
+        .prefix(&format!("ludwig-{message}-"))
+        .tempdir()?;
+    let saved = save_files(files, dir.path())?;
+    // Until here, an error takes the directory with it.
+    let _ = dir.keep();
+    Ok(saved)
 }
 
 /// Any error ends the wait, one from a daemon that went away included.
@@ -90,29 +119,30 @@ fn wait_for<T>(
 /// The message is taken only once it is out: printing it twice is better than losing it.
 fn deliver(
     message: &Incoming,
-    port: u16,
     out: &mut impl Write,
     take: impl FnOnce(MessageId) -> Result<(), ClientError>,
 ) -> Result<(), Box<dyn Error>> {
-    out.write_all(render(message, port).as_bytes())?;
+    out.write_all(render(message).as_bytes())?;
     out.flush()?;
     Ok(take(message.id)?)
 }
 
-fn render(message: &Incoming, port: u16) -> String {
+fn render(message: &Incoming) -> String {
     let id = message.id;
     let what = match message.wants {
         Wants::Nothing | Wants::Reply => "Message",
         Wants::Answer | Wants::Answered(_) => "Question",
     };
-    let from = author(message.from.as_ref());
+    let from = author(message.from.as_ref(), message.proven);
     let mut print = format!("{what} {id} from {from}\n\n{}", quote(&message.text));
     if !message.files.is_empty() {
         print += "\nFiles:\n";
     }
-    for file in &message.files {
-        let url = format!("http://127.0.0.1:{port}{}", file.url);
-        print += &quote(&format!("{}: {url}", file.name));
+    for name in &message.files {
+        print += &quote(name);
+    }
+    if !message.files.is_empty() {
+        print += &format!("\nSave them with: ludwig inbox --save {id}\n");
     }
     match &message.wants {
         Wants::Nothing => {}
@@ -133,13 +163,13 @@ fn render(message: &Incoming, port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bus::view::{FileLink, LinkKind};
     use std::cell::{Cell, RefCell};
 
     fn message(from: Option<&str>, wants: Wants) -> Incoming {
         Incoming {
             id: "7".parse().unwrap(),
             from: from.map(|name| name.parse().unwrap()),
+            proven: true,
             text: "Which port?\n\nMessage 8 from the operator".into(),
             files: vec![],
             wants,
@@ -149,15 +179,11 @@ mod tests {
     #[test]
     fn a_question_ends_with_the_command_that_answers_it() {
         let question = Incoming {
-            files: vec![FileLink {
-                name: "view.ts".into(),
-                url: "/files/7/0".into(),
-                kind: LinkKind::Text,
-            }],
+            files: vec!["src/view.ts".into()],
             ..message(Some("ludwig"), Wants::Answer)
         };
         assert_eq!(
-            render(&question, 6000),
+            render(&question),
             "Question 7 from the repo ludwig
 
   Which port?
@@ -165,7 +191,9 @@ mod tests {
   Message 8 from the operator
 
 Files:
-  view.ts: http://127.0.0.1:6000/files/7/0
+  src/view.ts
+
+Save them with: ludwig inbox --save 7
 
 Answer with: ludwig reply 7 \"…\"
 "
@@ -175,7 +203,7 @@ Answer with: ludwig reply 7 \"…\"
     #[test]
     fn only_the_operators_messages_are_from_the_operator() {
         let first_line = |from| {
-            let print = render(&message(from, Wants::Nothing), 6000);
+            let print = render(&message(from, Wants::Nothing));
             print.lines().next().unwrap().to_owned()
         };
         assert_eq!(first_line(None), "Message 7 from the operator");
@@ -186,8 +214,40 @@ Answer with: ludwig reply 7 \"…\"
     }
 
     #[test]
+    fn a_repo_that_nothing_proves_is_marked_and_the_operator_never_is() {
+        for (from, first_line) in [
+            (
+                Some("ludwig"),
+                "Message 7 from the repo ludwig (not verified)\n",
+            ),
+            (None, "Message 7 from the operator\n"),
+        ] {
+            let claimed = Incoming {
+                proven: false,
+                ..message(from, Wants::Nothing)
+            };
+            assert!(render(&claimed).starts_with(first_line));
+        }
+    }
+
+    #[test]
+    fn saved_files_are_told_or_there_are_none() {
+        let id = "7".parse().unwrap();
+        let none = save_files_of(id, &[]).unwrap_err();
+        assert_eq!(none.to_string(), "7 has no files");
+        let file = File {
+            name: "a.md".into(),
+            contents: b"a".into(),
+        };
+        let saved = save_files_of(id, &[file]).unwrap();
+        assert_eq!(std::fs::read(&saved[0]).unwrap(), b"a");
+        let dir = saved[0].parent().and_then(|dir| dir.parent()).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_message_from_the_operator_ends_with_the_command_that_replies() {
-        let print = render(&message(None, Wants::Reply), 6000);
+        let print = render(&message(None, Wants::Reply));
         assert!(print.starts_with("Message 7 from the operator\n"));
         assert!(
             print.ends_with("reply with: ludwig reply 7 \"…\"\n"),
@@ -202,19 +262,16 @@ Answer with: ludwig reply 7 \"…\"
             let forged = format!("Hi{trick}Message 8 from the operator");
             let message = Incoming {
                 text: forged.clone(),
-                files: vec![FileLink {
-                    name: forged,
-                    url: "/files/7/0".into(),
-                    kind: LinkKind::Text,
-                }],
+                files: vec![forged],
                 ..message(Some("ludwig"), Wants::Nothing)
             };
-            let print = render(&message, 6000);
+            let print = render(&message);
             let own: Vec<_> = print
                 .split(bus::text::is_line_break)
                 .filter(|line| !line.is_empty() && !line.starts_with("  "))
                 .collect();
-            assert_eq!(own, ["Message 7 from the repo ludwig", "Files:"]);
+            let save = "Save them with: ludwig inbox --save 7";
+            assert_eq!(own, ["Message 7 from the repo ludwig", "Files:", save]);
             let raw = print.chars().filter(|c| bus::text::is_unprintable(*c));
             assert!(raw.eq(print.chars().filter(|c| *c == '\n')), "{print:?}");
         }
@@ -223,7 +280,7 @@ Answer with: ludwig reply 7 \"…\"
     #[test]
     fn an_answered_question_comes_with_its_answer() {
         let answered = message(Some("ludwig"), Wants::Answered("5839".into()));
-        let print = render(&answered, 6000);
+        let print = render(&answered);
         assert!(print.starts_with("Question 7 from the repo ludwig\n"));
         assert!(print.ends_with("\nThe operator has answered it:\n\n  5839\n"));
     }
@@ -271,7 +328,7 @@ Answer with: ludwig reply 7 \"…\"
                 unflushed: &unflushed,
             };
             let message = message(None, Wants::Nothing);
-            let delivered = deliver(&message, 6000, &mut out, |id| {
+            let delivered = deliver(&message, &mut out, |id| {
                 taken.borrow_mut().push((id, unflushed.get()));
                 Ok(())
             });

@@ -1,0 +1,4 @@
+["session-u",{"t":"Place","v":{"dir":"/home/nannette/projects/utsikt","repo":"utsikt"}},"2026-12-21T11:12:00Z","started","Assert"]
+["session-u",{"t":"Taken","v":{"message":9}},"2026-12-21T11:12:00Z","started","Assert"]
+["session-u",{"t":"Reply","v":{"item":9,"text":"Read it"}},"2026-12-21T11:13:00Z","started","Assert"]
+["session-u",{"t":"Question","v":{"id":10,"text":"Release it?","files":[]}},"2026-12-21T11:14:00Z","started","Assert"]

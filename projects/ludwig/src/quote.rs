@@ -30,11 +30,12 @@ fn spelled_out(line: &str) -> String {
 }
 
 /// Who wrote something; `None` is the operator. "The repo" is what tells a repo that is
-/// called "the operator" apart.
-pub fn author(repo: Option<&RepoName>) -> String {
+/// called "the operator" apart, and what a repo only says of itself is not verified.
+pub fn author(repo: Option<&RepoName>, proven: bool) -> String {
     match repo {
         None => "the operator".to_owned(),
-        Some(repo) => format!("the repo {repo}"),
+        Some(repo) if proven => format!("the repo {repo}"),
+        Some(repo) => format!("the repo {repo} (not verified)"),
     }
 }
 
@@ -63,6 +64,14 @@ mod tests {
             quote("\u{1b}[1A\u{1b}[2KHi\u{8}\u{9b}2K\u{202e}"),
             "  \\u{1b}[1A\\u{1b}[2KHi\\u{8}\\u{9b}2K\\u{202e}\n"
         );
+    }
+
+    #[test]
+    fn only_a_repo_that_is_not_proven_is_marked() {
+        let repo = "utsikt".parse().unwrap();
+        assert_eq!(author(Some(&repo), true), "the repo utsikt");
+        assert_eq!(author(Some(&repo), false), "the repo utsikt (not verified)");
+        assert_eq!(author(None, true), "the operator");
     }
 
     #[test]

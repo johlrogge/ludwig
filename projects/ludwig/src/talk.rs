@@ -92,7 +92,8 @@ pub fn ask(
 ) -> Result<Success, Box<dyn Error>> {
     let files = read_files(&attached.0)?;
     let client = client(ctx)?;
-    let sent = client.ask(sender(session)?, to.0.clone(), text.0, files)?;
+    let sender = sender(session)?;
+    let sent = client.ask(sender.clone(), to.0.clone(), text.0, files)?;
     let question = sent.id;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
@@ -100,7 +101,10 @@ pub fn ask(
     if no_wait.0 {
         return Ok(Success::code(0));
     }
-    Ok(report(question, &wait_for_answer(&client, question)?)?)
+    Ok(report(
+        question,
+        &wait_for_answer(&client, &sender, question)?,
+    )?)
 }
 
 /// Show the operator files, without a question
@@ -119,14 +123,21 @@ pub fn show(session: Session, note: Note, shown: Shown, ctx: &Ctx) -> Result<(),
 /// Print the answer to an earlier question or document, waiting for it if needed
 ///
 /// A document that was read without a reply prints nothing, and the exit code is 0.
-/// With `--no-wait` and the item still open, the exit code is 3.
+/// With `--no-wait` and the item still open, the exit code is 3. Only the repo that sent it
+/// gets the answer.
 #[command]
-pub fn answer(no_wait: NoWait, item: Item, ctx: &Ctx) -> Result<Success, Box<dyn Error>> {
+pub fn answer(
+    session: Session,
+    no_wait: NoWait,
+    item: Item,
+    ctx: &Ctx,
+) -> Result<Success, Box<dyn Error>> {
+    let sender = sender(session)?;
     let client = client(ctx)?;
     let answer = if no_wait.0 {
-        client.answer_to(item.0)?
+        client.answer_to(sender, item.0)?
     } else {
-        wait_for_answer(&client, item.0)?
+        wait_for_answer(&client, &sender, item.0)?
     };
     Ok(report(item.0, &answer)?)
 }
@@ -193,8 +204,8 @@ impl Report {
                 Some("was answered by the operator"),
                 0,
             ),
-            Answer::Answered { by, reply } => {
-                let from = author(Some(by));
+            Answer::Answered { by, proven, reply } => {
+                let from = author(Some(by), *proven);
                 let out = format!("Answer to {item} from {from}\n\n{}", quote(reply));
                 (Some(out), None, 0)
             }
@@ -207,9 +218,13 @@ impl Report {
     }
 }
 
-fn wait_for_answer(client: &Client, item: MessageId) -> Result<Answer, ClientError> {
+fn wait_for_answer(
+    client: &Client,
+    sender: &Sender,
+    item: MessageId,
+) -> Result<Answer, ClientError> {
     poll(
-        || client.answer_to(item),
+        || client.answer_to(sender.clone(), item),
         || eprintln!("{item} is put off; still waiting"),
         || thread::sleep(POLL_INTERVAL),
     )
@@ -248,6 +263,7 @@ mod tests {
         let reply = Some("Yes".to_owned());
         let by_repo = Answer::Answered {
             by: "utsikt".parse().unwrap(),
+            proven: true,
             reply: "Yes".into(),
         };
         for closed in [
@@ -292,12 +308,13 @@ mod tests {
                 id,
                 &Answer::Answered {
                     by: "utsikt".parse().unwrap(),
+                    proven: false,
                     reply: format!("Yes{line_break}{note}"),
                 },
             );
             assert_eq!(
                 repo.out,
-                format!("Answer to 7 from the repo utsikt\n\n  Yes\n  {note}\n")
+                format!("Answer to 7 from the repo utsikt (not verified)\n\n  Yes\n  {note}\n")
             );
             assert_eq!(repo.note, None);
         }

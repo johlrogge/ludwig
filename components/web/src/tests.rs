@@ -2,7 +2,7 @@ use super::*;
 use attachment::{ContentHash, File};
 use axum::body::{Body, BodyDataStream, to_bytes};
 use axum::http::request::Builder;
-use bus::{Answer, Fact, Sender};
+use bus::{Answer, Bus, Door, Fact, Sender, Speaker};
 use chrono::{DateTime, Utc};
 use fact_log::{Log, LogError, MemoryLog};
 use file_store::{FileStore, MemoryStorage, Storage};
@@ -18,12 +18,17 @@ fn now() -> DateTime<Utc> {
     "2026-12-21T11:03:00Z".parse().unwrap()
 }
 
-fn sender() -> Sender {
-    Sender {
-        id: "session-a".parse().unwrap(),
-        dir: "/projects/ludwig".into(),
-        repo: "ludwig".parse().unwrap(),
-    }
+fn sender() -> Speaker {
+    session_of("ludwig")
+}
+
+fn session_of(repo: &str) -> Speaker {
+    let claim = Sender {
+        id: format!("session of {repo}").parse().unwrap(),
+        dir: format!("/projects/{repo}"),
+        repo: repo.parse().unwrap(),
+    };
+    Door::Shared.admit(claim, &Bus::default()).unwrap()
 }
 
 fn no_sessions() -> Watch {
@@ -49,6 +54,7 @@ fn managing() -> (Hub, MemoryUnits) {
     let repo = Repo {
         name: "utsikt".parse().unwrap(),
         dir: "/projects/utsikt".into(),
+        read: vec![],
         memory: Bytes::gb(8),
     };
     let units = MemoryUnits::new(now);
@@ -90,7 +96,7 @@ const HTML: &[u8] = b"<script>alert(1)</script>";
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\xff";
 
 fn answer_to(hub: &Hub, item: &str) -> Answer {
-    hub.answer_to(item.parse().unwrap()).unwrap()
+    hub.answer_to(&sender(), item.parse().unwrap()).unwrap()
 }
 
 async fn send(hub: &Hub, request: Builder, body: &str) -> Response {
@@ -258,7 +264,7 @@ async fn the_operator_writes_to_a_repo() {
     let hub = asked();
     let response = send(&hub, post("/messages"), r#"{"to":"utsikt","text":"Hi"}"#).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
-    let message = hub.next_message(&"utsikt".parse().unwrap()).unwrap();
+    let message = hub.next_message(&session_of("utsikt")).unwrap();
     assert_eq!((message.from, message.text.as_str()), (None, "Hi"));
 
     let own = "2 is the operator's own message: only the repo that gets it can reply";
@@ -279,7 +285,7 @@ async fn the_operator_writes_to_a_repo() {
         let why = error_of(response).await;
         assert!(why.starts_with(error), "{why}");
     }
-    assert!(hub.next_message(&"utsikt".parse().unwrap()).is_none());
+    assert!(hub.next_message(&session_of("utsikt")).is_none());
 }
 
 #[tokio::test]

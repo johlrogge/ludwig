@@ -19,8 +19,8 @@ trap 'if [ -e "$0.asked" ]; then exit 0; else exit 1; fi' TERM
 [ -e "$0.ended" ] || [ -e "$0.asked" ]
 "#;
 
-/// Runs in the terminal, in a login shell of the operator: a unit gets hardly any
-/// environment by itself, and must not get the daemon's. It runs its arguments and records
+/// Runs in the terminal, around the sandbox: what it writes is out of the session's reach,
+/// and so are the control groups that it reads. It runs its arguments and records
 /// how that ended, with what the kernel says about memory: of this unit, and of the slice
 /// around it, before and after. The record appears complete or not at all.
 pub const SESSION: &str = r#"ludwig_group=/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)

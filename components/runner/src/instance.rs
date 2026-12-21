@@ -1,10 +1,18 @@
+use std::fs::{self, DirBuilder, Permissions};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use bus::RepoName;
+use sandbox::Places;
 use sha2::{Digest, Sha256};
 
+use crate::UnitsError;
 use crate::trace::with_ending;
+
+/// The longest path that a socket can have.
+const MAX_SOCKET_PATH: usize = 107;
 
 /// One Ludwig, told apart from others by where its files are. The names of its units and
 /// its directory for terminals contain a key made from those places, so a daemon on
@@ -13,6 +21,7 @@ use crate::trace::with_ending;
 pub struct Instance {
     key: String,
     terminals: PathBuf,
+    homes: PathBuf,
 }
 
 impl Instance {
@@ -31,7 +40,12 @@ impl Instance {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         let terminals = runtime.join(format!("ludwig-{key}"));
-        Self { key, terminals }
+        let homes = data.join("homes");
+        Self {
+            key,
+            terminals,
+            homes,
+        }
     }
 
     pub(crate) fn unit(&self, repo: &RepoName) -> String {
@@ -64,9 +78,35 @@ impl Instance {
         with_ending(&self.trace(repo), ".sock")
     }
 
+    /// The directory of the socket that only this repo's sandbox gets. The sandbox has the
+    /// directory mounted and not the socket, which is another one after a restart of Ludwig.
+    pub fn door(&self, repo: &RepoName) -> PathBuf {
+        self.terminals.join("doors").join(dir_name(repo))
+    }
+
+    /// Make sure that the directory of a repo's own socket is there, for the operator alone,
+    /// and tell where the socket goes.
+    pub fn make_door(&self, repo: &RepoName) -> Result<PathBuf, UnitsError> {
+        let door = self.door(repo);
+        let socket = door.join("ludwig.sock");
+        check_socket_path(&socket)?;
+        make_private(&door)
+            .map_err(|e| UnitsError(format!("cannot prepare {}: {e}", door.display())))?;
+        Ok(socket)
+    }
+
     /// Where the files of a repo's latest run are, up to their endings.
     pub(crate) fn trace(&self, repo: &RepoName) -> PathBuf {
         self.terminals.join(escape(repo))
+    }
+
+    /// Everything that belongs to one repo's sandbox alone.
+    pub fn places(&self, repo: &RepoName) -> Places {
+        Places {
+            home: self.homes.join(dir_name(repo)),
+            door: self.door(repo),
+            guard: self.terminals.join("guards").join(dir_name(repo)),
+        }
     }
 
     /// A link to the `dtach` that holds the terminals, for joining one from a shell that
@@ -74,6 +114,20 @@ impl Instance {
     pub fn dtach(&self) -> PathBuf {
         self.terminals.join("dtach")
     }
+}
+
+pub(crate) fn check_socket_path(path: &Path) -> Result<(), UnitsError> {
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
+        let path = path.display();
+        return Err(UnitsError(format!("{path} is too long for a socket")));
+    }
+    Ok(())
+}
+
+fn make_private(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    // It may have been there already.
+    fs::set_permissions(dir, Permissions::from_mode(0o700))
 }
 
 /// The repo's name as a part of a unit's name, where systemd allows few characters. The
@@ -87,6 +141,15 @@ fn escape(repo: &RepoName) -> String {
         other => format!("\\x{other:02x}"),
     });
     escaped.collect()
+}
+
+/// The repo's name as that of a directory.
+fn dir_name(repo: &RepoName) -> String {
+    match escape(repo) {
+        // These two would lead elsewhere.
+        dots if dots == "." || dots == ".." => dots.replace('.', "\\x2e"),
+        name => name,
+    }
 }
 
 fn unescape(name: &str) -> Option<RepoName> {
@@ -156,6 +219,19 @@ mod tests {
     }
 
     #[test]
+    fn a_door_that_was_there_is_made_private() {
+        let root = tempfile::tempdir().unwrap();
+        let instance = Instance::new(Path::new("/data"), root.path());
+        let door = instance.door(&name("utsikt"));
+        fs::create_dir_all(&door).unwrap();
+        fs::set_permissions(&door, Permissions::from_mode(0o755)).unwrap();
+        let socket = instance.make_door(&name("utsikt")).unwrap();
+        assert_eq!(socket, door.join("ludwig.sock"));
+        let mode = fs::metadata(&door).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
     fn no_name_leads_out_of_the_directory() {
         let instance = instance("/data", "/run");
         for path in [
@@ -163,6 +239,19 @@ mod tests {
             with_ending(&instance.trace(&name("..")), ".ended"),
         ] {
             assert_eq!(path.parent(), Some(instance.terminals()));
+        }
+        for (of, dir) in [
+            ("..", r"\x2e\x2e"),
+            (".", r"\x2e"),
+            (".x", ".x"),
+            ("a b", r"a\x20b"),
+        ] {
+            let doors = instance.terminals().join("doors");
+            assert_eq!(instance.door(&name(of)), doors.join(dir));
+            let Places { home, door, guard } = instance.places(&name(of));
+            assert_eq!(home, Path::new("/data/homes").join(dir));
+            assert_eq!(door, doors.join(dir));
+            assert_eq!(guard, instance.terminals().join("guards").join(dir));
         }
     }
 }

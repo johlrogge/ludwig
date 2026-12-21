@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use nng::options::{Options, RecvMaxSize};
 use nng::{Aio, AioResult, Context, Error, Message, Protocol, Socket};
 
-use crate::{MAX_MESSAGE, Reply, Request};
+use crate::{Call, MAX_MESSAGE, Reply, UNREADABLE};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
@@ -89,9 +89,9 @@ impl Server {
         Stopper(self.socket.clone())
     }
 
-    /// Hand over requests, one at a time, until stopped. `handle` must return quickly: it
+    /// Hand over calls, one at a time, until stopped. `handle` must return quickly: it
     /// gives what takes time to another thread, together with the [`Responder`].
-    pub fn run(self, mut handle: impl FnMut(Request, Responder)) -> Result<(), ServerError> {
+    pub fn run(self, mut handle: impl FnMut(Call, Responder)) -> Result<(), ServerError> {
         loop {
             // Each request has a context of its own, so replies can come in any order.
             let request = self.socket.context().and_then(|context| {
@@ -104,9 +104,12 @@ impl Server {
                 Err(other) => return Err(ServerError::Socket(other)),
             };
             match serde_json::from_slice(&request) {
-                Ok(request) => handle(request, responder),
+                Ok(call) => handle(call, responder),
                 Err(e) => {
-                    let why = format!("the daemon can't read this request: {e}");
+                    let why = format!(
+                        "{UNREADABLE}, so nothing was done: the command is probably from \
+                         another version of ludwig than the daemon ({e})"
+                    );
                     responder.reply(&Reply::Refused(why));
                 }
             }

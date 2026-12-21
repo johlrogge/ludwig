@@ -40,6 +40,8 @@ pub enum Run {
         dir: PathBuf,
         /// The most memory that it may use.
         limit: Bytes,
+        /// Whether it was started in a sandbox.
+        isolated: bool,
     },
     /// systemd has given up on it, and these processes are still there.
     LeftBehind {
@@ -108,7 +110,7 @@ impl fmt::Display for Why {
             }
             Self::ExitCode(code) => write!(f, "it ended with exit code {code}"),
             Self::Lost => write!(f, "it was ended from outside, and left no word of why"),
-            Self::NeverBegan => write!(f, "its terminal or its login shell did not start"),
+            Self::NeverBegan => write!(f, "its terminal did not start"),
             Self::Unreadable => write!(f, "it ended, but the record of how can't be read"),
         }
     }
@@ -295,6 +297,7 @@ mod tests {
         Repo {
             name: name(n),
             dir: format!("/projects/{n}").into(),
+            read: vec![],
             memory: Bytes::gb(8),
         }
     }
@@ -342,6 +345,7 @@ mod tests {
             usage,
             dir: "/projects/utsikt".into(),
             limit: Bytes::gb(8),
+            isolated: true,
         };
         assert_eq!(runner.look(&repo), Ok(running));
         assert_eq!(units.started(), [(repo.clone(), Conversation::Latest)]);

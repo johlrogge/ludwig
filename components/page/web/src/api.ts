@@ -85,6 +85,8 @@ export type Run =
     readonly processes: number;
     /** What to run in a terminal to join it. */
     readonly join: string;
+    /** Whether it is in a sandbox: it reaches its own repo and nothing else of the operator's. */
+    readonly isolated: boolean;
   }
   /** It was ended, but these are still there. It can't be started or stopped. */
   | { readonly state: "leftBehind"; readonly processes: number }
@@ -95,7 +97,7 @@ export type Run =
     readonly why: string;
   };
 
-/** A message to a repo. Who it is from is what the sender claims. */
+/** A message to a repo. */
 export interface Message {
   readonly id: number;
   /** The sending repo's name, or null for the operator. */
@@ -110,6 +112,12 @@ export interface Message {
   readonly taken: boolean;
   /** Whether it can be answered now: a repo's question without an answer. */
   readonly open: boolean;
+  /**
+   * Whether it is proven that `from` is right: it came through the socket that only that
+   * repo's isolated session has. True for the operator. Otherwise it is what the sender
+   * claims.
+   */
+  readonly proven: boolean;
   readonly reply: MessageReply | null;
 }
 
@@ -118,6 +126,12 @@ export interface MessageReply {
   readonly from: string | null;
   readonly at: string;
   readonly text: string;
+  /**
+   * Whether it is proven that `from` is right: it came through the socket that only that
+   * repo's isolated session has. True for the operator. Otherwise it is what the sender
+   * claims.
+   */
+  readonly proven: boolean;
 }
 
 /** Something to answer (a question) or to look at (a document). */
@@ -126,6 +140,11 @@ export interface Item {
   readonly id: number;
   /** The name of the session it comes from. */
   readonly session: string;
+  /**
+   * Whether it is proven that `session` is right: it came through the socket that only that
+   * repo's isolated session has. Otherwise it is what the sender claims.
+   */
+  readonly proven: boolean;
   /** When it was sent, ready to show. */
   readonly at: string;
   /** Never empty for a question; a document may come without a word. */

@@ -49,6 +49,7 @@ pub enum RunView {
         memory: String,
         processes: usize,
         join: String,
+        isolated: bool,
     },
     LeftBehind {
         processes: usize,
@@ -110,13 +111,18 @@ where
     match run {
         Run::Stopped => RunView::Stopped,
         Run::Running {
-            id, since, usage, ..
+            id,
+            since,
+            usage,
+            isolated,
+            ..
         } => RunView::Running {
             id: id.clone(),
             since: show_time(*since, zone),
             memory: usage.memory.rounded().to_string(),
             processes: usage.processes,
             join: format!("{} join {}", quoted(ludwig), quoted(&repo.to_string())),
+            isolated: *isolated,
         },
         Run::LeftBehind { processes } => RunView::LeftBehind {
             processes: *processes,

@@ -162,9 +162,10 @@ fn left_behind(processes: usize) -> String {
 /// An error that says what is known of the session. Without a reply that isn't much.
 fn in_doubt(error: ClientError, session: &str) -> String {
     match error {
-        ClientError::NotRunning | ClientError::Refused(_) | ClientError::TooLarge => {
-            error.to_string()
-        }
+        ClientError::NotRunning
+        | ClientError::Refused(_)
+        | ClientError::OtherVersion(_)
+        | ClientError::TooLarge => error.to_string(),
         ClientError::Lost(cause) | ClientError::Transport(cause) => {
             format!(
                 "no reply from the ludwig daemon ({cause}): {session}; the page shows what runs"

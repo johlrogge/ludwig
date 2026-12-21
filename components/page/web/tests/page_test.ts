@@ -76,9 +76,10 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "old /projects/old",
       "Running since 21 Dec 12:01, using 320 MB of 4 GB, 5 processes",
       "Join it in any terminal: ludwig join old",
+      "Not isolated: it can reach your files, your keys and this page. To isolate it, stop it and start it again.",
       "Not on the list of repos any more, so it can't be started.",
     ],
-    ["mdma 21 Dec 12:04", "Which port?"],
+    ["mdma (not verified) 21 Dec 12:04", "Which port?"],
     [
       "ludwig 21 Dec 12:11",
       "Working",
@@ -111,7 +112,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Start with the README",
     ],
     [
-      "repo mdma to repo ludwig 21 Dec 12:09",
+      "repo mdma (not verified) to repo ludwig 21 Dec 12:09",
       "Which version runs?",
       "repo ludwig 21 Dec 12:11",
       "0.1.0",
@@ -199,7 +200,7 @@ Deno.test("a lost connection shows, and nothing claims to be current", () => {
 
 Deno.test("a repo called You doesn't look like the operator", () => {
   const bylines = (party: string | null) => {
-    const reply = { from: party, at: "12:01", text: "Yes" };
+    const reply = { from: party, at: "12:01", text: "Yes", proven: true };
     const sent = sample.messages.slice(0, 1).map((message) => ({
       ...message,
       from: party,
@@ -217,6 +218,22 @@ Deno.test("a repo called You doesn't look like the operator", () => {
     "repo You to repo utsikt 12:00",
     "repo You 12:01",
   ]);
+});
+
+Deno.test("who it is from is marked where nothing proves it, and only there", () => {
+  const marks = (proven: boolean) => {
+    const item = (id: number) => ({ ...question(id), proven });
+    const [message] = sample.messages.filter(({ reply }) => reply);
+    assert.ok(message?.reply);
+    const reply = { ...message.reply, proven };
+    const { root } = open(arrived({
+      ...withItems([item(1)], [item(2)]),
+      messages: [{ ...message, proven, reply }],
+    }));
+    return root.text.split("(not verified)").length - 1;
+  };
+  assert.equal(marks(true), 0);
+  assert.equal(marks(false), 4);
 });
 
 /** The sample with sessions that do this, called "0", "1" and so on. */
@@ -517,16 +534,25 @@ Deno.test("without managed repos or a problem there is no section for them", () 
   assert.match(section(root, "repos").text, /Line 3 is no repo/);
 });
 
-Deno.test("a problem is shown with the repos, and so is the missing isolation", () => {
+Deno.test("a problem is shown with the repos, and so is the shared limit", () => {
   const { root } = open(arrived({ ...sample, problem: "Line 3 is no repo" }));
   const repos = section(root, "repos");
-  assert.match(repos.text, /not isolated yet/);
-  assert.match(repos.text, /Together they may use 20 GB of memory/);
+  assert.match(repos.text, /Together the sessions may use 20 GB of memory/);
   const alerts = repos.all("p").filter((p) =>
     p.getAttribute("role") === "alert"
   );
   assert.deepEqual(texts(alerts), ["Line 3 is no repo"]);
   assert.equal(repos.all("li").length, sample.managed.length);
+});
+
+Deno.test("only a session that is not isolated says so", () => {
+  const isolated = running("12:00");
+  const { root, dispatch } = open(arrived(withRuns({ utsikt: isolated })));
+  assert.doesNotMatch(section(root, "repos").text, /[Ii]solated/);
+  dispatch(
+    arrived(withRuns({ utsikt: { ...isolated, isolated: false } })),
+  );
+  assert.match(section(root, "repos").text, /Not isolated: .* start it again/);
 });
 
 Deno.test("the buttons follow the state, and each refers to its repo's name", () => {

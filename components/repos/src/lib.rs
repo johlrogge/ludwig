@@ -3,6 +3,7 @@
 
 mod bytes;
 mod name;
+mod private;
 
 use std::collections::BTreeMap;
 use std::io;
@@ -14,6 +15,7 @@ use serde_json::Value;
 
 pub use bytes::{BadBytes, Bytes};
 pub use name::{NameError, repo_of};
+pub use private::{Private, PrivateError};
 
 /// What a session may use when the list doesn't say.
 const DEFAULT_MEMORY: Bytes = Bytes::gb(8);
@@ -23,6 +25,8 @@ const DEFAULT_MEMORY: Bytes = Bytes::gb(8);
 pub struct Repo {
     pub name: RepoName,
     pub dir: PathBuf,
+    /// Other directories that its session may read, as the list has them.
+    pub read: Vec<PathBuf>,
     /// The most memory that its session may use.
     pub memory: Bytes,
 }
@@ -57,7 +61,11 @@ pub enum EntryError {
     #[error("there is no directory {}", .0.display())]
     NoDirectory(PathBuf),
     #[error(transparent)]
+    Private(#[from] PrivateError),
+    #[error(transparent)]
     Name(#[from] NameError),
+    #[error("{} leads to {}: list that directory itself", .dir.display(), .real.display())]
+    OtherName { dir: PathBuf, real: PathBuf },
     #[error("{} is the repo {name}, and so is {}", .dir.display(), .first.display())]
     SameName {
         name: RepoName,
@@ -89,30 +97,46 @@ struct File {
 #[serde(deny_unknown_fields)]
 struct Entry {
     dir: String,
+    #[serde(default)]
+    read: Vec<String>,
     memory: Option<Bytes>,
 }
 
 /// The operator's list; an empty one if there is no file.
-pub fn read(file: &Path, home: Option<&Path>) -> Result<List, ReposError> {
+pub fn read(file: &Path, home: Option<&Path>, private: &Private) -> Result<List, ReposError> {
+    let allowed = |dir: &Path| Ok(private.resolve(dir).map(drop)?);
     match std::fs::read_to_string(file) {
-        Ok(text) => parse(&text, home, name_at),
+        Ok(text) => parse(&text, home, name_at, allowed),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(List::default()),
         Err(e) => Err(ReposError::Read(e)),
     }
 }
 
+/// The name that the operator's own path gives the repo. Its sessions speak in that name, so
+/// nothing that they can write, such as what git finds in the directory, may decide it.
 fn name_at(dir: &Path) -> Result<RepoName, EntryError> {
     if !dir.is_dir() {
         return Err(EntryError::NoDirectory(dir.to_owned()));
     }
-    Ok(repo_of(dir)?)
+    let real = dir
+        .canonicalize()
+        .map_err(|_| EntryError::NoDirectory(dir.to_owned()))?;
+    if real.file_name() != dir.file_name() {
+        let dir = dir.to_owned();
+        return Err(EntryError::OtherName { dir, real });
+    }
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    Ok(name
+        .parse()
+        .map_err(|_| NameError::NoName(dir.to_owned()))?)
 }
 
-/// `name_of` tells which repo a directory is in.
+/// `name_of` tells which repo a directory is in, and `allowed` whether a session may have it.
 fn parse(
     text: &str,
     home: Option<&Path>,
     name_of: impl Fn(&Path) -> Result<RepoName, EntryError>,
+    allowed: impl Fn(&Path) -> Result<(), EntryError>,
 ) -> Result<List, ReposError> {
     let File { repos, unknown } = serde_json::from_str(text)?;
     let mut list = List {
@@ -120,7 +144,7 @@ fn parse(
         problems: unknown.into_keys().map(BadEntry::Setting).collect(),
     };
     for (entry, number) in repos.into_iter().zip(1..) {
-        match repo(entry, home, &name_of, &list.repos) {
+        match repo(entry, home, &name_of, &allowed, &list.repos) {
             Ok(repo) => list.repos.push(repo),
             Err(why) => list.problems.push(BadEntry::Repo { number, why }),
         }
@@ -132,20 +156,33 @@ fn repo(
     entry: Value,
     home: Option<&Path>,
     name_of: impl Fn(&Path) -> Result<RepoName, EntryError>,
+    allowed: impl Fn(&Path) -> Result<(), EntryError>,
     others: &[Repo],
 ) -> Result<Repo, EntryError> {
     let named = entry.get("dir").and_then(Value::as_str);
     let named = named.map(|dir| format!("{dir}: ")).unwrap_or_default();
     let entry = Entry::deserialize(entry);
-    let Entry { dir, memory } = entry.map_err(|e| EntryError::Json(format!("{named}{e}")))?;
+    let entry = entry.map_err(|e| EntryError::Json(format!("{named}{e}")))?;
+    let Entry { dir, read, memory } = entry;
     let dir = absolute(dir, home)?;
     let name = name_of(&dir)?;
+    allowed(&dir)?;
+    let read = read.into_iter().map(|dir| {
+        let dir = absolute(dir, home)?;
+        allowed(&dir).map(|()| dir)
+    });
+    let read = read.collect::<Result<_, EntryError>>()?;
     if let Some(first) = others.iter().find(|repo| repo.name == name) {
         let first = first.dir.clone();
         return Err(EntryError::SameName { name, dir, first });
     }
     let memory = memory.unwrap_or(DEFAULT_MEMORY);
-    Ok(Repo { name, dir, memory })
+    Ok(Repo {
+        name,
+        dir,
+        read,
+        memory,
+    })
 }
 
 fn absolute(dir: String, home: Option<&Path>) -> Result<PathBuf, EntryError> {
@@ -168,16 +205,22 @@ mod tests {
 
     /// Every directory is the repo that its last part names.
     fn parse_plain(text: &str) -> Result<List, ReposError> {
-        parse(text, Some(Path::new("/home/nannette")), |dir| {
+        let name_of = |dir: &Path| {
             let name = dir.file_name().unwrap().to_str().unwrap();
             Ok(name.parse().unwrap())
-        })
+        };
+        let allowed = |dir: &Path| match dir.ends_with("secret") {
+            true => Err(PrivateError::Home(dir.to_owned()).into()),
+            false => Ok(()),
+        };
+        parse(text, Some(Path::new("/home/nannette")), name_of, allowed)
     }
 
     fn repo(name: &str, dir: &str, memory: Bytes) -> Repo {
         Repo {
             name: name.parse().unwrap(),
             dir: dir.into(),
+            read: Vec::new(),
             memory,
         }
     }
@@ -207,12 +250,29 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_reads_what_its_entry_gives_it() {
+        let list = r#"{ "repos": [{ "dir": "/a", "read": ["~/projects/mdma", "/srv/b"] }] }"#;
+        let list = parse_plain(list).unwrap();
+        let expected = ["/home/nannette/projects/mdma", "/srv/b"];
+        assert_eq!(list.repos[0].read, expected.map(PathBuf::from));
+    }
+
+    #[test]
     fn a_bad_entry_is_named_and_the_others_stay() {
         for (entry, why) in [
             (
-                r#"{ "dir": "/a", "read": ["/b"] }"#,
-                "entry 2: /a: unknown field `read`",
+                r#"{ "dir": "/a", "reads": ["/b"] }"#,
+                "entry 2: /a: unknown field `reads`",
             ),
+            (
+                r#"{ "dir": "/a", "read": ["/b", "/secret"] }"#,
+                "entry 2: /secret would give away",
+            ),
+            (
+                r#"{ "dir": "/a", "read": ["b"] }"#,
+                "entry 2: \"b\" is neither an absolute path",
+            ),
+            (r#"{ "dir": "/secret" }"#, "entry 2: /secret would give"),
             (r#"{ "memory": "8G" }"#, "entry 2: missing field `dir`"),
             (r#""/a""#, "entry 2: invalid type: string"),
             (
@@ -268,7 +328,7 @@ mod tests {
     #[test]
     fn a_home_that_is_unknown_is_only_missed_when_it_is_needed() {
         let list = r#"{ "repos": [{ "dir": "/a" }, { "dir": "~/b" }] }"#;
-        let list = parse(list, None, |_| Ok("a".parse().unwrap())).unwrap();
+        let list = parse(list, None, |_| Ok("a".parse().unwrap()), |_| Ok(())).unwrap();
         assert_eq!(list.repos.len(), 1);
         assert!(problems(&list)[0].contains("HOME isn't set"));
     }
@@ -277,18 +337,54 @@ mod tests {
     fn the_file_and_its_directories_are_looked_up() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("repos.json");
-        let none = read(&file, None).unwrap();
+        let private = Private::new(Some(root.path()), []);
+        let none = read(&file, None, &private).unwrap();
         assert!(none.repos.is_empty() && none.problems.is_empty());
 
         let entries = r#"{ "repos": [{ "dir": "~/gone" }, { "dir": "~/notes" }] }"#;
         std::fs::write(&file, entries).unwrap();
         let dir = root.path().join("notes");
         std::fs::create_dir(&dir).unwrap();
-        let list = read(&file, Some(root.path())).unwrap();
+        let list = read(&file, Some(root.path()), &private).unwrap();
         assert_eq!(list.repos[0].name.to_string(), "notes");
         assert_eq!(list.repos[0].dir, dir);
         assert!(problems(&list)[0].starts_with("entry 1: there is no directory"));
 
-        assert!(matches!(read(&dir, None), Err(ReposError::Read(_))));
+        assert!(matches!(
+            read(&dir, None, &private),
+            Err(ReposError::Read(_))
+        ));
+    }
+
+    #[test]
+    fn a_session_cannot_rename_its_repo() {
+        let root = tempfile::tempdir().unwrap();
+        let [utsikt, mdma] = ["utsikt", "mdma"].map(|name| {
+            let dir = root.path().join(name);
+            for part in ["objects", "refs"] {
+                std::fs::create_dir_all(dir.join(".git").join(part)).unwrap();
+            }
+            std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            dir
+        });
+        std::fs::write(utsikt.join(".git/commondir"), "../../mdma/.git\n").unwrap();
+        let claimed = repo_of(&utsikt).unwrap().to_string();
+        assert_eq!(claimed, "mdma", "git believes what the session wrote");
+        assert_eq!(name_at(&utsikt).unwrap().to_string(), "utsikt");
+        assert_eq!(name_at(&mdma).unwrap().to_string(), "mdma");
+    }
+
+    #[test]
+    fn a_link_with_another_name_is_not_a_repo_on_the_list() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("utsikt");
+        std::fs::create_dir(&dir).unwrap();
+        let link = root.path().join("mdma");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let error = name_at(&link).unwrap_err().to_string();
+        assert!(
+            error.ends_with("/utsikt: list that directory itself"),
+            "{error}"
+        );
     }
 }

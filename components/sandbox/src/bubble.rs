@@ -1,0 +1,322 @@
+//! What is in a sandbox, as arguments for bubblewrap. What isn't here isn't there.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use crate::network::Addresses;
+use crate::{Places, guard};
+
+/// What programs need from `/etc`: names of users, hosts and services, how to resolve and
+/// trust them, the time zone, shared libraries, and Nix's settings. Those missing on this
+/// computer are left out.
+const ETC: [&str; 15] = [
+    "ca-certificates",
+    "group",
+    "host.conf",
+    "hosts",
+    "ld.so.cache",
+    "localtime",
+    "locale.conf",
+    "nix/nix.conf",
+    "nsswitch.conf",
+    "os-release",
+    "passwd",
+    "protocols",
+    "resolv.conf",
+    "services",
+    "ssl",
+];
+
+/// Where the door is in the sandbox. It is mounted as a directory, because the daemon makes
+/// a new socket each time it starts.
+const DOOR: &str = "/run/ludwig";
+const SOCKET: &str = "ludwig.sock";
+
+const NIX_DAEMON: &str = "/nix/var/nix/daemon-socket";
+
+/// The computer and the operator's account.
+pub struct Host {
+    pub uid: u32,
+    pub gid: u32,
+    pub user: String,
+    pub home: PathBuf,
+    /// Such as `/bin` to `usr/bin`.
+    pub links: Vec<(PathBuf, PathBuf)>,
+    pub addresses: Addresses,
+}
+
+/// What one repo's session sees beside what they all see. All where they are really.
+pub struct Seen {
+    pub dir: PathBuf,
+    /// `None` if the directory isn't a git repo.
+    pub hooks: Option<PathBuf>,
+    pub read: Vec<PathBuf>,
+    pub ludwig: PathBuf,
+    pub places: Places,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+}
+
+impl Seen {
+    /// The directories mounted where they are on the host, outer ones first, so that none
+    /// covers another. What is in the repo is left out: it is there, and writable.
+    pub fn mounts(&self) -> impl Iterator<Item = (&Path, Access)> {
+        let given = self.read.iter().chain([&self.ludwig]);
+        let given = given.filter(|dir| !dir.starts_with(&self.dir));
+        let mut mounts: Vec<_> = given.map(|dir| (&**dir, Access::Read)).collect();
+        mounts.push((&self.dir, Access::Write));
+        mounts.sort_by_key(|(dir, _)| dir.components().count());
+        mounts.into_iter()
+    }
+
+    pub fn told(&self) -> String {
+        let read: Vec<_> = self.read.iter().map(|d| d.display().to_string()).collect();
+        let read = match &read[..] {
+            [] => String::new(),
+            read => format!(" You can also read {}.", read.join(", ")),
+        };
+        format!(
+            "You are in a sandbox: of the operator's files you see only this repo, where \
+             .git/hooks is read-only.{read} Your home directory is this repo's own. The \
+             internet and the local network work; other programs and services on this \
+             computer can't be reached. If you need more, say what and why with `ludwig \
+             ask`; don't try to get around it. A web page that you serve can't be opened in \
+             the operator's browser yet: show him pictures or files with `ludwig show`."
+        )
+    }
+}
+
+/// Everything up to the command that runs in the sandbox. `devenv` is where that program
+/// is.
+pub fn arguments(seen: &Seen, host: &Host, devenv: &Path) -> Vec<OsString> {
+    let mut args = Args(Vec::new());
+    let runtime = PathBuf::from(format!("/run/user/{}", host.uid));
+    args.add(["--unshare-user", "--unshare-pid", "--unshare-ipc"]);
+    args.add(["--unshare-uts", "--unshare-cgroup-try", "--die-with-parent"]);
+    args.add(["--uid", &host.uid.to_string()]);
+    args.add(["--gid", &host.gid.to_string()]);
+    // Without this it keeps those it got for setting up the network.
+    args.add(["--cap-drop", "ALL"]);
+
+    args.bind(Access::Read, "/nix", "/nix");
+    // Read-only, so that the session can't put another socket there; it can still connect.
+    args.bind(Access::Read, guard::door(&seen.places.guard), NIX_DAEMON);
+    args.bind(Access::Read, "/usr", "/usr");
+    for (link, to) in &host.links {
+        args.add([OsString::from("--symlink"), to.into(), link.into()]);
+    }
+    for file in ETC {
+        let file = Path::new("/etc").join(file);
+        args.add([
+            OsString::from("--ro-bind-try"),
+            file.clone().into(),
+            file.into(),
+        ]);
+    }
+    args.add(["--proc", "/proc", "--dev", "/dev"]);
+    args.add(["--tmpfs", "/tmp", "--tmpfs", "/var/tmp"]);
+    // Writable, because devenv and just put things there.
+    args.add(["--perms", "0700", "--tmpfs"]);
+    args.add([&runtime]);
+    args.bind(Access::Read, &seen.places.door, DOOR);
+    let socket = Path::new(DOOR).join(SOCKET);
+    args.add([
+        OsString::from("--symlink"),
+        socket.into(),
+        runtime.join(SOCKET).into(),
+    ]);
+
+    args.bind(Access::Write, &seen.places.home, &host.home);
+    for (dir, access) in seen.mounts() {
+        args.bind(access, dir, dir);
+    }
+    if let Some(hooks) = &seen.hooks {
+        args.bind(Access::Read, hooks, hooks);
+    }
+    args.add([OsString::from("--chdir"), seen.dir.clone().into()]);
+
+    args.add(["--clearenv"]);
+    let bin = devenv.parent().unwrap_or(Path::new("/usr/bin"));
+    let mut path = OsString::from(bin);
+    path.push(":/usr/bin:");
+    path.push(&seen.ludwig);
+    args.set("PATH", path);
+    args.set("HOME", &host.home);
+    args.set("USER", &host.user);
+    args.set("LOGNAME", &host.user);
+    args.set("SHELL", "/bin/sh");
+    args.set("LANG", "C.UTF-8");
+    args.set("TERM", "xterm-256color");
+    args.set("XDG_RUNTIME_DIR", runtime);
+    // Never the store's own files, whatever becomes of the guard.
+    args.set("NIX_REMOTE", "daemon");
+    // Ludwig's own shell starts a daemon, but not for a session.
+    args.set("LUDWIG_STARTING", "1");
+    args.add(["--"]);
+    args.0
+}
+
+struct Args(Vec<OsString>);
+
+impl Args {
+    fn add<S: Into<OsString>, const N: usize>(&mut self, args: [S; N]) {
+        self.0.extend(args.map(Into::into));
+    }
+
+    fn bind(&mut self, access: Access, from: impl Into<OsString>, to: impl Into<OsString>) {
+        let how = match access {
+            Access::Read => "--ro-bind",
+            Access::Write => "--bind",
+        };
+        self.add([how.into(), from.into(), to.into()]);
+    }
+
+    fn set(&mut self, name: &str, value: impl Into<OsString>) {
+        self.add(["--setenv".into(), name.into(), value.into()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(read: &[&str]) -> Seen {
+        Seen {
+            dir: "/home/n/projects/utsikt".into(),
+            hooks: Some("/home/n/projects/utsikt/.git/hooks".into()),
+            read: read.iter().map(PathBuf::from).collect(),
+            ludwig: "/home/n/projects/ludwig/target/debug".into(),
+            places: Places {
+                home: "/data/homes/utsikt".into(),
+                door: "/run/user/7/ludwig-1/doors/utsikt".into(),
+                guard: "/run/user/7/ludwig-1/guards/utsikt".into(),
+            },
+        }
+    }
+
+    fn args(seen: &Seen) -> Vec<String> {
+        let host = Host {
+            uid: 7,
+            gid: 8,
+            user: "n".into(),
+            home: "/home/n".into(),
+            links: vec![("/bin".into(), "usr/bin".into())],
+            addresses: Addresses::default(),
+        };
+        let args = arguments(seen, &host, Path::new("/nix/store/x/bin/devenv"));
+        args.into_iter().map(|a| a.into_string().unwrap()).collect()
+    }
+
+    /// Every mount of something on the host, in order.
+    fn mounted(args: &[String]) -> Vec<(&str, &str, &str)> {
+        let binds = args.windows(3).filter(|a| a[0].contains("bind"));
+        binds.map(|a| (&*a[0], &*a[1], &*a[2])).collect()
+    }
+
+    #[test]
+    fn only_what_a_session_needs_is_mounted() {
+        let args = args(&seen(&["/home/n/projects/mdma"]));
+        let (etc, rest): (Vec<_>, Vec<_>) = mounted(&args)
+            .into_iter()
+            .partition(|(_, from, _)| from.starts_with("/etc/"));
+        assert!(
+            etc.iter()
+                .all(|(how, from, to)| *how == "--ro-bind-try" && from == to)
+        );
+        assert_eq!(etc.len(), ETC.len());
+        let guard = "/run/user/7/ludwig-1/guards/utsikt/door";
+        let (repo, ludwig) = (
+            "/home/n/projects/utsikt",
+            "/home/n/projects/ludwig/target/debug",
+        );
+        let hooks = "/home/n/projects/utsikt/.git/hooks";
+        let mdma = "/home/n/projects/mdma";
+        let expected = [
+            ("--ro-bind", "/nix", "/nix"),
+            ("--ro-bind", guard, "/nix/var/nix/daemon-socket"),
+            ("--ro-bind", "/usr", "/usr"),
+            (
+                "--ro-bind",
+                "/run/user/7/ludwig-1/doors/utsikt",
+                "/run/ludwig",
+            ),
+            ("--bind", "/data/homes/utsikt", "/home/n"),
+            ("--ro-bind", mdma, mdma),
+            ("--bind", repo, repo),
+            ("--ro-bind", ludwig, ludwig),
+            ("--ro-bind", hooks, hooks),
+        ];
+        assert_eq!(rest, expected);
+    }
+
+    #[test]
+    fn a_wider_directory_never_covers_the_repo() {
+        let mut seen = seen(&["/home/n/projects", "/home/n/projects/utsikt/docs"]);
+        let mounts = |seen: &Seen| -> Vec<(PathBuf, Access)> {
+            seen.mounts()
+                .map(|(dir, access)| (dir.to_owned(), access))
+                .collect()
+        };
+        let projects = (PathBuf::from("/home/n/projects"), Access::Read);
+        let repo = (PathBuf::from("/home/n/projects/utsikt"), Access::Write);
+        let found = mounts(&seen);
+        assert_eq!(found[..2], [projects.clone(), repo.clone()]);
+        assert_eq!(found.len(), 3, "what is in the repo stays writable");
+        seen.ludwig = "/home/n/projects/utsikt/target/debug".into();
+        assert_eq!(
+            mounts(&seen),
+            [projects, repo],
+            "so that Ludwig can build itself"
+        );
+    }
+
+    #[test]
+    fn the_environment_starts_empty() {
+        let args = args(&seen(&[]));
+        let set = args.iter().enumerate().filter(|(_, a)| *a == "--setenv");
+        let names: Vec<_> = set.map(|(i, _)| &*args[i + 1]).collect();
+        let expected = [
+            "PATH",
+            "HOME",
+            "USER",
+            "LOGNAME",
+            "SHELL",
+            "LANG",
+            "TERM",
+            "XDG_RUNTIME_DIR",
+            "NIX_REMOTE",
+            "LUDWIG_STARTING",
+        ];
+        assert_eq!(names, expected);
+        let cleared = args.iter().position(|a| a == "--clearenv").unwrap();
+        assert!(cleared < args.iter().position(|a| a == "--setenv").unwrap());
+        assert_eq!(args.last().unwrap(), "--");
+        assert!(args.windows(2).any(|a| a == ["--cap-drop", "ALL"]));
+    }
+
+    #[test]
+    fn the_door_is_where_the_command_line_looks() {
+        let args = args(&seen(&[]));
+        let link = [
+            "--symlink",
+            "/run/ludwig/ludwig.sock",
+            "/run/user/7/ludwig.sock",
+        ];
+        assert!(args.windows(3).any(|a| a == link));
+        let runtime = ["--setenv", "XDG_RUNTIME_DIR", "/run/user/7"];
+        assert!(args.windows(3).any(|a| a == runtime));
+    }
+
+    #[test]
+    fn a_session_is_told_what_it_sees() {
+        let told = seen(&["/srv/a", "/srv/b"]).told();
+        for part in ["read /srv/a, /srv/b.", "`ludwig ask`", "browser yet"] {
+            assert!(told.contains(part), "{part}");
+        }
+        assert!(!seen(&[]).told().contains("also read"));
+    }
+}
