@@ -23,7 +23,7 @@ export interface State {
 export interface Work {
   /** What is typed in the item's box. */
   readonly text: string;
-  /** The last thing done with the item, until the view shows its result. */
+  /** The last thing done with the item, until it is over. */
   readonly attempt: Attempt | null;
 }
 
@@ -101,7 +101,7 @@ export function workOn(state: State, item: number): Work {
   return state.work[item] ?? UNTOUCHED;
 }
 
-/** In flight, or recorded but not in the view yet. */
+/** In flight, or closed but still in the view. */
 export function isBusy({ attempt }: Work): boolean {
   return attempt !== null && attempt.phase !== "failed";
 }
@@ -189,14 +189,18 @@ function placeOf(view: View | null, item: number): Place {
 }
 
 /**
- * Drops an attempt once the item is where it was to land, even if it seemed to fail. One
- * in flight stays until its response, which can come after the view.
+ * Drops an attempt that is over. One in flight stays until its response. One that seemed
+ * to fail is over if the item is where it was to land after all. One that is recorded is
+ * over at once, except that a closing one waits for the view without the item: closing
+ * is final, so that view always comes. A move can be undone elsewhere before any view
+ * shows it, and doing it twice is harmless.
  */
 function settled(work: Work, place: Place): Work {
   const { attempt } = work;
-  const done = attempt !== null && attempt.phase !== "sending" &&
-    ACTS[attempt.act].lands === place;
-  return done ? { ...work, attempt: null } : work;
+  if (attempt === null || attempt.phase === "sending") return work;
+  const { lands } = ACTS[attempt.act];
+  const over = attempt.phase === "sent" ? lands !== "closed" : lands === place;
+  return over ? { ...work, attempt: null } : work;
 }
 
 /** What was typed, but isn't known to be recorded, for items the new view closes. */

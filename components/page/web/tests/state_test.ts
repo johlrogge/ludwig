@@ -165,3 +165,32 @@ Deno.test("nothing is kept for an untouched item or a recorded reply", () => {
     [],
   );
 });
+
+for (const act of ["putOff", "takeBack"] as const) {
+  const here = act === "putOff"
+    ? withItems([question(3)])
+    : withItems([], [question(3)]);
+  const there = act === "putOff"
+    ? withItems([], [question(3)])
+    : withItems([question(3)]);
+  const start: Action[] = [
+    { type: "view", view: here },
+    draft(3, "half"),
+    { type: "act", item: 3, act },
+  ];
+  const usable = (state: ReturnType<typeof after>) =>
+    assert.deepEqual(workOn(state, 3), { text: "half", attempt: null });
+
+  Deno.test(`${act}, undone elsewhere before any view shows it, leaves the item usable`, () => {
+    usable(after(...start, sent, { type: "view", view: here }));
+  });
+
+  Deno.test(`${act}, undone elsewhere before the response, leaves the item usable`, () => {
+    usable(after(
+      ...start,
+      { type: "view", view: there },
+      { type: "view", view: here },
+      sent,
+    ));
+  });
+}

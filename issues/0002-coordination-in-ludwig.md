@@ -21,7 +21,7 @@ Why it matters, from Joakim on 2026-12-21: he could no longer find the open ques
 Three steps, each usable on its own. Step 1 was approved by Joakim on 2026-12-21.
 
 1. **Todo list and files.**
-   - `ludwig ask "…" --file VISION.md` attaches files to a question. `ludwig show VISION.md "…"` asks Joakim to look at a file, without a question.
+   - `ludwig ask "…" --file VISION.md` attaches files to a question. `ludwig show VISION.md --note "…"` asks Joakim to look at a file, without a question.
    - The page starts with "Waiting for you": questions and documents from all sessions, oldest first. A question leaves the list when it is answered, a document when he marks it as read or replies. He can put an item off without losing it.
    - The CLI reads the file and sends its contents, so the daemon never opens a path that a session names. The daemon keeps a copy under its hash, in its own directory. What Joakim read is then on record, even if the file changes later.
    - Text is shown as text and pictures as pictures, never as HTML or script. There is a size limit, with a clear error.

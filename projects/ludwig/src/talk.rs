@@ -202,7 +202,7 @@ mod tests {
         let open = Ok(Answer::Open { later: false });
         let mut answers = [open, Err(ClientError::NotRunning)].into_iter();
         let error = poll(|| answers.next().unwrap(), || {}, || {}).unwrap_err();
-        assert!(error.to_string().contains("just serve"));
+        assert!(error.to_string().contains("isn't running"));
     }
 
     #[test]

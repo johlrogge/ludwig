@@ -25,7 +25,7 @@ Work goes through `just` recipes, the same for humans and agents: `just check`, 
 
 Entering the devenv shell starts the daemon and its page, http://127.0.0.1:5839/, as a background process; it does not for agents or in a worktree. `devenv processes restart ludwig` puts new code to use, `devenv processes logs ludwig` shows its output and `devenv down` stops it. Agents never start or restart it themselves. For trying things out: `just serve --port N`, with `XDG_DATA_HOME` and `XDG_RUNTIME_DIR` in temporary directories.
 
-A session uses `ludwig say "…"` for a status and `ludwig ask "…"` for a question he answers on the page. `--file <path>` attaches a text file or a picture to a question, and `ludwig show <path>…` shows him files without one. If the wait is cut off, `ludwig answer <id>` resumes it.
+A session uses `ludwig say "…"` for a status and `ludwig ask "…"` for a question he answers on the page. `--file <path>` attaches a text file or a picture to a question, and `ludwig show <path>… --note "…"` shows him files without one. If the wait is cut off, `ludwig answer <id>` resumes it.
 
 Tools are added to `devenv.nix`, never installed imperatively.
 

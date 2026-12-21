@@ -33,10 +33,16 @@
   # Entering the shell starts Ludwig. Agents enter it too, for every command and from
   # their own worktrees (where .git is a file), and must not start daemons.
   enterShell = ''
-    if [ -z "''${CLAUDECODE:-}" ] && [ -d "$DEVENV_ROOT/.git" ]; then
+    # `devenv up` runs this hook too: LUDWIG_STARTING keeps it from starting itself.
+    if [ -z "''${CLAUDECODE:-}''${LUDWIG_STARTING:-}" ] && [ -d "$DEVENV_ROOT/.git" ]; then
       # `devenv up` takes seconds even when there is nothing to start.
-      curl -sf -o /dev/null http://127.0.0.1:5839/ || devenv up -d ludwig
-      echo "Ludwig: http://127.0.0.1:5839/"
+      if curl -sf --max-time 2 -o /dev/null http://127.0.0.1:5839/; then
+        echo "Ludwig: http://127.0.0.1:5839/"
+      elif LUDWIG_STARTING=1 devenv up -d ludwig; then
+        echo "Ludwig is starting: http://127.0.0.1:5839/ (if it doesn't come up: devenv processes logs ludwig)"
+      else
+        echo "Ludwig did not start; see: devenv processes logs ludwig" >&2
+      fi
     fi
   '';
 

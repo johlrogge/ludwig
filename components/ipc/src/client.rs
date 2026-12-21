@@ -13,10 +13,14 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
-    #[error("the ludwig daemon isn't running; start it with `just serve`")]
+    #[error(
+        "the ludwig daemon isn't running; the operator starts it by entering ludwig's devenv shell"
+    )]
     NotRunning,
     /// It may or may not have done what was asked.
-    #[error("lost the ludwig daemon before it replied ({0}); is `just serve` still running?")]
+    #[error(
+        "lost the ludwig daemon before it replied ({0}); once it is back, `ludwig answer <id>` resumes a wait"
+    )]
     Lost(Error),
     #[error("cannot talk to the ludwig daemon: {0}")]
     Transport(Error),
