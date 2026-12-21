@@ -39,7 +39,7 @@ pub struct Yes(bool);
 
 /// Start the session of a repo in the background
 ///
-/// The repo must be on the list in ~/.config/ludwig/repos.toml.
+/// The repo must be on the list in ~/.config/ludwig/repos.json.
 #[command]
 pub fn start(resume: Resume, repo: Repo, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let conversation = if resume.0 {

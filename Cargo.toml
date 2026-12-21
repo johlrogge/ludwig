@@ -32,7 +32,6 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", default-features = false }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
-toml = { version = "1.1", default-features = false, features = ["parse", "serde", "std"] }
 web = { path = "components/web" }
 
 [workspace.lints.rust]

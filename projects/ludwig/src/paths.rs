@@ -49,7 +49,7 @@ impl Paths {
     /// The operator's list of repos.
     pub fn repos_file(&self) -> Result<PathBuf, PathError> {
         let config = self.config.as_ref().ok_or(PathError::Config)?;
-        Ok(config.join("ludwig/repos.toml"))
+        Ok(config.join("ludwig/repos.json"))
     }
 
     pub fn home(&self) -> Option<&Path> {
@@ -91,7 +91,7 @@ mod tests {
         );
         assert_eq!(
             paths.repos_file(),
-            Ok("/home/j/.config/ludwig/repos.toml".into())
+            Ok("/home/j/.config/ludwig/repos.json".into())
         );
     }
 
