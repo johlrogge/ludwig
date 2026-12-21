@@ -1,14 +1,24 @@
 import assert from "node:assert/strict";
+import type { Run } from "../src/api.ts";
 import {
   type Act,
   type Action,
   init,
   type Request,
+  type RunAct,
+  runWorkOn,
   type State,
   update,
   workOn,
 } from "../src/state.ts";
-import { after, question, sample, withItems } from "./sample.ts";
+import {
+  after,
+  question,
+  running,
+  sample,
+  withItems,
+  withRuns,
+} from "./sample.ts";
 
 const arrived: Action = { type: "view", view: sample };
 const nothingOpen: Action = { type: "view", view: withItems([]) };
@@ -285,4 +295,197 @@ Deno.test("an outgoing message survives views and a lost connection", () => {
     text: "Hel",
     attempt: null,
   });
+});
+
+const STOPPED: Run = { state: "stopped" };
+const FAILED: Run = {
+  state: "failed",
+  at: "12:05",
+  why: "it ran out of memory",
+};
+const shows = (run: Run): Action => ({
+  type: "view",
+  view: withRuns({ utsikt: run }),
+});
+const run = (act: RunAct, repo = "utsikt"): Action => ({
+  type: "run",
+  repo,
+  act,
+});
+const ask = (asking = true, repo = "utsikt"): Action => ({
+  type: "askStop",
+  repo,
+  asking,
+});
+const accepted: Action = { type: "sent", item: { repo: "utsikt" } };
+const refused: Action = {
+  type: "failed",
+  item: { repo: "utsikt" },
+  error: "No systemd",
+};
+const idle = { asking: false, attempt: null };
+const utsikt = (...actions: Action[]) => runWorkOn(after(...actions), "utsikt");
+
+for (const [act, resume] of [["start", false], ["continue", true]] as const) {
+  Deno.test(`${act} is sent once, for a repo that is stopped or failed`, () => {
+    for (const from of [STOPPED, FAILED]) {
+      const step = update(after(shows(from)), run(act));
+      assert.deepEqual(step.effects, [{
+        type: "send",
+        request: { path: "/start", body: { repo: "utsikt", resume } },
+      }]);
+      for (const other of ["start", "continue"] as const) {
+        assert.deepEqual(update(step.state, run(other)).effects, []);
+      }
+    }
+  });
+}
+
+Deno.test("only a managed repo that doesn't run can be started", () => {
+  assert.deepEqual(
+    update(after(shows(running("12:00"))), run("start")).effects,
+    [],
+  );
+  const state = after(shows(STOPPED));
+  assert.deepEqual(update(state, run("start", "constructor")).effects, []);
+});
+
+Deno.test("a stop is sent only after its question", () => {
+  const state = after(shows(running("12:00")));
+  assert.deepEqual(update(state, run("stop")).effects, []);
+  const asked = update(state, ask());
+  assert.deepEqual(asked.effects, []);
+  const step = update(asked.state, run("stop"));
+  assert.deepEqual(step.effects, [{
+    type: "send",
+    request: { path: "/stop", body: { repo: "utsikt" } },
+  }]);
+  // Neither the stop nor its question can be repeated meanwhile.
+  const again = update(step.state, ask()).state;
+  assert.deepEqual(update(again, run("stop")).effects, []);
+  const kept = update(asked.state, ask(false)).state;
+  assert.deepEqual(update(kept, run("stop")).effects, []);
+});
+
+Deno.test("nothing asks to stop a repo that doesn't run", () => {
+  assert.deepEqual(utsikt(shows(STOPPED), ask()), idle);
+});
+
+Deno.test("the question stays while the same run goes on", () => {
+  const state = after(
+    shows(running("12:00", "1.2 GB")),
+    ask(),
+    shows(running("12:00", "3.4 GB")),
+  );
+  assert.equal(update(state, run("stop")).effects.length, 1);
+});
+
+Deno.test("the question goes when its run ends or is replaced, or its repo goes", () => {
+  for (const next of [STOPPED, FAILED, running("12:09")]) {
+    const state = after(shows(running("12:00")), ask(), shows(next));
+    assert.deepEqual(runWorkOn(state, "utsikt"), idle);
+    assert.deepEqual(update(state, run("stop")).effects, []);
+  }
+  const returned = after(
+    shows(running("12:00")),
+    ask(),
+    nothingOpen,
+    shows(running("12:00")),
+  );
+  assert.deepEqual(runWorkOn(returned, "utsikt"), idle);
+});
+
+Deno.test("a stop waits for the connection, since the run may be another by now", () => {
+  const lost: Action = { type: "disconnected", retrying: true };
+  const state = after(shows(running("12:00")), ask(), lost);
+  assert.deepEqual(update(state, run("stop")).effects, []);
+  const same = update(state, shows(running("12:00"))).state;
+  assert.equal(update(same, run("stop")).effects.length, 1);
+  const other = update(state, shows(running("12:09"))).state;
+  assert.deepEqual(update(other, run("stop")).effects, []);
+});
+
+const BEGUN: [string, Run, Action[]][] = [
+  ["start", STOPPED, [run("start")]],
+  ["continue", FAILED, [run("continue")]],
+  ["stop", running("12:00"), [ask(), run("stop")]],
+];
+for (const [name, before, begin] of BEGUN) {
+  const start = [shows(before), ...begin];
+
+  Deno.test(`an accepted ${name} is under way until the view shows any other run`, () => {
+    const waiting = utsikt(...start, accepted, shows(before));
+    assert.equal(waiting.attempt?.phase, "sent");
+    const others = [STOPPED, FAILED, running("12:09")]
+      .filter((other) => other !== before);
+    for (const other of others) {
+      assert.deepEqual(utsikt(...start, accepted, shows(other)), idle);
+      assert.deepEqual(utsikt(...start, shows(other), accepted), idle);
+      // It came and went before the response.
+      assert.deepEqual(
+        utsikt(...start, shows(other), shows(before), accepted),
+        idle,
+      );
+    }
+  });
+
+  Deno.test(`an accepted ${name} that never shows can be tried again`, () => {
+    const step = update(after(...start), accepted);
+    const [effect] = step.effects;
+    assert.ok(effect?.type === "expect");
+    assert.equal(effect.delayMs, 30_000);
+    const { repo, attempt } = effect;
+    const overdue: Action = { type: "overdue", repo, attempt };
+    // Views that show the same run don't make it another attempt.
+    const state =
+      update(update(step.state, shows(before)).state, overdue).state;
+    assert.equal(runWorkOn(state, "utsikt").attempt?.phase, "failed");
+    const retried = begin.reduce((s, a) => update(s, a).state, state);
+    assert.equal(runWorkOn(retried, "utsikt").attempt?.phase, "sending");
+    // An old deadline says nothing about a new attempt.
+    const next = update(retried, accepted).state;
+    assert.equal(update(next, overdue).state, next);
+  });
+
+  Deno.test(`a failed ${name} says why until it is retried or the run changes`, () => {
+    const state = after(...start, refused, shows(before));
+    const { attempt } = runWorkOn(state, "utsikt");
+    assert.ok(attempt?.phase === "failed");
+    assert.equal(attempt.error, "No systemd");
+    const retried = begin.reduce((s, a) => update(s, a).state, state);
+    assert.equal(runWorkOn(retried, "utsikt").attempt?.phase, "sending");
+    const other = before === FAILED ? STOPPED : FAILED;
+    assert.deepEqual(
+      runWorkOn(update(state, shows(other)).state, "utsikt"),
+      idle,
+    );
+  });
+}
+
+Deno.test("a failure is no failure if the view shows that it was done", () => {
+  assert.deepEqual(
+    utsikt(shows(STOPPED), run("start"), shows(running("12:00")), refused),
+    idle,
+  );
+  const ended = utsikt(shows(STOPPED), run("start"), shows(FAILED), refused);
+  assert.equal(ended.attempt?.phase, "failed");
+  const replaced = utsikt(
+    shows(running("12:00")),
+    ask(),
+    run("stop"),
+    shows(running("12:09")),
+    refused,
+  );
+  assert.equal(replaced.attempt?.phase, "failed");
+});
+
+Deno.test("each repo has its own question and attempt", () => {
+  const view = withRuns({ mdma: running("12:00"), utsikt: STOPPED });
+  const state = after(
+    { type: "view", view },
+    ask(true, "mdma"),
+    run("start"),
+  );
+  assert.deepEqual(runWorkOn(state, "mdma"), { asking: true, attempt: null });
+  assert.equal(runWorkOn(state, "utsikt").attempt?.phase, "sending");
 });

@@ -1,4 +1,4 @@
-import type { Item, View } from "../src/api.ts";
+import type { Item, Run, View } from "../src/api.ts";
 import { type Action, init, type State, update } from "../src/state.ts";
 import json from "./view.json" with { type: "json" };
 
@@ -14,11 +14,30 @@ export const question = (id: number): Item => ({
   files: [],
 });
 
-/** The sample with these items, and no messages. */
+/** The sample with these items, and no messages or managed repos. */
 export const withItems = (
   waiting: readonly Item[],
   later: readonly Item[] = [],
-): View => ({ ...sample, waiting, later, messages: [] });
+): View => ({ ...sample, waiting, later, messages: [], managed: [] });
+
+export const running = (since: string, memory = "1.2 GB"): Run => ({
+  state: "running",
+  since,
+  memory,
+  processes: 14,
+  join: "ludwig join utsikt",
+});
+
+/** The sample where these runs are all that is managed. */
+export const withRuns = (runs: Readonly<Record<string, Run>>): View => ({
+  ...sample,
+  managed: Object.entries(runs).map(([name, run]) => ({
+    name,
+    dir: `/projects/${name}`,
+    limit: "8 GB",
+    run,
+  })),
+});
 
 /** The state after the actions, from the start. */
 export const after = (...actions: Action[]): State =>
