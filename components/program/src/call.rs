@@ -1,8 +1,11 @@
 use std::io::{self, Read};
-use std::process::{Command, Stdio};
+use std::os::unix::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use rustix::process::{Pid, Signal, kill_process_group};
 
 /// Why a call to another program gave nothing.
 #[derive(Debug, thiserror::Error)]
@@ -16,7 +19,11 @@ pub enum CallError {
     TimedOut { name: String, limit: Duration },
 }
 
-/// Run a program and return what it printed. It is killed when it takes too long.
+/// Run a program and return what it printed. When it takes too long it is killed, with
+/// the processes it started, unless those left its process group.
+///
+/// Starting it is not in the limit, so don't give it a [directory](Command::current_dir):
+/// entering one on a disk that doesn't answer takes for ever.
 pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError> {
     /// How often to look whether a program is gone that has closed its output.
     const PAUSE: Duration = Duration::from_millis(5);
@@ -33,6 +40,7 @@ pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError>
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(not_run)?;
     let output = read_all(child.stdout.take());
@@ -51,9 +59,7 @@ pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError>
         }
     };
     let Some(answer) = answer() else {
-        // It is of no use any more, and if this fails it is gone already.
-        let _ = child.kill();
-        let _ = child.wait();
+        end(child);
         return Err(CallError::TimedOut { name, limit });
     };
     let (status, output, errors) = answer.map_err(not_run)?;
@@ -65,6 +71,14 @@ pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError>
         errors => errors.to_owned(),
     };
     Err(CallError::Failed { name, why })
+}
+
+/// Kill the program and what it started. It wasn't waited for yet, so its id is still its
+/// own. On a disk that doesn't answer even a killed process stays, so nobody waits here.
+fn end(mut child: Child) {
+    // If this fails they are gone already.
+    let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
+    thread::spawn(move || child.wait());
 }
 
 /// On a thread of its own, because a process that the program left behind can hold the
@@ -111,5 +125,24 @@ mod tests {
             let error = sh(script, Duration::ZERO).unwrap_err();
             assert!(matches!(error, CallError::TimedOut { .. }), "{error}");
         }
+    }
+
+    #[test]
+    fn what_a_program_started_ends_with_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        let made = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(made.success());
+        // Both ignore a polite request, and hold the pipe open for as long as they live.
+        let script = r#"trap "" TERM; exec 3<>"$0"; sleep 600 & echo >&3; wait"#;
+        let mut stubborn = Command::new("/bin/sh");
+        stubborn.args(["-c", script]).arg(&fifo);
+        let mut child = stubborn.process_group(0).spawn().unwrap();
+        let mut started = std::fs::File::open(&fifo).unwrap();
+        started.read_exact(&mut [0]).unwrap();
+        assert!(child.try_wait().unwrap().is_none());
+        end(child);
+        // The end of the pipe comes only when the last of them is gone.
+        assert_eq!(started.read_to_end(&mut Vec::new()).unwrap(), 0);
     }
 }

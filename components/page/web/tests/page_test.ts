@@ -93,6 +93,12 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "/home/nannette/projects/mdma",
     ],
     [
+      "kiosk Never wrote to Ludwig",
+      "It ran at the last look. Not known what it does now",
+      "No status yet",
+      "/projects/kiosk",
+    ],
+    [
       "utsikt Never wrote to Ludwig",
       "Idle",
       "No status yet",
@@ -225,14 +231,19 @@ const doing = (...activities: Activity[]): Action =>
   });
 
 const ENDED: Activity = { state: "ended" };
+const RAN: Activity = { state: "unknown", ran: true };
+const NOT_SEEN: Activity = { state: "unknown", ran: false };
 const STUCK: Activity = { state: "waiting", for: null };
 
 Deno.test("what isn't told of a session isn't made up", () => {
-  const { root } = open(doing(STUCK, { state: "unknown" }));
+  const { root } = open(doing(STUCK, RAN));
   assert.deepEqual(
     root.all("section").find((s) => s.getAttribute("class") === "sessions")!
       .all("li").map((li) => li.all("p")[1]!.text),
-    ["Stuck until you go to its terminal", "Not known what it does now"],
+    [
+      "Stuck until you go to its terminal",
+      "It ran at the last look. Not known what it does now",
+    ],
   );
   assert.deepEqual(root.all("details"), []);
 });
@@ -262,13 +273,32 @@ Deno.test("ended sessions are folded away until the user opens them", () => {
   assert.equal(fold!.all("li").length, 2);
 
   // A look that failed, and the next one that didn't.
-  dispatch(doing({ state: "unknown" }, { state: "unknown" }));
+  dispatch(doing(RAN, NOT_SEEN, NOT_SEEN));
+  assert.equal(summary.text, "Not known to run: 2");
+  assert.equal(root.all("details")[0], fold);
+  assert.equal(fold!.getAttribute("open"), "");
+  assert.equal(doc.activeElement, summary);
+  dispatch(doing({ state: "working" }, ENDED, ENDED));
+  assert.equal(summary.text, "Ended: 2");
+  assert.equal(doc.activeElement, summary);
+
+  // It stays open even if there was nothing to fold for a while.
+  dispatch(doing({ state: "working" }));
   assert.deepEqual(root.all("details"), []);
-  dispatch(doing(ENDED, ENDED));
+  dispatch(doing(ENDED));
   const [again] = root.all("details");
   assert.equal(again!.getAttribute("open"), "");
   again!.fire("toggle", { currentTarget: { open: false } });
   assert.equal(again!.getAttribute("open"), null);
+});
+
+Deno.test("nothing says that no session runs when that isn't known", () => {
+  const { root, dispatch } = open(doing(NOT_SEEN, ENDED));
+  assert.match(root.text, /Not known which sessions run\./);
+  assert.match(root.text, /Not known to run: 2/);
+  assert.match(root.text, /Not known whether it runs/);
+  dispatch(doing(ENDED, ENDED));
+  assert.match(root.text, /No session runs\./);
 });
 
 Deno.test("text from sessions stays text", () => {

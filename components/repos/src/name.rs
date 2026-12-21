@@ -43,7 +43,8 @@ pub fn repo_of(dir: &Path) -> Result<RepoName, NameError> {
 /// repo to use, and that would go before the directory.
 fn git_in(dir: &Path) -> Command {
     let mut git = Command::new("git");
-    git.current_dir(dir);
+    // Git enters it, and not the process that starts git: that one could hang for good.
+    git.arg("-C").arg(dir);
     let inherited = std::env::vars_os().map(|(name, _)| name);
     for name in inherited.filter(|name| name.as_bytes().starts_with(b"GIT_")) {
         git.env_remove(name);

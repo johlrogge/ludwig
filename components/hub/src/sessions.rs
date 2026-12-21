@@ -3,7 +3,7 @@
 
 use bus::view::session_name;
 use bus::{Bus, SessionId};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
 use sessions::{Doing, Look, Running, SessionsError};
 
@@ -24,18 +24,18 @@ pub struct Session {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Activity {
-    Working,
-    /// It is stuck until the operator does something in its terminal.
-    Waiting {
-        /// `None` if that isn't told.
-        #[serde(rename = "for")]
-        what: Option<String>,
-    },
-    Idle,
     Ended,
     /// Whether it runs, or what it does, can't be told now.
-    Unknown,
+    Unknown {
+        /// Whether it ran at the last look that succeeded.
+        ran: bool,
+    },
+    #[serde(untagged)]
+    Runs(Doing),
 }
+
+/// For how long a look tells what is so now.
+const FRESH: TimeDelta = TimeDelta::seconds(10);
 
 #[derive(Default)]
 pub struct Activities {
@@ -46,6 +46,7 @@ pub struct Activities {
 
 #[derive(Default)]
 enum Latest {
+    /// Nobody has looked, or not lately.
     #[default]
     NoLook,
     Failed(SessionsError),
@@ -54,6 +55,8 @@ enum Latest {
         at: DateTime<Utc>,
         /// How many sessions run without telling which they are.
         unreadable: usize,
+        /// What else went wrong.
+        problems: Vec<String>,
     },
 }
 
@@ -64,22 +67,48 @@ impl Activities {
             Ok(Look {
                 running,
                 unreadable,
+                problems,
             }) => {
                 self.running = running;
-                Latest::Good { at, unreadable }
+                Latest::Good {
+                    at,
+                    unreadable,
+                    problems,
+                }
             }
             Err(error) => Latest::Failed(error),
         };
     }
 
-    pub fn problem(&self) -> Option<String> {
+    /// A look from a while ago doesn't tell what a session does now.
+    pub fn age(&mut self, now: DateTime<Utc>) {
+        if let Latest::Good { at, .. } = self.latest
+            && (now < at || now - at > FRESH)
+        {
+            self.latest = Latest::NoLook;
+        }
+    }
+
+    pub fn problems(&self) -> Vec<String> {
         match &self.latest {
-            Latest::Failed(error) => Some(error.to_string()),
-            Latest::Good { unreadable, .. } if *unreadable > 0 => Some(format!(
-                "cannot tell which sessions ended: claude lists {unreadable} without a \
-                 usable id or directory"
-            )),
-            Latest::NoLook | Latest::Good { .. } => None,
+            Latest::NoLook => Vec::new(),
+            Latest::Failed(error) => vec![error.to_string()],
+            Latest::Good {
+                unreadable,
+                problems,
+                ..
+            } => {
+                let unnamed = (*unreadable > 0).then(|| {
+                    format!(
+                        "cannot tell which sessions ended: claude lists {unreadable} without \
+                         a usable id or directory"
+                    )
+                });
+                unnamed
+                    .into_iter()
+                    .chain(problems.iter().cloned())
+                    .collect()
+            }
         }
     }
 
@@ -127,22 +156,22 @@ impl Activities {
     }
 
     fn activity(&self, id: &SessionId, bus: &Bus) -> Activity {
-        let Latest::Good { at, unreadable } = self.latest else {
-            return Activity::Unknown;
+        let running = self.running(id);
+        let unknown = Activity::Unknown {
+            ran: running.is_some(),
         };
-        let Some(running) = self.running(id) else {
-            let spoke_since = bus.last_seen(id).is_some_and(|seen| seen >= at);
-            return if spoke_since || unreadable > 0 {
-                Activity::Unknown
-            } else {
-                Activity::Ended
-            };
+        let Latest::Good { at, unreadable, .. } = self.latest else {
+            return unknown;
         };
-        match &running.session.doing {
-            Doing::Working => Activity::Working,
-            Doing::Waiting { what } => Activity::Waiting { what: what.clone() },
-            Doing::Idle => Activity::Idle,
-            Doing::Unknown => Activity::Unknown,
+        match running {
+            Some(running) => running
+                .session
+                .doing
+                .clone()
+                .map_or(unknown, Activity::Runs),
+            None if unreadable > 0 => unknown,
+            None if bus.last_seen(id).is_some_and(|seen| seen >= at) => unknown,
+            None => Activity::Ended,
         }
     }
 

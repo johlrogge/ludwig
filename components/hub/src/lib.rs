@@ -12,14 +12,14 @@ mod view;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ::sessions::Watch;
+use ::sessions::{SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{Answer, Bus, Fact, Incoming, MessageId, Refusal, RepoName, Sender};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
-use runner::{Conversation, Run, RunId, Runner, RunnerError};
-use tokio::sync::watch;
+use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
+use tokio::sync::{Notify, watch};
 
 use runs::Runs;
 use sessions::Activities;
@@ -29,6 +29,9 @@ pub use view::{Managed, RunView, View};
 /// How long a session that was handed a message has to take it. Taking it follows at once
 /// after printing it, so this only delays a message whose session died in between.
 const HANDOVER: TimeDelta = TimeDelta::seconds(30);
+
+/// Why a look was given up.
+const OVERDUE: &str = "the look takes too long";
 
 #[derive(Debug, thiserror::Error)]
 pub enum HubError {
@@ -59,6 +62,18 @@ struct Shared {
     /// Outside the owner's lock too, for the same reason.
     watch: Watch,
     looking_at_sessions: Mutex<()>,
+    /// Told of every new subscriber.
+    visits: Notify,
+}
+
+/// Which looks count: those that began since the last time that one was given up.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct Turn(u64);
+
+impl Turn {
+    fn give_up(&mut self) {
+        self.0 += 1;
+    }
 }
 
 type Show = dyn Fn(&Bus, &Runs, &Activities) -> View + Send;
@@ -70,7 +85,9 @@ struct Owner {
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
     show: Box<Show>,
     runs: Runs,
+    runs_turn: Turn,
     activities: Activities,
+    sessions_turn: Turn,
     /// The messages that were handed to a session that hasn't taken them yet, and when.
     /// Not a fact: after a restart a message may be handed out twice, but never lost.
     handed_out: BTreeMap<MessageId, DateTime<Utc>>,
@@ -111,7 +128,9 @@ impl Hub {
                 now: Box::new(now),
                 show: Box::new(show),
                 runs,
+                runs_turn: Turn::default(),
                 activities,
+                sessions_turn: Turn::default(),
                 handed_out: BTreeMap::new(),
                 views: Some(views),
             }),
@@ -119,6 +138,7 @@ impl Hub {
             looking: Mutex::new(()),
             watch,
             looking_at_sessions: Mutex::new(()),
+            visits: Notify::new(),
         })))
     }
 
@@ -126,9 +146,22 @@ impl Hub {
     /// wait for systemd, and for each other. Nothing else waits for them.
     pub fn refresh(&self) {
         let _looking = self.0.looking.lock().expect("a look at what runs panicked");
+        let turn = self.owner().runs_turn;
         let look = self.0.runner.list();
         let mut owner = self.owner();
-        owner.runs.take_in(look);
+        if owner.runs_turn == turn {
+            owner.runs.take_in(look);
+            owner.publish();
+        }
+    }
+
+    /// The look at what runs takes too long: from now on what was last known is stale, and
+    /// what that look still finds is too old to count.
+    pub fn give_up_refresh(&self) {
+        let mut owner = self.owner();
+        owner.runs_turn.give_up();
+        let error = format!("cannot tell what Ludwig runs: {OVERDUE}");
+        owner.runs.take_in(Err(UnitsError(error)));
         owner.publish();
     }
 
@@ -137,10 +170,25 @@ impl Hub {
     pub fn refresh_sessions(&self) {
         let looking = &self.0.looking_at_sessions;
         let _looking = looking.lock().expect("a look at the sessions panicked");
-        let began = (self.owner().now)();
+        let (turn, began) = {
+            let owner = self.owner();
+            (owner.sessions_turn, (owner.now)())
+        };
         let look = self.0.watch.look();
         let mut owner = self.owner();
-        owner.activities.take_in(look, began);
+        if owner.sessions_turn == turn {
+            owner.activities.take_in(look, began);
+            owner.publish();
+        }
+    }
+
+    /// The same as [`Self::give_up_refresh`], for the look at the sessions.
+    pub fn give_up_refresh_sessions(&self) {
+        let mut owner = self.owner();
+        owner.sessions_turn.give_up();
+        let now = (owner.now)();
+        let error = SessionsError(OVERDUE.to_owned());
+        owner.activities.take_in(Err(error), now);
         owner.publish();
     }
 
@@ -308,9 +356,31 @@ impl Hub {
         Ok((file.kind, files.get(&file.hash)?))
     }
 
-    /// The current view and every later one. `None` once the hub is closed.
+    /// The current view and every later one. `None` once the hub is closed. What an old look
+    /// at the sessions found isn't shown as current.
     pub fn subscribe(&self) -> Option<watch::Receiver<Arc<View>>> {
-        self.owner().views.as_ref().map(watch::Sender::subscribe)
+        let mut owner = self.owner();
+        let now = (owner.now)();
+        owner.activities.age(now);
+        owner.publish();
+        let views = owner.views.as_ref().map(watch::Sender::subscribe);
+        self.0.visits.notify_one();
+        views
+    }
+
+    /// Until somebody is subscribed.
+    pub async fn watched(&self) {
+        while !self.is_watched() {
+            self.0.visits.notified().await;
+        }
+    }
+
+    fn is_watched(&self) -> bool {
+        let owner = self.owner();
+        owner
+            .views
+            .as_ref()
+            .is_some_and(|views| views.receiver_count() > 0)
     }
 
     /// End every subscription, so that nothing waits for a next view.
@@ -352,12 +422,12 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ::sessions::{Doing, Listed, MemorySessions, Sessions, SessionsError};
+    use ::sessions::{Doing, Listed, MemorySessions, Sessions};
     use attachment::ContentHash;
     use fact_log::MemoryLog;
     use file_store::{MemoryStorage, Storage};
     use repos::{Bytes, Repo};
-    use runner::{Memory, MemoryUnits, Units, UnitsError, Usage, Why};
+    use runner::{Memory, MemoryUnits, Units, Usage, Why};
     use std::io;
     use std::sync::mpsc::{self, Receiver, channel};
 
@@ -375,7 +445,10 @@ mod tests {
 
     /// Every directory is a repo.
     fn watching(sessions: impl Sessions + 'static) -> Watch {
-        Watch::new(sessions, |dir| dir.file_name()?.to_str()?.parse().ok())
+        Watch::new(sessions, |dir| {
+            let name = dir.file_name().and_then(|name| name.to_str());
+            Ok(name.map(|name| name.parse().unwrap()))
+        })
     }
 
     fn open(log: impl Log + 'static) -> Hub {
@@ -704,6 +777,7 @@ mod tests {
         let what = Some("permission prompt".into());
         sessions.now_run(listed(vec![
             running("session-c", "utsikt", Doing::Idle),
+            running("session-e", "kiosk", None),
             running("session-b", "mdma", Doing::Waiting { what }),
             running("session-a", "ludwig", Doing::Working),
         ]));
@@ -885,17 +959,22 @@ mod tests {
         }
     }
 
-    fn running(id: &str, repo: &str, doing: Doing) -> ::sessions::Session {
+    fn running(id: &str, repo: &str, doing: impl Into<Option<Doing>>) -> ::sessions::Session {
         ::sessions::Session {
             id: id.parse().unwrap(),
             dir: format!("/projects/{repo}").into(),
-            doing,
+            doing: doing.into(),
         }
     }
 
     /// A hub that heard from the sessions a, b and c of ludwig, in that order, a minute
     /// apart. Its clock is a minute later than that.
     fn heard_from_three(watch: Watch) -> (Hub, [Sender; 3]) {
+        let (hub, senders, _) = with_clock(watch);
+        (hub, senders)
+    }
+
+    fn with_clock(watch: Watch) -> (Hub, [Sender; 3], Arc<Mutex<DateTime<Utc>>>) {
         let clock = Arc::new(Mutex::new(now()));
         let read = clock.clone();
         let files = FileStore::new(MemoryStorage::default());
@@ -910,7 +989,7 @@ mod tests {
             hub.arrive(sender).unwrap();
             *clock.lock().unwrap() += TimeDelta::minutes(1);
         }
-        (hub, senders)
+        (hub, senders, clock)
     }
 
     fn activities(hub: &Hub) -> Vec<(String, Activity)> {
@@ -928,23 +1007,23 @@ mod tests {
     fn running_sessions_come_first_and_the_silent_ones_among_them_last() {
         let sessions = MemorySessions::default();
         let (hub, _) = heard_from_three(watching(sessions.clone()));
-        let unknown = ["c", "b", "a"].map(|id| (id, Activity::Unknown));
+        let unknown = ["c", "b", "a"].map(|id| (id, Activity::Unknown { ran: false }));
         assert_eq!(activities(&hub), shown(unknown), "nobody has looked yet");
         assert_eq!(view(&hub).problem, None);
 
         let waiting = Doing::Waiting { what: None };
         sessions.now_run(listed(vec![
-            running("z", "utsikt", Doing::Unknown),
+            running("z", "utsikt", None),
             running("y", "mdma", Doing::Working),
             running("a", "ludwig", waiting),
             running("b", "ludwig", Doing::Idle),
         ]));
         hub.refresh_sessions();
         let expected = shown([
-            ("b", Activity::Idle),
-            ("a", Activity::Waiting { what: None }),
-            ("y", Activity::Working),
-            ("z", Activity::Unknown),
+            ("b", Activity::Runs(Doing::Idle)),
+            ("a", Activity::Runs(Doing::Waiting { what: None })),
+            ("y", Activity::Runs(Doing::Working)),
+            ("z", Activity::Unknown { ran: true }),
             ("c", Activity::Ended),
         ]);
         assert_eq!(activities(&hub), expected);
@@ -966,7 +1045,8 @@ mod tests {
         let before = view(&hub);
         sessions.fail(Some(SessionsError("no answer".into())));
         hub.refresh_sessions();
-        let unknown = ["a", "z", "c", "b"].map(|id| (id, Activity::Unknown));
+        let unknown = [("a", true), ("z", true), ("c", false), ("b", false)];
+        let unknown = unknown.map(|(id, ran)| (id, Activity::Unknown { ran }));
         assert_eq!(activities(&hub), shown(unknown));
         let why = "cannot tell which sessions run: no answer";
         assert_eq!(view(&hub).problem.as_deref(), Some(why));
@@ -985,9 +1065,9 @@ mod tests {
         });
         hub.refresh_sessions();
         let expected = [
-            ("a", Activity::Working),
-            ("c", Activity::Unknown),
-            ("b", Activity::Unknown),
+            ("a", Activity::Runs(Doing::Working)),
+            ("c", Activity::Unknown { ran: false }),
+            ("b", Activity::Unknown { ran: false }),
         ];
         assert_eq!(activities(&hub), shown(expected));
         let problem = view(&hub).problem.clone().unwrap();
@@ -1003,7 +1083,7 @@ mod tests {
         assert_eq!(activities(&hub), shown(ended));
         hub.say(&a, None, "Back".into()).unwrap();
         let expected = [
-            ("a", Activity::Unknown),
+            ("a", Activity::Unknown { ran: false }),
             ("c", Activity::Ended),
             ("b", Activity::Ended),
         ];
@@ -1034,6 +1114,51 @@ mod tests {
         sessions.now_run(listed(vec![a]));
         assert!(looked());
         assert_eq!(log.read().unwrap(), [], "what runs is no fact");
+    }
+
+    #[test]
+    fn whoever_comes_back_is_not_shown_an_old_look_as_current() {
+        let sessions = MemorySessions::default();
+        let (hub, _, clock) = with_clock(watching(sessions.clone()));
+        sessions.now_run(listed(vec![running("a", "ludwig", Doing::Working)]));
+        hub.refresh_sessions();
+        let fresh = activities(&hub);
+        *clock.lock().unwrap() += TimeDelta::seconds(9);
+        assert_eq!(activities(&hub), fresh);
+        *clock.lock().unwrap() += TimeDelta::minutes(9);
+        let unknown = [("a", true), ("c", false), ("b", false)];
+        let unknown = unknown.map(|(id, ran)| (id, Activity::Unknown { ran }));
+        assert_eq!(activities(&hub), shown(unknown));
+        assert_eq!(view(&hub).problem, None);
+        hub.refresh_sessions();
+        assert_eq!(activities(&hub), fresh);
+    }
+
+    #[test]
+    fn a_look_that_was_given_up_does_not_count_when_it_ends_after_all() {
+        let ((asked, was_asked), (answer, answered)) = (channel(), channel());
+        let units = SlowUnits(Mutex::new((asked, answered)));
+        let hub = with_units(MemoryLog::default(), units);
+        std::thread::scope(|scope| {
+            scope.spawn(|| hub.refresh());
+            was_asked.recv().unwrap();
+            hub.give_up_refresh();
+            answer.send(()).unwrap();
+        });
+        let why = "cannot tell what Ludwig runs: the look takes too long";
+        assert_eq!(view(&hub).problem.as_deref(), Some(why));
+
+        let ((asked, was_asked), (answer, answered)) = (channel(), channel());
+        let sessions = SlowSessions(Mutex::new((asked, answered)));
+        let (hub, _) = heard_from_three(watching(sessions));
+        std::thread::scope(|scope| {
+            scope.spawn(|| hub.refresh_sessions());
+            was_asked.recv().unwrap();
+            hub.give_up_refresh_sessions();
+            answer.send(()).unwrap();
+        });
+        let why = "cannot tell which sessions run: the look takes too long";
+        assert_eq!(view(&hub).problem.as_deref(), Some(why));
     }
 
     /// Never answers until the test lets it, and says when it is asked.

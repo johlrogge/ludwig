@@ -28,8 +28,8 @@ export interface State {
   readonly outgoing: Outgoing;
   /** The page's side of each managed repo, by its name. */
   readonly runs: ReadonlyMap<string, RunWork>;
-  /** Whether the ended sessions are unfolded. */
-  readonly showEnded: boolean;
+  /** Whether the sessions that aren't known to run are unfolded. */
+  readonly unfolded: boolean;
 }
 
 /** What can be answered: an item for the operator, or a message between repos. */
@@ -118,7 +118,7 @@ export type Action =
   | { readonly type: "sent"; readonly item: Subject }
   | { readonly type: "failed"; readonly item: Subject; readonly error: string }
   | { readonly type: "dismiss"; readonly item: number }
-  | { readonly type: "showEnded"; readonly open: boolean };
+  | { readonly type: "unfolded"; readonly open: boolean };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
@@ -144,7 +144,7 @@ export const init: Step<State, Effect> = {
     closed: [],
     outgoing: { to: "", text: "", attempt: null },
     runs: new Map(),
-    showEnded: false,
+    unfolded: false,
   },
   effects: [{ type: "connect", delayMs: 0 }],
 };
@@ -318,8 +318,8 @@ export function update(state: State, action: Action): Step<State, Effect> {
         effects: [{ type: "send", request }],
       };
     }
-    case "showEnded":
-      return still({ ...state, showEnded: action.open });
+    case "unfolded":
+      return still({ ...state, unfolded: action.open });
     case "askStop": {
       const { repo, asking } = action;
       const canAsk = runOf(state.view, repo)?.state === "running" &&

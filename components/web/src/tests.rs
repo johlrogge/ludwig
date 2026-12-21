@@ -27,7 +27,7 @@ fn sender() -> Sender {
 }
 
 fn no_sessions() -> Watch {
-    Watch::new(MemorySessions::default(), |_| None)
+    Watch::new(MemorySessions::default(), |_| Ok(None))
 }
 
 fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {

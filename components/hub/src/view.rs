@@ -64,7 +64,7 @@ impl View {
     where
         Z::Offset: Display,
     {
-        let problems: Vec<_> = runs.problems().chain(activities.problem()).collect();
+        let problems: Vec<_> = runs.problems().chain(activities.problems()).collect();
         Self {
             bus: bus
                 .view(zone)

@@ -167,8 +167,12 @@ export type Activity =
   }
   | { readonly state: "idle" }
   | { readonly state: "ended" }
-  /** Whether it runs can't be told now. */
-  | { readonly state: "unknown" };
+  /** Whether it runs, or what it does, can't be told now. */
+  | {
+    readonly state: "unknown";
+    /** Whether it ran at the last look that succeeded. False if there was none. */
+    readonly ran: boolean;
+  };
 
 export interface HistoryEntry {
   readonly kind: "status" | "question" | "document";

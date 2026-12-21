@@ -559,35 +559,47 @@ function fileLink({ name, url, kind }: FileLink): View<Action> {
   );
 }
 
-function sessions({ showEnded }: State, { sessions }: Data): View<Action> {
-  const ended = sessions.filter(hasEnded);
-  const others = sessions.filter((session) => !hasEnded(session));
+function sessions({ unfolded }: State, { sessions }: Data): View<Action> {
+  const listed = sessions.filter(mayRun);
+  const folded = sessions.filter((session) => !mayRun(session));
+  const allEnded = folded.every(({ activity }) => activity.state === "ended");
   return h(
     "section",
     { key: "sessions", class: "sessions", "aria-labelledby": "sessions" },
     h("h2", { id: "sessions" }, "Sessions"),
-    others.length === 0
-      ? h("p", { class: "empty" }, "No session runs.")
-      : h("ul", {}, others.map(session)),
-    ended.length === 0 ? null : h(
+    listed.length === 0
+      ? h(
+        "p",
+        { class: "empty" },
+        allEnded ? "No session runs." : "Not known which sessions run.",
+      )
+      : h("ul", {}, listed.map(session)),
+    folded.length === 0 ? null : h(
       "details",
       {
-        open: showEnded,
+        open: unfolded,
         on: {
           toggle: ({ currentTarget }) => ({
-            type: "showEnded",
+            type: "unfolded",
             open: currentTarget.open,
           }),
         },
       },
-      h("summary", {}, `Ended: ${ended.length}`),
-      h("ul", {}, ended.map(session)),
+      h(
+        "summary",
+        {},
+        `${allEnded ? "Ended" : "Not known to run"}: ${folded.length}`,
+      ),
+      h("ul", {}, folded.map(session)),
     ),
   );
 }
 
-function hasEnded({ activity }: Session): boolean {
-  return activity.state === "ended";
+/** It runs, or did when that was last known. */
+function mayRun({ activity }: Session): boolean {
+  return activity.state === "unknown"
+    ? activity.ran
+    : activity.state !== "ended";
 }
 
 function session(
@@ -624,7 +636,13 @@ function doing(activity: Activity): View<Action> {
     case "ended":
       return h("p", {}, "Ended");
     case "unknown":
-      return h("p", { class: "doubt" }, "Not known what it does now");
+      return h(
+        "p",
+        { class: "doubt" },
+        activity.ran
+          ? "It ran at the last look. Not known what it does now"
+          : "Not known whether it runs",
+      );
   }
 }
 

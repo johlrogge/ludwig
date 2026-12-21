@@ -64,6 +64,18 @@
       }
     },
     {
+      "id": "session-e",
+      "name": "kiosk",
+      "dir": "/projects/kiosk",
+      "lastSeen": null,
+      "status": null,
+      "waiting": 0,
+      "activity": {
+        "state": "unknown",
+        "ran": true
+      }
+    },
+    {
       "id": "session-c",
       "name": "utsikt",
       "dir": "/projects/utsikt",

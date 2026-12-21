@@ -44,6 +44,10 @@ fn in_words(error: impl ToString) -> SessionsError {
     SessionsError(lines.next().unwrap_or_default().to_owned())
 }
 
+/// How a background session that has finished is listed. Without `--all` it isn't, so this
+/// is for a version that does.
+const FINISHED: [&str; 4] = ["stopped", "completed", "done", "failed"];
+
 /// What is used of an entry. The rest is ignored, and what is missing or of another kind
 /// than expected is not known: a new version may print something else.
 #[derive(Deserialize)]
@@ -51,6 +55,9 @@ fn in_words(error: impl ToString) -> SessionsError {
 struct Entry {
     session_id: String,
     cwd: String,
+    /// Of a background session, and all there is when it has finished.
+    #[serde(default)]
+    state: Value,
     #[serde(default)]
     status: Value,
     #[serde(default)]
@@ -62,7 +69,11 @@ fn read(printed: &str) -> Result<Listed, SessionsError> {
     let entries: Vec<Value> = serde_json::from_str(printed).map_err(not_a_list)?;
     let mut listed = Listed::default();
     for entry in entries {
-        match serde_json::from_value(entry).ok().and_then(session) {
+        let entry: Option<Entry> = serde_json::from_value(entry).ok();
+        if entry.as_ref().is_some_and(has_finished) {
+            continue;
+        }
+        match entry.and_then(session) {
             Some(session) => listed.sessions.push(session),
             None => listed.unreadable += 1,
         }
@@ -70,16 +81,21 @@ fn read(printed: &str) -> Result<Listed, SessionsError> {
     Ok(listed)
 }
 
+fn has_finished(entry: &Entry) -> bool {
+    let state = entry.state.as_str().unwrap_or_default();
+    entry.status.is_null() && FINISHED.contains(&state)
+}
+
 fn session(entry: Entry) -> Option<Session> {
     let doing = match entry.status.as_str() {
-        Some("busy") => Doing::Working,
+        Some("busy") => Some(Doing::Working),
         Some("waiting") => {
             let what = entry.waiting_for.as_str().map(str::trim);
             let what = what.filter(|what| !what.is_empty()).map(str::to_owned);
-            Doing::Waiting { what }
+            Some(Doing::Waiting { what })
         }
-        Some("idle") => Doing::Idle,
-        _ => Doing::Unknown,
+        Some("idle") => Some(Doing::Idle),
+        _ => None,
     };
     Some(Session {
         id: entry.session_id.parse().ok()?,
@@ -129,18 +145,18 @@ mod tests {
             ("b", "/projects/mdma", Doing::Idle),
             ("c", "/a", Doing::Waiting { what }),
         ];
-        let expected = expected.map(|(id, dir, doing)| (id.into(), dir.into(), doing));
+        let expected = expected.map(|(id, dir, doing)| (id.into(), dir.into(), Some(doing)));
         assert_eq!(shown.collect::<Vec<_>>(), expected);
         assert_eq!(listed.unreadable, 0);
     }
 
     #[test]
     fn what_is_new_or_missing_is_not_known_and_no_error() {
-        let waiting = Doing::Waiting { what: None };
+        let waiting = Some(Doing::Waiting { what: None });
         for (rest, doing) in [
-            ("", Doing::Unknown),
-            (r#", "status": "compacting""#, Doing::Unknown),
-            (r#", "status": 3"#, Doing::Unknown),
+            ("", None),
+            (r#", "status": "compacting""#, None),
+            (r#", "status": 3"#, None),
             (r#", "status": "waiting""#, waiting.clone()),
             (
                 r#", "status": "waiting", "waitingFor": {}"#,
@@ -150,6 +166,20 @@ mod tests {
         ] {
             let printed = format!(r#"[{{"sessionId": "a", "cwd": "/a"{rest}}}]"#);
             assert_eq!(read(&printed).unwrap().sessions[0].doing, doing, "{rest}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_has_finished_does_not_run() {
+        for (rest, runs) in [
+            (r#""state": "stopped""#, false),
+            (r#""state": "stopped", "status": "idle""#, true),
+            (r#""state": "working""#, true),
+        ] {
+            let printed = format!(r#"[{{"sessionId": "a", "cwd": "/a", {rest}}}]"#);
+            let listed = read(&printed).unwrap();
+            assert_eq!(listed.sessions.len(), usize::from(runs), "{rest}");
+            assert_eq!(listed.unreadable, 0);
         }
     }
 

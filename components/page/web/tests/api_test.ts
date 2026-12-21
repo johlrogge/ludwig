@@ -40,6 +40,7 @@ Deno.test("the sample view has the shape the page expects", () => {
     [
       ["working", "21 Dec 12:11"],
       ["waiting", "21 Dec 12:09"],
+      ["unknown", null],
       ["idle", null],
       ["ended", "21 Dec 12:00"],
     ],
