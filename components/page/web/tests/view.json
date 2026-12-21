@@ -140,5 +140,38 @@
   "repos": [
     "ludwig",
     "mdma"
-  ]
+  ],
+  "managed": [
+    {
+      "name": "ludwig",
+      "dir": "/projects/ludwig",
+      "limit": "8 GB",
+      "run": {
+        "state": "running",
+        "since": "21 Dec 12:01",
+        "memory": "1.2 GB",
+        "processes": 14,
+        "join": "ludwig join ludwig"
+      }
+    },
+    {
+      "name": "utsikt",
+      "dir": "/projects/utsikt",
+      "limit": "8 GB",
+      "run": {
+        "state": "stopped"
+      }
+    },
+    {
+      "name": "mdma",
+      "dir": "/projects/mdma",
+      "limit": "16 GB",
+      "run": {
+        "state": "failed",
+        "at": "21 Dec 12:10",
+        "why": "it used more memory than its limit"
+      }
+    }
+  ],
+  "problem": null
 }

@@ -18,6 +18,10 @@
 // POST /later    LaterRequest: puts an open item off, or takes it back.
 // POST /messages MessageRequest: a message from the operator to a repo. 400 for a blank
 //                text or repo name.
+// POST /start    StartRequest: starts the session of a managed repo. 404 for a repo that
+//                isn't managed, 409 if it runs already, 500 if it could not be started.
+// POST /stop     StopRequest: ends everything that runs for a managed repo. 404 for a
+//                repo that isn't managed, 409 if nothing runs.
 //
 // tests/view.json is a sample View that both sides test against.
 
@@ -34,7 +38,40 @@ export interface View {
   readonly messages: readonly Message[];
   /** The names of the repos heard from, most recent first. */
   readonly repos: readonly string[];
+  /** The repos Ludwig starts sessions for, in the order the operator listed them. */
+  readonly managed: readonly Managed[];
+  /** What is wrong with that list or with reading what runs, or null. */
+  readonly problem: string | null;
 }
+
+/** A repo that Ludwig can start a session for. */
+export interface Managed {
+  readonly name: string;
+  readonly dir: string;
+  /** The most memory its session may use, ready to show. */
+  readonly limit: string;
+  readonly run: Run;
+}
+
+/** What Ludwig runs for a repo. Sessions the operator opened are not in it. */
+export type Run =
+  | { readonly state: "stopped" }
+  | {
+    readonly state: "running";
+    /** When it was started, ready to show. */
+    readonly since: string;
+    /** What it uses now, rounded and ready to show. */
+    readonly memory: string;
+    readonly processes: number;
+    /** What to run in a terminal to join it. */
+    readonly join: string;
+  }
+  | {
+    readonly state: "failed";
+    /** When it ended, ready to show. */
+    readonly at: string;
+    readonly why: string;
+  };
 
 /** A message to a repo. Who it is from is what the sender claims. */
 export interface Message {
@@ -126,6 +163,16 @@ export interface MessageRequest {
   /** A repo's name. It need not have been heard from yet. */
   readonly to: string;
   readonly text: string;
+}
+
+export interface StartRequest {
+  readonly repo: string;
+  /** Whether to go on with the repo's latest conversation instead of a new one. */
+  readonly resume: boolean;
+}
+
+export interface StopRequest {
+  readonly repo: string;
 }
 
 export interface ErrorResponse {
