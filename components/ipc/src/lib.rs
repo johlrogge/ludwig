@@ -11,7 +11,7 @@ use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError};
-pub use server::{Responder, Server, ServerError};
+pub use server::{Responder, Server, ServerError, Stopper};
 
 /// The largest request or reply, in bytes. NNG drops the connection over a larger one.
 const MAX_MESSAGE: usize = 8 << 20;
@@ -19,54 +19,71 @@ const MAX_MESSAGE: usize = 8 << 20;
 // Room for the files in Base64, and a megabyte for the names and the text.
 const _: () = assert!(LIMIT.div_ceil(3) * 4 + 1_000_000 <= MAX_MESSAGE);
 
+/// How a daemon of any version begins its refusal of what it can't read.
+const UNREADABLE: &str = "the daemon can't read this request";
+
+/// What goes over the socket. Before there were calls, a request went by itself, and none
+/// was called `session` or `operator`: a command and a daemon from either side of that
+/// never take each other's words for something else.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Call {
+    Session {
+        /// Only a claim, until the door that the call came through has let it in.
+        from: Sender,
+        what: Request,
+    },
+    /// From the operator, in a terminal.
+    Operator(Command),
+}
+
+/// What a session can ask for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Request {
     Say {
-        sender: Sender,
         /// The operator unless it names a repo.
         to: Option<RepoName>,
         text: String,
     },
     Ask {
-        sender: Sender,
         /// The operator unless it names a repo.
         to: Option<RepoName>,
         text: String,
         files: Vec<File>,
     },
     Show {
-        sender: Sender,
         text: String,
         files: Vec<File>,
     },
+    /// Where a question or a document of the session's repo stands.
     AnswerTo(MessageId),
     /// The session is there, though it has nothing to say yet.
-    Arrive(Sender),
-    /// The oldest message to the repo that nobody has taken. The session that gets it
-    /// takes it once it has printed it.
-    NextMessage(RepoName),
-    Take {
-        sender: Sender,
-        message: MessageId,
-    },
-    /// What the repo took but still has to answer.
-    Unanswered(RepoName),
+    Arrive,
+    /// The oldest message to the session's repo that nobody has taken. The session that gets
+    /// it takes it once it has printed it.
+    NextMessage,
+    Take(MessageId),
+    /// What the session's repo took but still has to answer.
+    Unanswered,
     Reply {
-        sender: Sender,
         item: MessageId,
         text: String,
     },
+    /// The files of a message to or from the session's repo.
+    Files(MessageId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
     /// Start the session of a repo on the operator's list.
     Start {
         repo: RepoName,
         conversation: Conversation,
     },
     /// Begin to end this run, and never a newer one.
-    Stop {
-        repo: RepoName,
-        run: RunId,
-    },
+    Stop { repo: RepoName, run: RunId },
     /// What Ludwig runs for the repo now.
     Run(RepoName),
 }
@@ -81,7 +98,9 @@ pub enum Reply {
     Sent(Sent),
     /// What was asked for is recorded.
     Done,
-    Inbox(Inbox),
+    /// Messages to a repo, oldest first.
+    Inbox(Vec<Incoming>),
+    Files(Vec<File>),
     /// Where a question or a document stands.
     Answer(Answer),
     Run(RunNow),
@@ -112,14 +131,6 @@ pub enum RunNow {
     LeftBehind {
         processes: usize,
     },
-}
-
-/// Messages to a repo, oldest first.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Inbox {
-    /// Where the daemon serves the messages' files, on 127.0.0.1.
-    pub port: u16,
-    pub messages: Vec<Incoming>,
 }
 
 #[cfg(test)]
@@ -154,40 +165,60 @@ mod tests {
         let server = Server::listen(address).unwrap();
         let stop = server.stopper();
         let serving = thread::spawn(move || {
-            server.run(|request, responder| {
-                responder.reply(&match request {
-                    Request::Say { text, .. } => Reply::Refused(format!("no: {text}")),
-                    Request::Ask { to: None, .. } => Reply::Posted("7".parse().unwrap()),
-                    Request::Ask { to: Some(to), .. } => Reply::Sent(Sent {
-                        id: "8".parse().unwrap(),
-                        known_repos: vec![to],
-                    }),
-                    Request::Show { files, .. } => Reply::Refused(format!(
-                        "no: {} of {} bytes",
-                        files[0].name,
-                        files[0].contents.len()
-                    )),
-                    Request::AnswerTo(id) => Reply::Answer(Answer::Closed {
-                        reply: Some(format!("answer {id}")),
-                    }),
-                    Request::NextMessage(_) | Request::Unanswered(_) => Reply::Inbox(Inbox {
-                        port: 6000,
-                        messages: vec![],
-                    }),
-                    Request::Arrive(_) | Request::Take { .. } => Reply::Done,
-                    Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
-                    Request::Start { conversation, .. } => match conversation {
-                        Conversation::New => Reply::Done,
-                        Conversation::Latest => Reply::Refused("no: it runs".into()),
-                    },
-                    Request::Stop { run, .. } => Reply::Refused(format!("no: {}", run.0)),
-                    Request::Run(_) => Reply::Run(running()),
+            server.run(|call, responder| {
+                responder.reply(&match call {
+                    Call::Session { from, .. } if from != sender() => {
+                        Reply::Refused("no: who?".into())
+                    }
+                    Call::Session { what, .. } => answered(what),
+                    Call::Operator(command) => obeyed(command),
                 })
             })
         });
         test(&Client::new(address));
         stop.stop();
         serving.join().unwrap().unwrap();
+    }
+
+    fn answered(request: Request) -> Reply {
+        match request {
+            Request::Say { text, .. } => Reply::Refused(format!("no: {text}")),
+            Request::Ask { to: None, .. } => Reply::Posted("7".parse().unwrap()),
+            Request::Ask { to: Some(to), .. } => Reply::Sent(Sent {
+                id: "8".parse().unwrap(),
+                known_repos: vec![to],
+            }),
+            Request::Show { files, .. } => Reply::Refused(format!(
+                "no: {} of {} bytes",
+                files[0].name,
+                files[0].contents.len()
+            )),
+            Request::AnswerTo(id) => Reply::Answer(Answer::Closed {
+                reply: Some(format!("answer {id}")),
+            }),
+            Request::NextMessage | Request::Unanswered => Reply::Inbox(vec![]),
+            Request::Files(_) => Reply::Files(vec![file(3)]),
+            Request::Arrive | Request::Take(_) => Reply::Done,
+            Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
+        }
+    }
+
+    fn obeyed(command: Command) -> Reply {
+        match command {
+            Command::Start { conversation, .. } => match conversation {
+                Conversation::New => Reply::Done,
+                Conversation::Latest => Reply::Refused("no: it runs".into()),
+            },
+            Command::Stop { run, .. } => Reply::Refused(format!("no: {}", run.0)),
+            Command::Run(_) => Reply::Run(running()),
+        }
+    }
+
+    fn file(size: usize) -> File {
+        File {
+            name: "big.png".into(),
+            contents: vec![0xff; size],
+        }
     }
 
     #[test]
@@ -198,7 +229,7 @@ mod tests {
                 id("7")
             );
             assert_eq!(
-                client.answer_to(id("7")).unwrap(),
+                client.answer_to(sender(), id("7")).unwrap(),
                 Answer::Closed {
                     reply: Some("answer 7".to_owned())
                 }
@@ -218,9 +249,9 @@ mod tests {
             );
             client.arrive(sender()).unwrap();
             client.take(sender(), id("7")).unwrap();
-            for inbox in [client.next_message(repo()), client.unanswered(repo())] {
-                assert_eq!(inbox.unwrap().port, 6000);
-            }
+            assert_eq!(client.next_message(sender()).unwrap(), None);
+            assert_eq!(client.unanswered(sender()).unwrap(), []);
+            assert_eq!(client.files(sender(), id("7")).unwrap(), [file(3)]);
             let refused = client.reply(sender(), id("7"), "80".into()).unwrap_err();
             assert_eq!(refused.to_string(), "no: 80");
 
@@ -239,13 +270,7 @@ mod tests {
         let socket_file = format!("ipc://{}/ludwig.sock", dir.path().display());
         for address in ["inproc://large", &socket_file] {
             with_server(address, |client| {
-                let show = |size| {
-                    let file = File {
-                        name: "big.png".into(),
-                        contents: vec![0xff; size],
-                    };
-                    client.show(sender(), String::new(), vec![file])
-                };
+                let show = |size| client.show(sender(), String::new(), vec![file(size)]);
                 let refused = show(LIMIT).unwrap_err();
                 assert_eq!(refused.to_string(), "no: big.png of 5000000 bytes");
                 assert!(matches!(show(MAX_MESSAGE), Err(ClientError::TooLarge)));
@@ -264,14 +289,59 @@ mod tests {
         });
     }
 
+    /// Requests as they were before there were calls. A command from then may still run.
+    #[test]
+    fn a_command_from_before_calls_is_refused_and_told_why() {
+        let who = r#"{"id":"a","dir":"/projects/a","repo":"a"}"#;
+        with_server("inproc://old-command", |client| {
+            for old in [
+                format!(r#"{{"say":{{"sender":{who},"to":null,"text":"Hi"}}}}"#),
+                format!(r#"{{"ask":{{"sender":{who},"to":null,"text":"?","files":[]}}}}"#),
+                format!(r#"{{"arrive":{who}}}"#),
+                format!(r#"{{"take":{{"sender":{who},"message":1}}}}"#),
+                format!(r#"{{"reply":{{"sender":{who},"item":1,"text":"Yes"}}}}"#),
+                r#"{"next_message":"a"}"#.into(),
+                r#"{"unanswered":"a"}"#.into(),
+                r#"{"answer_to":1}"#.into(),
+                r#"{"start":{"repo":"a","conversation":"new"}}"#.into(),
+                r#"{"stop":{"repo":"a","run":"run-1"}}"#.into(),
+                r#"{"run":"a"}"#.into(),
+            ] {
+                let reply = client.exchange(Duration::from_secs(5), old.as_bytes());
+                let Reply::Refused(why) = reply.unwrap() else {
+                    panic!("{old} was read");
+                };
+                assert!(why.contains("another version of ludwig"), "{why}");
+                assert!(why.contains("nothing was done"), "{why}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_daemon_from_before_calls_is_told_apart() {
+        let server = Server::listen("inproc://old-daemon").unwrap();
+        let stop = server.stopper();
+        let serving = thread::spawn(move || {
+            let why = "the daemon can't read this request: unknown variant `session`";
+            server.run(|_, responder| responder.reply(&Reply::Refused(why.into())))
+        });
+        let error = Client::new("inproc://old-daemon")
+            .arrive(sender())
+            .unwrap_err();
+        assert!(matches!(error, ClientError::OtherVersion(_)), "{error}");
+        assert!(error.to_string().contains("nothing was done"), "{error}");
+        stop.stop();
+        serving.join().unwrap().unwrap();
+    }
+
     #[test]
     fn a_reply_that_takes_time_holds_up_no_other() {
         let server = Server::listen("inproc://slow").unwrap();
         let stop = server.stopper();
         let (kept, keep) = mpsc::channel();
         let serving = thread::spawn(move || {
-            server.run(|request, responder| match request {
-                Request::Start { .. } => kept.send(responder).unwrap(),
+            server.run(|call, responder| match call {
+                Call::Operator(Command::Start { .. }) => kept.send(responder).unwrap(),
                 _ => responder.reply(&Reply::Done),
             })
         });
@@ -321,7 +391,7 @@ mod tests {
     #[test]
     fn a_missing_daemon_is_told_apart() {
         for address in ["inproc://nobody", "ipc:///nonexistent/ludwig.sock"] {
-            let result = Client::new(address).answer_to(id("1"));
+            let result = Client::new(address).answer_to(sender(), id("1"));
             assert!(matches!(result, Err(ClientError::NotRunning)), "{result:?}");
         }
     }
@@ -329,7 +399,7 @@ mod tests {
     #[test]
     fn a_stopped_daemon_is_a_missing_one() {
         with_server("inproc://stopped", |_| {});
-        let result = Client::new("inproc://stopped").answer_to(id("1"));
+        let result = Client::new("inproc://stopped").answer_to(sender(), id("1"));
         assert!(matches!(result, Err(ClientError::NotRunning)), "{result:?}");
     }
 

@@ -63,7 +63,7 @@ impl Log for MemoryLog {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bus::{Bus, Sender};
+    use bus::{Bus, Door, Sender};
 
     pub(crate) fn status(text: &str) -> Vec<Fact> {
         let sender = Sender {
@@ -72,10 +72,9 @@ mod tests {
             repo: "ludwig".parse().unwrap(),
         };
         let now = "2026-12-21T11:00:00Z".parse().unwrap();
-        Bus::default()
-            .say(&sender, None, text.into(), now)
-            .unwrap()
-            .1
+        let bus = Bus::default();
+        let speaker = Door::Shared.admit(sender, &bus).unwrap();
+        bus.say(&speaker, None, text.into(), now).unwrap().1
     }
 
     /// What every log does; `open` opens the same one each time.

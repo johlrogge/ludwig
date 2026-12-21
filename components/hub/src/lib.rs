@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ::sessions::{SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
-use bus::{Answer, Bus, Fact, Incoming, MessageId, Refusal, RepoName, Sender};
+use bus::{Answer, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
@@ -216,34 +216,53 @@ impl Hub {
         Ok(outcome?)
     }
 
+    /// Who speaks, if the door lets the claim in.
+    pub fn admit(&self, door: &Door, claim: Sender) -> Result<Speaker, HubError> {
+        Ok(door.admit(claim, &self.owner().bus)?)
+    }
+
+    /// The repos that need a door of their own: those on the operator's list, and others for
+    /// as long as their session runs.
+    pub fn need_doors(&self) -> Vec<RepoName> {
+        let owner = self.owner();
+        owner.runs.known.iter().map(|k| k.name.clone()).collect()
+    }
+
+    /// What is wrong with the doors now; it replaces what was wrong before.
+    pub fn doors_have(&self, problems: Vec<String>) {
+        let mut owner = self.owner();
+        owner.runs.doors = problems;
+        owner.publish();
+    }
+
     pub fn say(
         &self,
-        sender: &Sender,
+        speaker: &Speaker,
         to: Option<RepoName>,
         text: String,
     ) -> Result<MessageId, HubError> {
-        self.send(Vec::new(), |bus, _, now| bus.say(sender, to, text, now))
+        self.send(Vec::new(), |bus, _, now| bus.say(speaker, to, text, now))
     }
 
     pub fn ask(
         &self,
-        sender: &Sender,
+        speaker: &Speaker,
         to: Option<RepoName>,
         text: String,
         files: Vec<File>,
     ) -> Result<MessageId, HubError> {
         self.send(files, |bus, files, now| {
-            bus.ask(sender, to, text, files, now)
+            bus.ask(speaker, to, text, files, now)
         })
     }
 
     pub fn show(
         &self,
-        sender: &Sender,
+        speaker: &Speaker,
         text: String,
         files: Vec<File>,
     ) -> Result<MessageId, HubError> {
-        self.send(files, |bus, files, now| bus.show(sender, text, files, now))
+        self.send(files, |bus, files, now| bus.show(speaker, text, files, now))
     }
 
     /// The files are stored before the fact that refers to them. If that fact can't be
@@ -273,13 +292,13 @@ impl Hub {
     }
 
     /// A session is there, though it has nothing to say yet.
-    pub fn arrive(&self, sender: &Sender) -> Result<(), HubError> {
-        self.settle(|bus, now| Ok(bus.arrive(sender, now)))
+    pub fn arrive(&self, speaker: &Speaker) -> Result<(), HubError> {
+        self.settle(|bus, now| Ok(bus.arrive(speaker, now)))
     }
 
-    /// Hand out the oldest message to a repo that no session has taken. No other session
+    /// Hand out the oldest message to the speaker's repo that no session has taken. No other session
     /// gets it for as long as this one has to [take](Self::take) it.
-    pub fn next_message(&self, repo: &RepoName) -> Option<Incoming> {
+    pub fn next_message(&self, speaker: &Speaker) -> Option<Incoming> {
         let mut owner = self.owner();
         let now = (owner.now)();
         // A message from the future was handed out before the clock was set back.
@@ -288,30 +307,30 @@ impl Hub {
             .retain(|_, at| *at <= now && now < *at + HANDOVER);
         let next = owner
             .bus
-            .untaken(repo)
+            .untaken(speaker)
             .find(|message| !owner.handed_out.contains_key(&message.id))?;
         owner.handed_out.insert(next.id, now);
         Some(next)
     }
 
     /// A session has got a message to its repo, so that nobody else needs to.
-    pub fn take(&self, sender: &Sender, message: MessageId) -> Result<(), HubError> {
-        self.settle(|bus, now| bus.take(sender, message, now))
+    pub fn take(&self, speaker: &Speaker, message: MessageId) -> Result<(), HubError> {
+        self.settle(|bus, now| bus.take(speaker, message, now))
     }
 
     /// What a repo took but still has to answer, oldest first.
-    pub fn unanswered(&self, repo: &RepoName) -> Vec<Incoming> {
-        self.owner().bus.unanswered(repo).collect()
+    pub fn unanswered(&self, speaker: &Speaker) -> Vec<Incoming> {
+        self.owner().bus.unanswered(speaker).collect()
     }
 
     /// A session's reply to a message to its repo.
     pub fn reply_from(
         &self,
-        sender: &Sender,
+        speaker: &Speaker,
         item: MessageId,
         text: String,
     ) -> Result<(), HubError> {
-        self.settle(|bus, now| bus.reply_from(sender, item, text, now))
+        self.settle(|bus, now| bus.reply_from(speaker, item, text, now))
     }
 
     /// The repos that were ever heard from, most recent first.
@@ -343,11 +362,27 @@ impl Hub {
         Ok(owner.record(facts)?)
     }
 
-    pub fn answer_to(&self, item: MessageId) -> Result<Answer, Refusal> {
-        self.owner().bus.answer_to(item)
+    pub fn answer_to(&self, speaker: &Speaker, item: MessageId) -> Result<Answer, Refusal> {
+        self.owner().bus.answer_to(speaker, item)
     }
 
-    /// The contents of an item's file, as they were when it was sent.
+    /// All files of a message, as they were when it was sent, for a repo that it is from or
+    /// to.
+    pub fn files(&self, speaker: &Speaker, item: MessageId) -> Result<Vec<File>, HubError> {
+        let (attachments, files) = {
+            let owner = self.owner();
+            let attachments = owner.bus.files(speaker, item)?.to_vec();
+            (attachments, owner.files.clone())
+        };
+        let read = |file: Attachment| {
+            let contents = files.get(&file.hash)?;
+            let name = file.name;
+            Ok(File { name, contents })
+        };
+        attachments.into_iter().map(read).collect()
+    }
+
+    /// The contents of an item's file, for the operator.
     pub fn file(&self, item: MessageId, n: usize) -> Result<(FileKind, Vec<u8>), HubError> {
         let (file, files) = {
             let owner = self.owner();
@@ -475,9 +510,18 @@ mod tests {
         }
     }
 
-    fn sender() -> Sender {
+    fn sender() -> Speaker {
+        session("session-a")
+    }
+
+    /// A session of ludwig, by its own word.
+    fn session(id: &str) -> Speaker {
+        Door::Shared.admit(claim(id), &Bus::default()).unwrap()
+    }
+
+    fn claim(id: &str) -> Sender {
         Sender {
-            id: "session-a".parse().unwrap(),
+            id: id.parse().unwrap(),
             dir: "/projects/ludwig".into(),
             repo: "ludwig".parse().unwrap(),
         }
@@ -526,13 +570,19 @@ mod tests {
         let hub = open_with(log, files);
         assert_eq!(*hub.subscribe().unwrap().borrow(), before);
         assert_eq!(
-            hub.answer_to(answered),
+            hub.answer_to(&sender(), answered),
             Ok(Answer::Closed {
                 reply: Some("5839".into())
             })
         );
-        assert_eq!(hub.answer_to(put_off), Ok(Answer::Open { later: true }));
-        assert_eq!(hub.answer_to(document), Ok(Answer::Closed { reply: None }));
+        assert_eq!(
+            hub.answer_to(&sender(), put_off),
+            Ok(Answer::Open { later: true })
+        );
+        assert_eq!(
+            hub.answer_to(&sender(), document),
+            Ok(Answer::Closed { reply: None })
+        );
         assert_eq!(
             hub.file(document, 1).unwrap(),
             (FileKind::Text, b"two".to_vec())
@@ -566,7 +616,7 @@ mod tests {
     }
 
     /// The sessions `a` and `b` of the repo ludwig, and a clock that `tick` moves.
-    fn two_sessions(log: impl Log + 'static) -> (Hub, [Sender; 2], impl Fn(TimeDelta)) {
+    fn two_sessions(log: impl Log + 'static) -> (Hub, [Speaker; 2], impl Fn(TimeDelta)) {
         let clock = Arc::new(Mutex::new(now()));
         let read = clock.clone();
         let hub = Hub::open(
@@ -578,10 +628,7 @@ mod tests {
             no_sessions(),
             vec![],
         );
-        let sessions = ["a", "b"].map(|id| Sender {
-            id: id.parse().unwrap(),
-            ..sender()
-        });
+        let sessions = ["a", "b"].map(session);
         let tick = move |by| *clock.lock().unwrap() += by;
         (hub.unwrap(), sessions, tick)
     }
@@ -589,10 +636,10 @@ mod tests {
     #[test]
     fn a_message_is_handed_to_one_session() {
         let (hub, [a, b], _) = two_sessions(MemoryLog::default());
-        let next = || hub.next_message(&a.repo).map(|m| m.id);
+        let next = || hub.next_message(&a).map(|m| m.id);
         assert_eq!(next(), None);
-        let one = hub.write_to(a.repo.clone(), "One".into()).unwrap();
-        let two = hub.write_to(a.repo.clone(), "Two".into()).unwrap();
+        let one = hub.write_to(a.repo().clone(), "One".into()).unwrap();
+        let two = hub.write_to(a.repo().clone(), "Two".into()).unwrap();
         assert_eq!([next(), next(), next()], [Some(one), Some(two), None]);
         hub.take(&a, one).unwrap();
         hub.take(&b, two).unwrap();
@@ -606,8 +653,8 @@ mod tests {
     fn a_message_that_was_handed_out_but_not_taken_comes_back() {
         for by in [HANDOVER, TimeDelta::hours(-1)] {
             let (hub, [a, _], tick) = two_sessions(MemoryLog::default());
-            let id = hub.write_to(a.repo.clone(), "One".into()).unwrap();
-            let next = || hub.next_message(&a.repo).map(|m| m.id);
+            let id = hub.write_to(a.repo().clone(), "One".into()).unwrap();
+            let next = || hub.next_message(&a).map(|m| m.id);
             assert_eq!(next(), Some(id));
             tick(HANDOVER / 2);
             assert_eq!(next(), None);
@@ -625,27 +672,61 @@ mod tests {
         let log = MemoryLog::default();
         let (hub, [a, b], _) = two_sessions(log.clone());
         let ask = |text: &str| {
-            let to = Some(a.repo.clone());
+            let to = Some(a.repo().clone());
             hub.ask(&b, to, text.into(), vec![]).unwrap()
         };
         let (taken, handed_out) = (ask("One?"), ask("Two?"));
-        hub.next_message(&a.repo).unwrap();
+        hub.next_message(&a).unwrap();
         hub.take(&a, taken).unwrap();
-        hub.next_message(&a.repo).unwrap();
+        hub.next_message(&a).unwrap();
         drop(hub);
 
         let (hub, _, _) = two_sessions(log);
-        assert_eq!(hub.unanswered(&a.repo)[0].id, taken);
-        assert_eq!(hub.next_message(&a.repo).unwrap().id, handed_out);
+        assert_eq!(hub.unanswered(&a)[0].id, taken);
+        assert_eq!(hub.next_message(&a).unwrap().id, handed_out);
         hub.take(&a, handed_out).unwrap();
         hub.reply_from(&a, taken, "Yes".into()).unwrap();
         assert_eq!(
-            hub.answer_to(taken),
+            hub.answer_to(&sender(), taken),
             Ok(Answer::Answered {
-                by: a.repo.clone(),
+                by: a.repo().clone(),
+                proven: false,
                 reply: "Yes".into()
             })
         );
+    }
+
+    #[test]
+    fn files_come_back_as_they_were_sent_to_those_who_may_have_them() {
+        let hub = open(MemoryLog::default());
+        let files = vec![file("one"), file("two")];
+        let ask = hub.ask(&sender(), Some(name("utsikt")), "?".into(), files.clone());
+        let id = ask.unwrap();
+        assert_eq!(hub.files(&sender(), id).unwrap(), files);
+        let mdma = Sender {
+            repo: name("mdma"),
+            ..claim("session-m")
+        };
+        let mdma = hub.admit(&Door::Of(name("mdma")), mdma).unwrap();
+        assert!(matches!(
+            hub.files(&mdma, id),
+            Err(HubError::Refused(Refusal::NotAParty { .. }))
+        ));
+    }
+
+    #[test]
+    fn a_door_knows_the_sessions_that_were_heard_from() {
+        let hub = open(MemoryLog::default());
+        hub.arrive(&session("a")).unwrap();
+        let posing = Sender {
+            repo: name("utsikt"),
+            ..claim("a")
+        };
+        let door = Door::Of(name("utsikt"));
+        assert!(matches!(
+            hub.admit(&door, posing),
+            Err(HubError::Refused(Refusal::AnothersSession { .. }))
+        ));
     }
 
     #[test]
@@ -653,7 +734,7 @@ mod tests {
         let hub = open(MemoryLog::default());
         assert_eq!(hub.repos(), []);
         hub.arrive(&sender()).unwrap();
-        assert_eq!(hub.repos(), [sender().repo]);
+        assert_eq!(hub.repos(), [sender().repo().clone()]);
     }
 
     #[test]
@@ -673,7 +754,7 @@ mod tests {
         assert_eq!(log.read().unwrap(), [], "no fact without its file");
         for hub in [no_room_for_facts, no_room_for_files] {
             assert_eq!(hub.subscribe().unwrap().borrow().bus.waiting, []);
-            assert!(hub.answer_to("1".parse().unwrap()).is_err());
+            assert!(hub.answer_to(&sender(), "1".parse().unwrap()).is_err());
         }
     }
 
@@ -752,15 +833,18 @@ mod tests {
         let sample: serde_json::Value =
             serde_json::from_str(&read("page/web/tests/view.json")).unwrap();
         let mut log = MemoryLog::default();
-        let ended = Sender {
-            id: "session-d".parse().unwrap(),
-            ..sender()
-        };
+        let ended = session("session-d");
         let noon = "2026-12-21T11:00:00Z".parse().unwrap();
         log.append(&Bus::default().arrive(&ended, noon)).unwrap();
         for file in ["bus/tests/old.jsonl", "bus/tests/new.jsonl"] {
+            // In the sample, Ludwig started the session of ludwig, and nobody that of mdma.
             let lines = read(file);
-            let facts = lines.lines().map(|line| Fact::from_line(line).unwrap());
+            let facts = lines.lines().map(|line| {
+                let started = line.starts_with(r#"["session-a""#);
+                let by = if started { "started" } else { "session" };
+                let line = line.replace(r#""session","Assert""#, &format!(r#""{by}","Assert""#));
+                Fact::from_line(&line).unwrap()
+            });
             log.append(&facts.collect::<Vec<_>>()).unwrap();
         }
 
@@ -906,11 +990,23 @@ mod tests {
         let mdma = view(&hub).managed[2].clone();
         assert_eq!((mdma.listed, &*mdma.limit), (false, "16 GB"));
         assert_eq!(mdma.dir, "/projects/mdma");
+        let listed = ["ludwig", "utsikt"].map(name);
+        assert_eq!(hub.need_doors(), [&listed[..], &[name("mdma")]].concat());
+        units.fail(Some(UnitsError("no systemd".into())));
+        hub.refresh();
+        assert_eq!(hub.need_doors().len(), 3, "it may still run");
+        units.fail(None);
         let RunView::Running { id, .. } = mdma.run else {
             panic!("{:?}", mdma.run);
         };
         hub.stop(&name("mdma"), &id).unwrap();
         assert_eq!(view(&hub).managed.len(), 2);
+        assert_eq!(hub.need_doors(), listed);
+        hub.doors_have(vec!["the door of utsikt is stuck".into()]);
+        let problem = view(&hub).problem.clone();
+        assert_eq!(problem.as_deref(), Some("the door of utsikt is stuck"));
+        hub.doors_have(vec![]);
+        assert_eq!(view(&hub).problem, None);
     }
 
     #[test]
@@ -951,7 +1047,7 @@ mod tests {
             was_asked.recv().unwrap();
             let question = hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
             hub.reply(question, "Yes".into()).unwrap();
-            assert!(hub.next_message(&sender().repo).is_none());
+            assert!(hub.next_message(&sender()).is_none());
             assert_eq!(view(&hub).bus.history.len(), 1);
             answer.send(()).unwrap();
         });
@@ -975,22 +1071,19 @@ mod tests {
 
     /// A hub that heard from the sessions a, b and c of ludwig, in that order, a minute
     /// apart. Its clock is a minute later than that.
-    fn heard_from_three(watch: Watch) -> (Hub, [Sender; 3]) {
+    fn heard_from_three(watch: Watch) -> (Hub, [Speaker; 3]) {
         let (hub, senders, _) = with_clock(watch);
         (hub, senders)
     }
 
-    fn with_clock(watch: Watch) -> (Hub, [Sender; 3], Arc<Mutex<DateTime<Utc>>>) {
+    fn with_clock(watch: Watch) -> (Hub, [Speaker; 3], Arc<Mutex<DateTime<Utc>>>) {
         let clock = Arc::new(Mutex::new(now()));
         let read = clock.clone();
         let files = FileStore::new(MemoryStorage::default());
         let now = move || *read.lock().unwrap();
         let log = MemoryLog::default();
         let hub = Hub::open(log, files, now, Utc, no_repos(), watch, vec![]).unwrap();
-        let senders = ["a", "b", "c"].map(|id| Sender {
-            id: id.parse().unwrap(),
-            ..sender()
-        });
+        let senders = ["a", "b", "c"].map(session);
         for sender in &senders {
             hub.arrive(sender).unwrap();
             *clock.lock().unwrap() += TimeDelta::minutes(1);

@@ -249,7 +249,12 @@ fn status_of(error: &HubError) -> StatusCode {
             | Refusal::NotAQuestion(_)
             | Refusal::OwnMessage(_)
             | Refusal::ForARepo(_)
-            | Refusal::NotFor { .. } => StatusCode::BAD_REQUEST,
+            | Refusal::NotFor { .. }
+            | Refusal::NotFrom { .. } => StatusCode::BAD_REQUEST,
+            Refusal::AnotherRepo { .. }
+            | Refusal::AnothersSession { .. }
+            | Refusal::OperatorOnly(_)
+            | Refusal::NotAParty { .. } => StatusCode::FORBIDDEN,
             Refusal::UnknownItem(_) | Refusal::UnknownMessage(_) | Refusal::UnknownFile(_) => {
                 StatusCode::NOT_FOUND
             }

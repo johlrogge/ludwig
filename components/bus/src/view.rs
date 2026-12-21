@@ -5,7 +5,7 @@ use std::fmt::Display;
 
 use attachment::{Attachment, FileKind};
 use chrono::{DateTime, TimeZone, Utc};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use crate::{Bus, Kind, MessageId, Place, RepoName, SessionId, State};
 
@@ -13,9 +13,9 @@ use crate::{Bus, Kind, MessageId, Place, RepoName, SessionId, State};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct View<S = Session> {
     /// Open items, oldest first.
-    pub waiting: Vec<Item>,
+    pub waiting: Vec<OpenItem>,
     /// Open items that were put off, oldest first.
-    pub later: Vec<Item>,
+    pub later: Vec<OpenItem>,
     /// From the bus, the most recently heard from first.
     pub sessions: Vec<S>,
     /// Statuses and closed items, newest first.
@@ -50,6 +50,8 @@ pub struct Message {
     pub files: Vec<FileLink>,
     pub taken: bool,
     pub open: bool,
+    /// Whether `from` is proven, and not only what the sender says.
+    pub proven: bool,
     pub reply: Option<MessageReply>,
 }
 
@@ -59,6 +61,17 @@ pub struct MessageReply {
     pub from: Option<RepoName>,
     pub at: String,
     pub text: String,
+    /// Whether `from` is proven, and not only what the sender says.
+    pub proven: bool,
+}
+
+/// What the operator still has to deal with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OpenItem {
+    #[serde(flatten)]
+    pub item: Item,
+    /// Whether the item's `session` is proven, and not only what the sender says.
+    pub proven: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -79,14 +92,14 @@ pub enum MessageKind {
     Document,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FileLink {
     pub name: String,
     pub url: String,
     pub kind: LinkKind,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LinkKind {
     Text,
@@ -131,9 +144,13 @@ where
             Kind::Document { .. } => MessageKind::Document,
         },
         id,
-        session: bus
-            .session(&message.session)
-            .map_or_else(String::new, |s| name(&s.place)),
+        session: message.repo.as_ref().map_or_else(
+            || {
+                let session = bus.session(&message.session);
+                session.map_or_else(String::new, |s| name(&s.place))
+            },
+            RepoName::to_string,
+        ),
         at: show(at),
         text: message.text.clone(),
         files: links(id, message.kind.files()),
@@ -142,7 +159,10 @@ where
         bus.messages
             .iter()
             .filter(|(_, message)| is_open(message, put_off))
-            .map(|(id, message)| item(*id, message, message.at))
+            .map(|(id, message)| OpenItem {
+                item: item(*id, message, message.at),
+                proven: message.proven,
+            })
             .collect()
     };
 
@@ -200,10 +220,12 @@ where
             files: links(*id, &message.files),
             taken: message.taken,
             open: message.is_open(),
+            proven: message.is_proven(),
             reply: message.reply.as_ref().map(|reply| MessageReply {
-                from: reply.from.clone(),
+                from: reply.from.as_ref().map(|from| from.repo.clone()),
                 at: show(reply.at),
                 text: reply.text.clone(),
+                proven: reply.is_proven(),
             }),
         })
         .collect();
@@ -222,7 +244,7 @@ fn is_open(message: &crate::Message, put_off: bool) -> bool {
     message.kind.state() == Some(State::Open { later: put_off })
 }
 
-pub(crate) fn links(item: MessageId, files: &[Attachment]) -> Vec<FileLink> {
+fn links(item: MessageId, files: &[Attachment]) -> Vec<FileLink> {
     let links = (0..).zip(files).map(|(n, file)| link(item, n, file));
     links.collect()
 }
@@ -272,6 +294,9 @@ mod tests {
     /// the sample view of the contract.
     const NEW_LOG: &str = include_str!("../tests/new.jsonl");
 
+    /// What sessions that Ludwig started do, through their repos' own doors.
+    const STARTED_LOG: &str = include_str!("../tests/started.jsonl");
+
     fn parse(log: &str) -> impl Iterator<Item = Fact> {
         log.trim()
             .lines()
@@ -280,6 +305,11 @@ mod tests {
 
     fn facts() -> impl Iterator<Item = Fact> {
         parse(OLD_LOG)
+    }
+
+    fn believed(claim: crate::Sender) -> crate::Speaker {
+        let door = crate::Door::Shared;
+        door.admit(claim, &Bus::default()).unwrap()
     }
 
     fn cet() -> FixedOffset {
@@ -297,6 +327,7 @@ mod tests {
                         "kind": "question",
                         "id": 3,
                         "session": "ludwig",
+                        "proven": false,
                         "at": "21 Dec 12:03",
                         "text": "Is this the right vision?",
                         "files": [
@@ -311,6 +342,7 @@ mod tests {
                         "kind": "document",
                         "id": 5,
                         "session": "ludwig",
+                        "proven": false,
                         "at": "21 Dec 12:05",
                         "text": "",
                         "files": [
@@ -327,6 +359,7 @@ mod tests {
                         "kind": "question",
                         "id": 4,
                         "session": "mdma",
+                        "proven": false,
                         "at": "21 Dec 12:04",
                         "text": "Which port?",
                         "files": []
@@ -395,11 +428,12 @@ mod tests {
     fn facts_are_written_the_way_they_are_read() {
         let lines: Vec<String> = facts()
             .chain(parse(NEW_LOG))
+            .chain(parse(STARTED_LOG))
             .map(|fact| fact.to_line().unwrap())
             .collect();
         assert_eq!(
             lines.join("\n"),
-            [OLD_LOG.trim(), NEW_LOG.trim()].join("\n")
+            [OLD_LOG, NEW_LOG, STARTED_LOG].map(str::trim).join("\n")
         );
     }
 
@@ -443,7 +477,7 @@ mod tests {
 
         let view = bus.view(&cet());
         assert_eq!(view.later, []);
-        let waiting: Vec<String> = view.waiting.iter().map(|i| i.id.to_string()).collect();
+        let waiting: Vec<String> = view.waiting.iter().map(|i| i.item.id.to_string()).collect();
         assert_eq!(waiting, ["3", "4", "5"]);
         assert_eq!(view.sessions[0].waiting, 1);
     }
@@ -451,14 +485,14 @@ mod tests {
     #[test]
     fn a_directory_from_an_old_log_is_no_repo_until_a_session_says_so() {
         let mut bus = Bus::replay(facts());
-        let sender = crate::Sender {
+        let sender = believed(crate::Sender {
             id: "session-a".parse().unwrap(),
             dir: "/home/nannette/projects/ludwig".into(),
             repo: "ludwig".parse().unwrap(),
-        };
+        });
         let now = "2026-12-21T11:09:00Z".parse().unwrap();
         bus.apply(bus.arrive(&sender, now));
-        assert_eq!(bus.view(&Utc).repos, [sender.repo]);
+        assert_eq!(bus.view(&Utc).repos, [sender.repo().clone()]);
     }
 
     #[test]
@@ -474,11 +508,11 @@ mod tests {
             let mut bus = Bus::replay(parse(&line));
             assert_eq!(bus.view(&Utc).sessions[0].name, name);
 
-            let sender = crate::Sender {
+            let sender = believed(crate::Sender {
                 id: "a".parse().unwrap(),
                 dir: dir.into(),
                 repo: "utsikt".parse().unwrap(),
-            };
+            });
             let now = "2026-12-21T11:09:00Z".parse().unwrap();
             bus.apply(bus.arrive(&sender, now));
             let session = &bus.view(&Utc).sessions[0];
@@ -487,5 +521,21 @@ mod tests {
                 ("utsikt", dir)
             );
         }
+    }
+
+    #[test]
+    fn only_a_line_from_a_repos_own_door_proves_anything() {
+        let view = Bus::replay(facts().chain(parse(NEW_LOG))).view(&Utc);
+        assert!(view.waiting.iter().all(|item| !item.proven));
+        let claimed = view.messages.iter().filter(|m| m.from.is_some());
+        assert!(claimed.clone().count() > 0 && claimed.clone().all(|m| !m.proven));
+
+        let bus = Bus::replay(facts().chain(parse(NEW_LOG)).chain(parse(STARTED_LOG)));
+        let view = bus.view(&Utc);
+        let last = view.waiting.last().unwrap();
+        assert_eq!((&*last.item.session, last.proven), ("utsikt", true));
+        let reply = view.messages[0].reply.as_ref().unwrap();
+        assert_eq!(reply.from, Some("utsikt".parse().unwrap()));
+        assert!(reply.proven);
     }
 }

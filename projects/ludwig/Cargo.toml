@@ -20,12 +20,10 @@ repos.workspace = true
 runner.workspace = true
 sandbox.workspace = true
 sessions.workspace = true
+tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
 web.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [lints]
 workspace = true

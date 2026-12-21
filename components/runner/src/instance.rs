@@ -1,11 +1,18 @@
+use std::fs::{self, DirBuilder, Permissions};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use bus::RepoName;
 use sandbox::Places;
 use sha2::{Digest, Sha256};
 
+use crate::UnitsError;
 use crate::trace::with_ending;
+
+/// The longest path that a socket can have.
+const MAX_SOCKET_PATH: usize = 107;
 
 /// One Ludwig, told apart from others by where its files are. The names of its units and
 /// its directory for terminals contain a key made from those places, so a daemon on
@@ -71,21 +78,34 @@ impl Instance {
         with_ending(&self.trace(repo), ".sock")
     }
 
+    /// The directory of the socket that only this repo's sandbox gets. The sandbox has the
+    /// directory mounted and not the socket, which is another one after a restart of Ludwig.
+    pub fn door(&self, repo: &RepoName) -> PathBuf {
+        self.terminals.join("doors").join(dir_name(repo))
+    }
+
+    /// Make sure that the directory of a repo's own socket is there, for the operator alone,
+    /// and tell where the socket goes.
+    pub fn make_door(&self, repo: &RepoName) -> Result<PathBuf, UnitsError> {
+        let door = self.door(repo);
+        let socket = door.join("ludwig.sock");
+        check_socket_path(&socket)?;
+        make_private(&door)
+            .map_err(|e| UnitsError(format!("cannot prepare {}: {e}", door.display())))?;
+        Ok(socket)
+    }
+
     /// Where the files of a repo's latest run are, up to their endings.
     pub(crate) fn trace(&self, repo: &RepoName) -> PathBuf {
         self.terminals.join(escape(repo))
     }
 
-    /// Where the socket is through which a repo's isolated session reaches this Ludwig.
-    pub fn door(&self, repo: &RepoName) -> PathBuf {
-        self.terminals.join("doors").join(escape(repo))
-    }
-
-    pub(crate) fn places(&self, repo: &RepoName) -> Places {
+    /// Everything that belongs to one repo's sandbox alone.
+    pub fn places(&self, repo: &RepoName) -> Places {
         Places {
-            home: self.homes.join(escape(repo)),
+            home: self.homes.join(dir_name(repo)),
             door: self.door(repo),
-            guard: self.terminals.join("guards").join(escape(repo)),
+            guard: self.terminals.join("guards").join(dir_name(repo)),
         }
     }
 
@@ -96,19 +116,40 @@ impl Instance {
     }
 }
 
+pub(crate) fn check_socket_path(path: &Path) -> Result<(), UnitsError> {
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
+        let path = path.display();
+        return Err(UnitsError(format!("{path} is too long for a socket")));
+    }
+    Ok(())
+}
+
+fn make_private(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    // It may have been there already.
+    fs::set_permissions(dir, Permissions::from_mode(0o700))
+}
+
 /// The repo's name as a part of a unit's name, where systemd allows few characters. The
-/// others become `\x` and two digits for each byte, as systemd does it itself. So does a
-/// dot at the start, and with that `..` is a name like any other.
+/// others become `\x` and two digits for each byte, as systemd does it itself.
 fn escape(repo: &RepoName) -> String {
     let name = repo.to_string();
-    let escaped = name.bytes().enumerate().map(|(at, byte)| match byte {
-        b'.' if at == 0 => "\\x2e".to_owned(),
+    let escaped = name.bytes().map(|byte| match byte {
         b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' => {
             char::from(byte).to_string()
         }
         other => format!("\\x{other:02x}"),
     });
     escaped.collect()
+}
+
+/// The repo's name as that of a directory.
+fn dir_name(repo: &RepoName) -> String {
+    match escape(repo) {
+        // These two would lead elsewhere.
+        dots if dots == "." || dots == ".." => dots.replace('.', "\\x2e"),
+        name => name,
+    }
 }
 
 fn unescape(name: &str) -> Option<RepoName> {
@@ -161,20 +202,33 @@ mod tests {
     fn every_name_gives_a_valid_unit_of_its_own() {
         let instance = instance("/data", "/run");
         let names = [
-            "utsikt", "..", "my repo", "my-repo", "a@b", "a\\x20b", "a b", "å%n",
+            "utsikt", "my repo", "my-repo", "a@b", "a\\x20b", "a b", "å%n",
         ];
         let mut units = names.map(|n| instance.unit(&name(n)));
         assert_eq!(
             units.each_ref().map(|u| instance.repo(u)),
             names.map(|n| Some(name(n)))
         );
-        assert!(units[2].ends_with(r"-my\x20repo.service"));
+        assert!(units[1].ends_with(r"-my\x20repo.service"));
         for unit in &units {
             let valid = |c: char| c.is_ascii_alphanumeric() || "-_.\\".contains(c);
             assert!(unit.chars().all(valid), "{unit}");
         }
         units.sort();
         assert!(units.windows(2).all(|pair| pair[0] != pair[1]));
+    }
+
+    #[test]
+    fn a_door_that_was_there_is_made_private() {
+        let root = tempfile::tempdir().unwrap();
+        let instance = Instance::new(Path::new("/data"), root.path());
+        let door = instance.door(&name("utsikt"));
+        fs::create_dir_all(&door).unwrap();
+        fs::set_permissions(&door, Permissions::from_mode(0o755)).unwrap();
+        let socket = instance.make_door(&name("utsikt")).unwrap();
+        assert_eq!(socket, door.join("ludwig.sock"));
+        let mode = fs::metadata(&door).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]
@@ -186,14 +240,18 @@ mod tests {
         ] {
             assert_eq!(path.parent(), Some(instance.terminals()));
         }
-        for name in ["..", "."].map(name) {
-            let Places { home, door, guard } = instance.places(&name);
-            assert_eq!(home.parent(), Some(Path::new("/data/homes")));
-            assert_eq!(door.parent(), Some(&*instance.terminals().join("doors")));
-            assert_eq!(guard.parent(), Some(&*instance.terminals().join("guards")));
-            for place in [home, door, guard] {
-                assert!(place.file_name().is_some(), "{}", place.display());
-            }
+        for (of, dir) in [
+            ("..", r"\x2e\x2e"),
+            (".", r"\x2e"),
+            (".x", ".x"),
+            ("a b", r"a\x20b"),
+        ] {
+            let doors = instance.terminals().join("doors");
+            assert_eq!(instance.door(&name(of)), doors.join(dir));
+            let Places { home, door, guard } = instance.places(&name(of));
+            assert_eq!(home, Path::new("/data/homes").join(dir));
+            assert_eq!(door, doors.join(dir));
+            assert_eq!(guard, instance.terminals().join("guards").join(dir));
         }
     }
 }

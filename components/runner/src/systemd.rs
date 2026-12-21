@@ -14,6 +14,7 @@ use repos::{Bytes, Repo};
 use sandbox::Sandboxes;
 
 use crate::group::{groups, processes, usage};
+use crate::instance::check_socket_path;
 use crate::trace::{FailedUnit, SESSION, Trace, UNIT, unless_missing};
 use crate::{Conversation, Found, Instance, Run, RunId, TOTAL_MEMORY, Units, UnitsError};
 
@@ -25,9 +26,6 @@ const STOP_TIMEOUT: u32 = 15;
 /// runs, and gets more.
 const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 const START_LIMIT: Duration = Duration::from_secs(30);
-
-/// The longest path that a socket can have.
-const MAX_SOCKET_PATH: usize = 107;
 
 /// Set for the unit, and not in the sandbox. A session from before there were sandboxes
 /// may still run, and doesn't have it.
@@ -196,11 +194,7 @@ fn in_words(error: CallError) -> UnitsError {
 
 impl Units for SystemdUnits {
     fn start(&self, repo: &Repo, conversation: Conversation) -> Result<(), UnitsError> {
-        let terminal = self.instance.terminal(&repo.name);
-        if terminal.as_os_str().len() > MAX_SOCKET_PATH {
-            let path = terminal.display();
-            return Err(UnitsError(format!("{path} is too long for a socket")));
-        }
+        check_socket_path(&self.instance.terminal(&repo.name))?;
         if !repo.dir.is_dir() {
             let dir = repo.dir.display();
             return Err(UnitsError(format!("there is no directory {dir}")));
@@ -208,6 +202,8 @@ impl Units for SystemdUnits {
         let dtach = self.programs.dtach.path()?;
         self.programs.systemd_run.path()?;
         let kickoff = repo.dir.join("KICKOFF.md").exists();
+        // Ludwig made it when it opened the repo's own socket, unless that failed.
+        self.instance.make_door(&repo.name)?;
         let terminals = self.instance.terminals().display();
         self.prepare(&repo.name, dtach)
             .map_err(|e| UnitsError(format!("cannot prepare {terminals}: {e}")))?;
@@ -614,7 +610,7 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
             let error = units(root).start(&repo(dir), Conversation::New);
             error.unwrap_err().to_string()
         };
-        let deep = PathBuf::from("/x").join("d".repeat(MAX_SOCKET_PATH));
+        let deep = PathBuf::from("/x").join("d".repeat(107));
         assert!(start(&deep, "/").ends_with("is too long for a socket"));
         assert_eq!(start(root.path(), "/no/x"), "there is no directory /no/x");
         let missing = "is not on the PATH of the ludwig daemon";
