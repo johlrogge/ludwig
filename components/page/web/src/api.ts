@@ -21,7 +21,9 @@
 // POST /start    StartRequest: starts the session of a managed repo. 404 for a repo that
 //                isn't managed, 409 if it runs already, 500 if it could not be started.
 // POST /stop     StopRequest: ends everything that runs for a managed repo. 404 for a
-//                repo that isn't managed, 409 if nothing runs.
+//                repo that isn't managed, 409 if that run doesn't
+//                run any more; another one is left alone. Answers once the stop is under
+//                way; the view shows when it is done.
 //
 // tests/view.json is a sample View that both sides test against.
 
@@ -58,6 +60,8 @@ export type Run =
   | { readonly state: "stopped" }
   | {
     readonly state: "running";
+    /** Tells this run from every other, also of the same repo. */
+    readonly id: string;
     /** When it was started, ready to show. */
     readonly since: string;
     /** What it uses now, rounded and ready to show. */
@@ -173,6 +177,8 @@ export interface StartRequest {
 
 export interface StopRequest {
   readonly repo: string;
+  /** The id of the run to end. */
+  readonly run: string;
 }
 
 export interface ErrorResponse {
