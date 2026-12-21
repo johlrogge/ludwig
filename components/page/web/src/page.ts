@@ -4,6 +4,8 @@ import type {
   FileLink,
   HistoryEntry,
   Item,
+  Message,
+  MessageReply,
   Session,
   View as Data,
 } from "./api.js";
@@ -12,6 +14,9 @@ import {
   type Action,
   type ClosedDraft,
   isBusy,
+  type Outgoing,
+  outgoingRequest,
+  type Progress,
   requestFor,
   type State,
   type Work,
@@ -44,6 +49,7 @@ const PROGRESS = { sending: "Sending…", sent: "Sent" };
 type LabelledAct = readonly [act: Act, label: string];
 
 const PUT_OFF: LabelledAct = ["putOff", "Later"];
+const ANSWER: LabelledAct = ["reply", "Send answer"];
 
 /** What a waiting item offers, by kind. */
 const KINDS: Readonly<
@@ -51,13 +57,15 @@ const KINDS: Readonly<
 > = {
   question: {
     box: "Your answer",
-    acts: [["reply", "Send answer"], PUT_OFF],
+    acts: [ANSWER, PUT_OFF],
   },
   document: {
     box: "Your reply",
     acts: [["read", "Mark as read"], ["reply", "Send reply"], PUT_OFF],
   },
 };
+
+const SEND_HINT = h("span", { class: "hint" }, "Ctrl+Enter sends");
 
 export function page(state: State): Screen {
   return {
@@ -78,8 +86,10 @@ export function page(state: State): Screen {
         ),
         state.view && [
           waiting(state, state.view),
+          write(state.outgoing, state.view),
           ...later(state, state.view),
           sessions(state.view),
+          messages(state, state.view),
           history(state.view),
         ],
       ),
@@ -96,12 +106,12 @@ function title({ view, connection }: State): string {
 function waiting(state: State, { waiting }: Data): View<Action> {
   return h(
     "section",
-    { class: "waiting", "aria-labelledby": "waiting" },
+    { key: "waiting", class: "waiting", "aria-labelledby": "waiting" },
     h("h2", { id: "waiting" }, "Waiting for you"),
     waiting.length === 0
       ? h("p", { class: "empty" }, NOTHING_WAITING[state.connection])
       : waiting.map((item) => waitingItem(item, workOn(state, item.id))),
-    state.closed.filter((c) => c.phase === "unsent").map(closedDraft),
+    unsent(state, ["waiting", "later"], "history"),
   );
 }
 
@@ -113,7 +123,19 @@ function waitingItem(item: Item, work: Work): View<Action> {
     { key: id, class: "item" },
     byline(session, at),
     h("div", { id: `item-${id}`, class: "content" }, content(item)),
-    h("label", { for: `reply-${id}` }, box),
+    answerBox(id, box, acts, work),
+  );
+}
+
+/** The box and buttons for the item whose content has the id `item-<id>`. */
+function answerBox(
+  id: number,
+  label: string,
+  acts: readonly LabelledAct[],
+  work: Work,
+): View<Action>[] {
+  return [
+    h("label", { for: `reply-${id}` }, label),
     h("textarea", {
       id: `reply-${id}`,
       name: String(id),
@@ -127,9 +149,72 @@ function waitingItem(item: Item, work: Work): View<Action> {
       "div",
       { class: "acts" },
       acts.map((act) => actButton(id, act, work)),
-      h("span", { class: "hint" }, "Ctrl+Enter sends"),
+      SEND_HINT,
     ),
-    failure(work),
+    ...failure(work),
+  ];
+}
+
+function write(outgoing: Outgoing, { repos }: Data): View<Action> {
+  const readonly = isBusy(outgoing);
+  return h(
+    "section",
+    { key: "write", class: "write", "aria-labelledby": "write" },
+    h("h2", { id: "write" }, "Write to a repo"),
+    h(
+      "div",
+      { class: "fields" },
+      h(
+        "div",
+        { class: "to" },
+        h("label", { for: "write-to" }, "Repo"),
+        h("input", {
+          id: "write-to",
+          name: "to",
+          list: "repos",
+          autocomplete: "off",
+          value: outgoing.to,
+          readonly,
+          on: {
+            input: ({ currentTarget }) => written({ to: currentTarget.value }),
+            keydown: sendOnCtrlEnter,
+          },
+        }),
+        h(
+          "datalist",
+          { id: "repos" },
+          repos.map((name) => h("option", { key: name, value: name })),
+        ),
+      ),
+      h(
+        "div",
+        { class: "message" },
+        h("label", { for: "write-text" }, "Message"),
+        h("textarea", {
+          id: "write-text",
+          name: "text",
+          rows: 2,
+          value: outgoing.text,
+          readonly,
+          on: {
+            input: ({ currentTarget }) =>
+              written({ text: currentTarget.value }),
+            keydown: sendOnCtrlEnter,
+          },
+        }),
+      ),
+    ),
+    h(
+      "div",
+      { class: "acts" },
+      h("button", {
+        type: "button",
+        disabled: outgoingRequest(outgoing) === null,
+        on: { click: { type: "sendOutgoing" } },
+      }, progressOr("Send message", outgoing.attempt)),
+      SEND_HINT,
+    ),
+    failure(outgoing),
   );
 }
 
@@ -137,7 +222,7 @@ function later(state: State, { later }: Data): View<Action>[] {
   return later.length === 0 ? [] : [
     h(
       "section",
-      { class: "later", "aria-labelledby": "later" },
+      { key: "later", class: "later", "aria-labelledby": "later" },
       h("h2", { id: "later" }, "Later"),
       h("ul", {}, later.map((item) => laterItem(item, workOn(state, item.id)))),
     ),
@@ -158,14 +243,28 @@ function laterItem(item: Item, work: Work): View<Action> {
   );
 }
 
-function closedDraft({ item, text }: ClosedDraft): View<Action> {
+/** What was typed for items that closed in these places. `shownIn` has their outcome. */
+function unsent(
+  { closed }: State,
+  places: readonly ClosedDraft["from"][],
+  shownIn: string,
+): View<Action>[] {
+  return closed
+    .filter(({ phase, from }) => phase === "unsent" && places.includes(from))
+    .map((draft) => closedDraft(draft, shownIn));
+}
+
+function closedDraft(
+  { item, text }: ClosedDraft,
+  shownIn: string,
+): View<Action> {
   return h(
     "article",
     { key: `closed-${item.id}`, class: "closed" },
     h(
       "p",
       { class: "error", role: "alert" },
-      "This has closed, and your text may not have been recorded. The history shows what was recorded.",
+      `This has closed, and your text may not have been recorded. The ${shownIn} shows what was recorded.`,
     ),
     content(item),
     h("p", { class: "text quote" }, text),
@@ -191,16 +290,35 @@ function actButton(
       disabled: requestFor(item, act, work) === null,
       on: { click: { type: "act", item, act } },
     },
-    attempt?.act === act && attempt.phase !== "failed"
-      ? PROGRESS[attempt.phase]
-      : label,
+    progressOr(label, attempt?.act === act ? attempt : null),
   );
 }
 
-function failure({ attempt }: Work): View<Action> | null {
+/** What a button says: how far its request is, or its label when there is none. */
+function progressOr(label: string, attempt: Progress | null): string {
+  return attempt === null || attempt.phase === "failed"
+    ? label
+    : PROGRESS[attempt.phase];
+}
+
+function failure(
+  { attempt }: { readonly attempt: Progress | null },
+): View<Action>[] {
   return attempt?.phase === "failed"
-    ? h("p", { class: "error", role: "alert" }, attempt.error)
-    : null;
+    ? [h("p", { class: "error", role: "alert" }, attempt.error)]
+    : [];
+}
+
+function written(change: Partial<Pick<Outgoing, "to" | "text">>): Action {
+  return { type: "write", change };
+}
+
+function sendOnCtrlEnter(event: KeyboardEvent): Action | null {
+  return isCtrlEnter(event) ? { type: "sendOutgoing" } : null;
+}
+
+function isCtrlEnter({ key, ctrlKey }: KeyboardEvent): boolean {
+  return ctrlKey && key === "Enter";
 }
 
 function draft({ currentTarget }: EventOn<"textarea", "input">): Action {
@@ -212,10 +330,10 @@ function draft({ currentTarget }: EventOn<"textarea", "input">): Action {
 }
 
 function replyOnCtrlEnter(
-  { key, ctrlKey, currentTarget }: EventOn<"textarea", "keydown">,
+  event: EventOn<"textarea", "keydown">,
 ): Action | null {
-  return ctrlKey && key === "Enter"
-    ? { type: "act", item: Number(currentTarget.name), act: "reply" }
+  return isCtrlEnter(event)
+    ? { type: "act", item: Number(event.currentTarget.name), act: "reply" }
     : null;
 }
 
@@ -245,7 +363,7 @@ function fileLink({ name, url, kind }: FileLink): View<Action> {
 function sessions({ sessions }: Data): View<Action> {
   return h(
     "section",
-    { class: "sessions", "aria-labelledby": "sessions" },
+    { key: "sessions", class: "sessions", "aria-labelledby": "sessions" },
     h("h2", { id: "sessions" }, "Sessions"),
     sessions.length === 0
       ? h("p", { class: "empty" }, "No sessions yet.")
@@ -270,10 +388,55 @@ function session(
   );
 }
 
+function messages(state: State, { messages }: Data): View<Action> {
+  return h(
+    "section",
+    { key: "messages", class: "messages", "aria-labelledby": "messages" },
+    h("h2", { id: "messages" }, "Messages"),
+    unsent(state, ["messages"], "message"),
+    messages.length === 0
+      ? h("p", { class: "empty" }, "No messages yet.")
+      : h("ul", {}, messages.map((m) => message(m, workOn(state, m.id)))),
+  );
+}
+
+function message(message: Message, work: Work): View<Action> {
+  const { id, from, to, at, taken, open, reply } = message;
+  return h(
+    "li",
+    { key: id },
+    h(
+      "div",
+      { class: "sent" },
+      byline(`${sender(from)} to ${to}`, at),
+      taken ? null : h("p", { class: "untaken" }, "Not taken yet"),
+    ),
+    h("div", { id: `item-${id}`, class: "content" }, content(message)),
+    reply && messageReply(reply),
+    open
+      ? answerBox(id, "Answer it yourself (optional)", [ANSWER], work)
+      : null,
+  );
+}
+
+function messageReply({ from, at, text }: MessageReply): View<Action> {
+  return h(
+    "div",
+    { class: "quote" },
+    byline(sender(from), at),
+    h("p", { class: "text" }, text),
+  );
+}
+
+/** A repo by its name; null is the operator. */
+function sender(from: string | null): string {
+  return from ?? "You";
+}
+
 function history({ history }: Data): View<Action> {
   return h(
     "section",
-    { class: "history", "aria-labelledby": "history" },
+    { key: "history", class: "history", "aria-labelledby": "history" },
     h("h2", { id: "history" }, "History"),
     history.length === 0
       ? h("p", { class: "empty" }, "Nothing has happened yet.")

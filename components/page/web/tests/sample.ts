@@ -14,10 +14,11 @@ export const question = (id: number): Item => ({
   files: [],
 });
 
+/** The sample with these items, and no messages. */
 export const withItems = (
   waiting: readonly Item[],
   later: readonly Item[] = [],
-): View => ({ ...sample, waiting, later });
+): View => ({ ...sample, waiting, later, messages: [] });
 
 /** The state after the actions, from the start. */
 export const after = (...actions: Action[]): State =>

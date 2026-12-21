@@ -1,9 +1,8 @@
-// Performs the page's effects: the event stream and posting what is done with
-// an item.
+// Performs the page's effects: the event stream and posting what the operator does.
 
 import type { ErrorResponse, View } from "./api.js";
 import type { Dispatch } from "./app.js";
-import type { Action, Effect, Request } from "./state.js";
+import { type Action, type Effect, type Request, subjectOf } from "./state.js";
 
 /** The part of EventSource in use. */
 export interface EventStream {
@@ -59,9 +58,10 @@ function connect(browser: Browser, dispatch: Dispatch<Action>): void {
  */
 async function post(
   browser: Browser,
-  { path, body }: Request,
+  request: Request,
 ): Promise<Action> {
-  const { item } = body;
+  const { path, body } = request;
+  const item = subjectOf(request);
   const timeout = new AbortController();
   browser.later(() => timeout.abort(), RESPONSE_MS);
   try {

@@ -194,3 +194,95 @@ for (const act of ["putOff", "takeBack"] as const) {
     ));
   });
 }
+
+const answered: Action = {
+  type: "view",
+  view: { ...sample, messages: sample.messages.filter(({ id }) => id !== 7) },
+};
+
+Deno.test("an open message is answered like a question", () => {
+  const step = update(after(arrived, draft(7, "Yes")), act("reply", 7));
+  assert.deepEqual(step.effects, [{
+    type: "send",
+    request: { path: "/replies", body: { item: 7, text: "Yes" } },
+  }]);
+  const recorded = update(step.state, { type: "sent", item: 7 }).state;
+  assert.deepEqual(update(recorded, act("reply", 7)).effects, []);
+  assert.deepEqual(update(recorded, answered).state.closed, []);
+});
+
+Deno.test("only an open message can be answered", () => {
+  for (const id of [8, 9]) {
+    const state = after(arrived, draft(id, "Yes"));
+    assert.deepEqual(update(state, act("reply", id)).effects, []);
+  }
+});
+
+Deno.test("a draft for a message answered elsewhere is kept until dismissed", () => {
+  const closed = after(arrived, draft(7, "Yes"), {
+    type: "view",
+    view: {
+      ...sample,
+      messages: sample.messages.map((m) => ({ ...m, open: false })),
+    },
+  });
+  assert.deepEqual(
+    closed.closed.map(({ item, from, text }) => [item.id, from, text]),
+    [[7, "messages", "Yes"]],
+  );
+  const dismissed = update(closed, { type: "dismiss", item: 7 }).state;
+  assert.deepEqual(dismissed.closed, []);
+});
+
+const write = (to: string, text: string): Action => ({
+  type: "write",
+  change: { to, text },
+});
+const send: Action = { type: "sendOutgoing" };
+
+Deno.test("a message is sent once, then its text goes and its repo stays", () => {
+  const step = update(after(arrived, write(" utsikt ", "Hello\n")), send);
+  assert.deepEqual(step.effects, [{
+    type: "send",
+    request: { path: "/messages", body: { to: "utsikt", text: "Hello\n" } },
+  }]);
+  assert.deepEqual(update(step.state, send).effects, []);
+  const { outgoing } = update(step.state, { type: "sent", item: "outgoing" })
+    .state;
+  assert.deepEqual(outgoing, { to: " utsikt ", text: "", attempt: null });
+});
+
+Deno.test("a message without a repo or a text is not sent", () => {
+  for (const [to, text] of [["", "Hello"], [" ", "Hello"], ["mdma", " \n"]]) {
+    const state = after(arrived, write(to!, text!));
+    assert.deepEqual(update(state, send).effects, []);
+  }
+});
+
+Deno.test("a failed message keeps its repo and text, and can be sent again", () => {
+  const state = after(arrived, write("utsikt", "Hello"), send, {
+    type: "failed",
+    item: "outgoing",
+    error: "Disk full",
+  });
+  assert.deepEqual(state.outgoing, {
+    to: "utsikt",
+    text: "Hello",
+    attempt: { phase: "failed", error: "Disk full" },
+  });
+  assert.equal(update(state, send).effects.length, 1);
+});
+
+Deno.test("an outgoing message survives views and a lost connection", () => {
+  const state = after(
+    arrived,
+    write("utsikt", "Hel"),
+    { type: "disconnected", retrying: true },
+    nothingOpen,
+  );
+  assert.deepEqual(state.outgoing, {
+    to: "utsikt",
+    text: "Hel",
+    attempt: null,
+  });
+});
