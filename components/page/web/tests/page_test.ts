@@ -53,13 +53,13 @@ Deno.test("the sample view is shown in full, what waits first", () => {
   ]);
   assert.deepEqual(root.all("li").map((li) => texts(li.all("p"))), [
     ["mdma 21 Dec 12:04", "Which port?"],
-    ["mdma 21 Dec 12:06", "No status yet", "/home/nannette/projects/mdma"],
     [
-      "ludwig 21 Dec 12:05",
+      "ludwig 21 Dec 12:11",
       "Building the page",
       "/home/nannette/projects/ludwig",
       "Waiting for you: 2",
     ],
+    ["mdma 21 Dec 12:09", "No status yet", "/home/nannette/projects/mdma"],
     ["mdma 21 Dec 12:07", "The release notes", "NOTES.md", "Read"],
     ["ludwig 21 Dec 12:06", "Merge the page branch?", "You: Yes"],
     ["ludwig 21 Dec 12:02", "Building the page"],

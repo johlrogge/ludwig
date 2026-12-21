@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { type Browser, type EventStream, runner } from "../src/effects.ts";
-import type { Action, Request } from "../src/state.ts";
+import type { Action, Request, Subject } from "../src/state.ts";
 import { sample } from "./sample.ts";
 
 const unused = () => assert.fail("not expected");
 
 const REPLY: Request = { path: "/replies", body: { item: 3, text: "yes" } };
+const MESSAGE: Request = {
+  path: "/messages",
+  body: { to: "utsikt", text: "Hello" },
+};
 
 /** The action that a request gives, when the daemon responds like this. */
 function sending(
@@ -31,18 +35,29 @@ function sending(
 const failed = (error: string) => ({ type: "failed", item: 3, error });
 const recorded = () => Promise.resolve(new Response(null, { status: 204 }));
 
-Deno.test("every request goes to its own path", async () => {
-  const requests: Request[] = [
-    REPLY,
-    { path: "/read", body: { item: 3 } },
-    { path: "/later", body: { item: 3, later: true } },
+Deno.test("every request goes to its own path, and the result to its subject", async () => {
+  const requests: [Request, Subject][] = [
+    [REPLY, 3],
+    [{ path: "/read", body: { item: 3 } }, 3],
+    [{ path: "/later", body: { item: 3, later: true } }, 3],
+    [MESSAGE, "outgoing"],
   ];
-  for (const request of requests) {
+  for (const [request, item] of requests) {
     assert.deepEqual(await sending(recorded, undefined, request), {
       type: "sent",
-      item: 3,
+      item,
     });
   }
+});
+
+Deno.test("a message that fails says so for the outgoing message", async () => {
+  const refuse = () =>
+    Promise.resolve(new Response('{"error":"Disk full"}', { status: 500 }));
+  assert.deepEqual(await sending(refuse, undefined, MESSAGE), {
+    type: "failed",
+    item: "outgoing",
+    error: "Disk full",
+  });
 });
 
 Deno.test("only a 204 counts as sent", async () => {
