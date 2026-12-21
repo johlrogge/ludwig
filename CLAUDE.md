@@ -11,7 +11,7 @@ Joakim's tool for coordinating Claude Code work across his repos: a bus (agents 
 ## Decided
 
 - Rust for the daemon and CLI, with `stainless-facts` (fact log), `hicli` (CLI) and `nng` (transport).
-- The page is TypeScript on our own view layer, started here: views are data, typed `h()`, no JSX. Prior art: MDMA's ADR-068.
+- The page is TypeScript on our own view layer, utsikt: views are data, typed `h()`, no JSX. It lives in `~/projects/utsikt`; the files marked "Copied from utsikt" are copies of a release and are never edited here.
 - State lives in `~/.local/share/ludwig` (`$XDG_DATA_HOME`); the sockets in `$XDG_RUNTIME_DIR`; the list of repos that Ludwig starts sessions for in `~/.config/ludwig/repos.json` (`$XDG_CONFIG_HOME`), read when the daemon starts.
 
 ## Layout
