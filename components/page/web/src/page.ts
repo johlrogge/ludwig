@@ -4,8 +4,10 @@ import type {
   FileLink,
   HistoryEntry,
   Item,
+  Managed,
   Message,
   MessageReply,
+  Run,
   Session,
   View as Data,
 } from "./api.js";
@@ -18,6 +20,10 @@ import {
   outgoingRequest,
   type Progress,
   requestFor,
+  type RunAct,
+  runRequest,
+  type RunWork,
+  runWorkOn,
   type State,
   type Work,
   workOn,
@@ -65,6 +71,16 @@ const KINDS: Readonly<
   },
 };
 
+/** What an act on a managed repo is called, before and while it is under way. */
+const RUN_ACTS: Readonly<Record<RunAct, { label: string; busy: string }>> = {
+  start: { label: "Start new conversation", busy: "Starting…" },
+  continue: { label: "Continue the latest", busy: "Continuing…" },
+  stop: { label: "Stop", busy: "Stopping…" },
+};
+
+const NOT_ISOLATED = "Sessions started here are not isolated yet: " +
+  "they can do whatever a session you open in a terminal can.";
+
 const SEND_HINT = h("span", { class: "hint" }, "Ctrl+Enter sends");
 
 export function page(state: State): Screen {
@@ -87,6 +103,7 @@ export function page(state: State): Screen {
         state.view && [
           waiting(state, state.view),
           write(state.outgoing, state.view),
+          ...repos(state, state.view),
           ...later(state, state.view),
           sessions(state.view),
           messages(state, state.view),
@@ -216,6 +233,143 @@ function write(outgoing: Outgoing, { repos }: Data): View<Action> {
     ),
     failure(outgoing),
   );
+}
+
+function repos(state: State, { managed, problem }: Data): View<Action>[] {
+  return managed.length === 0 && problem === null ? [] : [
+    h(
+      "section",
+      { key: "repos", class: "repos", "aria-labelledby": "managed" },
+      h("h2", { id: "managed" }, "Repos"),
+      h("p", { class: "note" }, NOT_ISOLATED),
+      problem === null
+        ? null
+        : h("p", { class: "error", role: "alert" }, problem),
+      h("ul", {}, managed.map((repo, i) => managedRepo(state, repo, i))),
+    ),
+  ];
+}
+
+/** Ids come from the position: a repo's name may have spaces, which split a reference. */
+function managedRepo(
+  state: State,
+  { name, dir, limit, run }: Managed,
+  position: number,
+): View<Action> {
+  const work = runWorkOn(state, name);
+  const nameId = `managed-${position}`;
+  const questionId = `${nameId}-stop`;
+  const { asking } = work;
+  return h(
+    "li",
+    { key: name },
+    h(
+      "div",
+      { class: "about" },
+      h(
+        "p",
+        { class: "byline" },
+        h("span", { id: nameId, class: "session" }, name),
+        " ",
+        h("span", { class: "dir" }, dir),
+      ),
+      ...runState(run, limit),
+    ),
+    asking && run.state === "running"
+      ? h("p", { id: questionId, class: "question" }, stopQuestion(name, run))
+      : null,
+    h(
+      "div",
+      { class: "acts" },
+      run.state === "running"
+        ? stopButtons(state, name, asking ? questionId : nameId)
+        : (["start", "continue"] as const).map((act) =>
+          h("button", {
+            key: act,
+            type: "button",
+            "aria-describedby": nameId,
+            disabled: runRequest(state, name, act) === null,
+            on: { click: { type: "run", repo: name, act } },
+          }, runLabel(act, work))
+        ),
+    ),
+    failure(work),
+  );
+}
+
+type Running = Extract<Run, { state: "running" }>;
+
+function runState(run: Run, limit: string): View<Action>[] {
+  switch (run.state) {
+    case "stopped":
+      return [h("p", {}, "Stopped")];
+    case "running":
+      return [
+        h(
+          "p",
+          {},
+          `Running since ${run.since}, using ${run.memory} of ${limit}, ${
+            processes(run)
+          }`,
+        ),
+        h(
+          "p",
+          { class: "join" },
+          "Join it in a terminal: ",
+          h("span", { class: "command" }, run.join),
+        ),
+      ];
+    case "failed":
+      return [h("p", { class: "failed" }, `Failed ${run.at}: ${run.why}`)];
+  }
+}
+
+function stopQuestion(name: string, run: Running): string {
+  return `Stop ${name}? It ends ${
+    processes(run)
+  } using ${run.memory}, and any work in progress.`;
+}
+
+function processes({ processes }: Running): string {
+  return processes === 1 ? "1 process" : `${processes} processes`;
+}
+
+/**
+ * The button that asks stays, with its focus, as the one that says no. So a second click
+ * by mistake stops nothing.
+ */
+function stopButtons(
+  state: State,
+  repo: string,
+  describedBy: string,
+): View<Action>[] {
+  const work = runWorkOn(state, repo);
+  const { asking } = work;
+  return [
+    h("button", {
+      key: "ask",
+      type: "button",
+      "aria-describedby": describedBy,
+      disabled: isBusy(work),
+      on: { click: { type: "askStop", repo, asking: !asking } },
+    }, asking ? "Keep it running" : runLabel("stop", work)),
+    ...(asking
+      ? [h("button", {
+        key: "stop",
+        class: "stop",
+        type: "button",
+        "aria-describedby": describedBy,
+        disabled: runRequest(state, repo, "stop") === null,
+        on: { click: { type: "run", repo, act: "stop" } },
+      }, `Stop ${repo}`)]
+      : []),
+  ];
+}
+
+/** An accepted act stays under way until the view shows it. */
+function runLabel(act: RunAct, work: RunWork): string {
+  const { label, busy } = RUN_ACTS[act];
+  return isBusy(work) && work.attempt?.act === act ? busy : label;
 }
 
 function later(state: State, { later }: Data): View<Action>[] {

@@ -7,6 +7,9 @@ import type {
   MessageRequest,
   ReadRequest,
   ReplyRequest,
+  Run,
+  StartRequest,
+  StopRequest,
   View,
 } from "./api.js";
 import type { Step } from "./app.js";
@@ -22,6 +25,8 @@ export interface State {
   readonly closed: readonly ClosedDraft[];
   /** The message being written to a repo. */
   readonly outgoing: Outgoing;
+  /** The page's side of each managed repo, by its name. */
+  readonly runs: ReadonlyMap<string, RunWork>;
 }
 
 /** What can be answered: an item for the operator, or a message between repos. */
@@ -47,6 +52,22 @@ export interface Outgoing {
   readonly attempt: Progress | null;
 }
 
+/** What can be done with a managed repo. */
+export type RunAct = "start" | "continue" | "stop";
+
+export interface RunWork {
+  /** Whether the page asks if the run that is shown should be stopped. */
+  readonly asking: boolean;
+  /** The last thing done with the repo, until it is over. */
+  readonly attempt: RunAttempt | null;
+}
+
+export type RunAttempt = {
+  readonly act: RunAct;
+  /** Whether a view has shown another run since it was sent. */
+  readonly shown: boolean;
+} & Progress;
+
 export interface ClosedDraft {
   readonly item: Answerable;
   /** Where the item was while it was open. */
@@ -63,10 +84,12 @@ export type Request =
   | { readonly path: "/replies"; readonly body: ReplyRequest }
   | { readonly path: "/read"; readonly body: ReadRequest }
   | { readonly path: "/later"; readonly body: LaterRequest }
-  | { readonly path: "/messages"; readonly body: MessageRequest };
+  | { readonly path: "/messages"; readonly body: MessageRequest }
+  | { readonly path: "/start"; readonly body: StartRequest }
+  | { readonly path: "/stop"; readonly body: StopRequest };
 
-/** What a request is about: an open item, or the outgoing message. */
-export type Subject = number | "outgoing";
+/** What a request is about: an open item, the outgoing message, or a managed repo. */
+export type Subject = number | "outgoing" | { readonly repo: string };
 
 export type Action =
   | { readonly type: "view"; readonly view: View }
@@ -78,15 +101,36 @@ export type Action =
     readonly change: Partial<Pick<Outgoing, "to" | "text">>;
   }
   | { readonly type: "sendOutgoing" }
+  | {
+    readonly type: "askStop";
+    readonly repo: string;
+    readonly asking: boolean;
+  }
+  | { readonly type: "run"; readonly repo: string; readonly act: RunAct }
+  | {
+    readonly type: "overdue";
+    readonly repo: string;
+    readonly attempt: RunAttempt;
+  }
   | { readonly type: "sent"; readonly item: Subject }
   | { readonly type: "failed"; readonly item: Subject; readonly error: string }
   | { readonly type: "dismiss"; readonly item: number };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
-  | { readonly type: "send"; readonly request: Request };
+  | { readonly type: "send"; readonly request: Request }
+  /** Gives "overdue" after the delay. */
+  | {
+    readonly type: "expect";
+    readonly repo: string;
+    readonly attempt: RunAttempt;
+    readonly delayMs: number;
+  };
 
 const RECONNECT_MS = 3000;
+
+/** How long an accepted start or stop may take to show. */
+const SHOW_MS = 30_000;
 
 export const init: Step<State, Effect> = {
   state: {
@@ -95,6 +139,7 @@ export const init: Step<State, Effect> = {
     work: {},
     closed: [],
     outgoing: { to: "", text: "", attempt: null },
+    runs: new Map(),
   },
   effects: [{ type: "connect", delayMs: 0 }],
 };
@@ -159,8 +204,63 @@ export function outgoingRequest(outgoing: Outgoing): Request | null {
     : { path: "/messages", body: { to, text } };
 }
 
+interface RunRules {
+  /** The repo's states that are its result. */
+  readonly lands: readonly Run["state"][];
+  /** Null when it can't be done with what runs now. */
+  readonly request: (repo: string, run: Run) => Request | null;
+}
+
+function startRequest(repo: string, run: Run, resume: boolean): Request | null {
+  return run.state === "running"
+    ? null
+    : { path: "/start", body: { repo, resume } };
+}
+
+const RUN_ACTS: Readonly<Record<RunAct, RunRules>> = {
+  start: {
+    lands: ["running"],
+    request: (repo, run) => startRequest(repo, run, false),
+  },
+  continue: {
+    lands: ["running"],
+    request: (repo, run) => startRequest(repo, run, true),
+  },
+  stop: {
+    lands: ["stopped", "failed"],
+    request: (repo, run) =>
+      run.state === "running"
+        ? { path: "/stop", body: { repo, run: run.id } }
+        : null,
+  },
+};
+
+const IDLE: RunWork = { asking: false, attempt: null };
+
+export function runWorkOn(state: State, repo: string): RunWork {
+  return state.runs.get(repo) ?? IDLE;
+}
+
+/**
+ * The request for an act on a managed repo, or null when it can't be done now. A stop
+ * takes a question on screen, which goes when the run does: so the run it names is the
+ * one that the question was about.
+ */
+export function runRequest(
+  state: State,
+  repo: string,
+  act: RunAct,
+): Request | null {
+  const work = runWorkOn(state, repo);
+  const run = runOf(state.view, repo);
+  if (run === null || isBusy(work)) return null;
+  const confirmed = work.asking && state.connection === "live";
+  return act === "stop" && !confirmed ? null : RUN_ACTS[act].request(repo, run);
+}
+
 export function subjectOf({ body }: Request): Subject {
-  return "item" in body ? body.item : "outgoing";
+  if ("item" in body) return body.item;
+  return "repo" in body ? { repo: body.repo } : "outgoing";
 }
 
 export function update(state: State, action: Action): Step<State, Effect> {
@@ -177,6 +277,7 @@ export function update(state: State, action: Action): Step<State, Effect> {
           ]),
         ),
         closed: [...state.closed, ...closedBy(state, action.view)],
+        runs: runsIn(state, action.view),
       });
     case "disconnected":
       return {
@@ -207,7 +308,37 @@ export function update(state: State, action: Action): Step<State, Effect> {
         effects: [{ type: "send", request }],
       };
     }
+    case "askStop": {
+      const { repo, asking } = action;
+      const canAsk = runOf(state.view, repo)?.state === "running" &&
+        !isBusy(runWorkOn(state, repo));
+      return still(withRun(state, repo, { asking: asking && canAsk }));
+    }
+    case "run": {
+      const { repo, act } = action;
+      const request = runRequest(state, repo, act);
+      if (request === null) return still(state);
+      return {
+        state: withRun(state, repo, {
+          asking: false,
+          attempt: { act, shown: false, phase: "sending" },
+        }),
+        effects: [{ type: "send", request }],
+      };
+    }
+    case "overdue": {
+      const { repo, attempt } = action;
+      // The same object, or it is about an attempt that is over.
+      return runWorkOn(state, repo).attempt === attempt
+        ? still(withRun(state, repo, {
+          attempt: { ...attempt, phase: "failed", error: NOT_SHOWN },
+        }))
+        : still(state);
+    }
     case "sent":
+      if (typeof action.item === "object") {
+        return accepted(state, action.item.repo);
+      }
       if (action.item === "outgoing") {
         return still(withOutgoing(state, { text: "", attempt: null }));
       }
@@ -218,6 +349,9 @@ export function update(state: State, action: Action): Step<State, Effect> {
         ),
       });
     case "failed":
+      if (typeof action.item === "object") {
+        return still(refused(state, action.item.repo, action.error));
+      }
       if (action.item === "outgoing") {
         const { error } = action;
         return still(
@@ -247,6 +381,84 @@ function still(state: State): Step<State, Effect> {
 
 function withOutgoing(state: State, change: Partial<Outgoing>): State {
   return { ...state, outgoing: { ...state.outgoing, ...change } };
+}
+
+const NOT_SHOWN =
+  "The daemon accepted this, but it didn't show here in time. You can try again.";
+
+function runOf(view: View | null, repo: string): Run | null {
+  return view?.managed.find(({ name }) => name === repo)?.run ?? null;
+}
+
+function isSameRun(a: Run, b: Run): boolean {
+  if (a.state === "running" && b.state === "running") {
+    return a.id === b.id;
+  }
+  if (a.state === "failed" && b.state === "failed") {
+    return a.at === b.at && a.why === b.why;
+  }
+  return a.state === b.state;
+}
+
+/** The work on the repos in the next view. */
+function runsIn(state: State, next: View): State["runs"] {
+  return new Map(next.managed.map(({ name, run }) => {
+    const work = runWorkOn(state, name);
+    const before = runOf(state.view, name);
+    return [
+      name,
+      before === null || isSameRun(before, run) ? work : afterChange(work, run),
+    ];
+  }));
+}
+
+/**
+ * Another run than before, whichever it is, takes back the question and ends an accepted
+ * attempt. One in flight stays until its response, and a failure stays to explain itself
+ * unless this is what the attempt was for.
+ */
+function afterChange({ attempt }: RunWork, run: Run): RunWork {
+  const over = attempt === null || attempt.phase === "sent" ||
+    (attempt.phase === "failed" && isResult(attempt.act, run));
+  return { asking: false, attempt: over ? null : { ...attempt, shown: true } };
+}
+
+function isResult(act: RunAct, run: Run): boolean {
+  return RUN_ACTS[act].lands.includes(run.state);
+}
+
+/** Accepted: over if the change has shown, else it waits for it, but not for good. */
+function accepted(state: State, repo: string): Step<State, Effect> {
+  const { attempt } = runWorkOn(state, repo);
+  if (attempt === null) return still(state);
+  if (attempt.shown) return still(withRun(state, repo, { attempt: null }));
+  const waiting: RunAttempt = { ...attempt, phase: "sent" };
+  return {
+    state: withRun(state, repo, { attempt: waiting }),
+    effects: [{ type: "expect", repo, attempt: waiting, delayMs: SHOW_MS }],
+  };
+}
+
+/** Failed, unless the view shows that it was done after all. */
+function refused(state: State, repo: string, error: string): State {
+  const { attempt } = runWorkOn(state, repo);
+  const run = runOf(state.view, repo);
+  if (attempt === null || run === null) return state;
+  return withRun(state, repo, {
+    attempt: isResult(attempt.act, run)
+      ? null
+      : { ...attempt, phase: "failed", error },
+  });
+}
+
+/** Changes the work on a managed repo; another one has none to change. */
+function withRun(state: State, repo: string, change: Partial<RunWork>): State {
+  const work = state.runs.get(repo);
+  if (!work) return state;
+  return {
+    ...state,
+    runs: new Map(state.runs).set(repo, { ...work, ...change }),
+  };
 }
 
 function openItems(view: View | null): readonly Answerable[] {

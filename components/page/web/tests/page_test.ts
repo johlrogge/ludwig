@@ -4,7 +4,7 @@ import { page } from "../src/page.ts";
 import { renderer } from "../src/reconcile.ts";
 import { type Action, type Effect, init, update } from "../src/state.ts";
 import { FakeDocument, type FakeElement } from "./dom.ts";
-import { question, sample, withItems } from "./sample.ts";
+import { question, running, sample, withItems, withRuns } from "./sample.ts";
 
 /** The whole page in memory; every action is drawn at once. */
 function open(...actions: Action[]) {
@@ -44,6 +44,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
   assert.deepEqual(texts(root.all("h2")), [
     "Waiting for you",
     "Write to a repo",
+    "Repos",
     "Later",
     "Sessions",
     "Messages",
@@ -54,6 +55,16 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ["ludwig 21 Dec 12:05", "shots/dark.png"],
   ]);
   assert.deepEqual(root.all("li").map((li) => texts(li.all("p"))), [
+    [
+      "ludwig /projects/ludwig",
+      "Running since 21 Dec 12:01, using 1.2 GB of 8 GB, 14 processes",
+      "Join it in a terminal: ludwig join ludwig",
+    ],
+    ["utsikt /projects/utsikt", "Stopped"],
+    [
+      "mdma /projects/mdma",
+      "Failed 21 Dec 12:10: it used more memory than its limit",
+    ],
     ["mdma 21 Dec 12:04", "Which port?"],
     [
       "ludwig 21 Dec 12:11",
@@ -379,4 +390,133 @@ Deno.test("text for a message answered elsewhere is shown with the messages", ()
   ]);
   button(root, "Dismiss").fire("click");
   assert.equal(root.all("article").length, 0);
+});
+
+Deno.test("without managed repos or a problem there is no section for them", () => {
+  const { root, dispatch } = open(arrived({ ...sample, managed: [] }));
+  assert.equal(section(root, "repos"), undefined);
+  dispatch(arrived({ ...sample, managed: [], problem: "Line 3 is no repo" }));
+  assert.match(section(root, "repos").text, /Line 3 is no repo/);
+});
+
+Deno.test("a problem is shown with the repos, and so is the missing isolation", () => {
+  const { root } = open(arrived({ ...sample, problem: "Line 3 is no repo" }));
+  const repos = section(root, "repos");
+  assert.match(repos.text, /not isolated yet/);
+  const alerts = repos.all("p").filter((p) =>
+    p.getAttribute("role") === "alert"
+  );
+  assert.deepEqual(texts(alerts), ["Line 3 is no repo"]);
+  assert.equal(repos.all("li").length, 3);
+});
+
+Deno.test("the buttons follow the state, and each refers to its repo's name", () => {
+  const { root } = open(arrived());
+  const repos = section(root, "repos");
+  const named = (id: string | null) =>
+    repos.all("span").find((span) => span.getAttribute("id") === id)?.text;
+  assert.deepEqual(
+    repos.all("button").map((b) => [
+      named(b.getAttribute("aria-describedby")),
+      b.text,
+    ]),
+    [
+      ["ludwig", "Stop"],
+      ["utsikt", "Start new conversation"],
+      ["utsikt", "Continue the latest"],
+      ["mdma", "Start new conversation"],
+      ["mdma", "Continue the latest"],
+    ],
+  );
+});
+
+Deno.test("a start is under way until the view shows it", () => {
+  const { root, effects, dispatch } = open(
+    arrived(withRuns({ utsikt: { state: "stopped" } })),
+  );
+  const repos = section(root, "repos");
+  const labels = () => texts(repos.all("button"));
+  button(repos, "Continue the latest").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/start", body: { repo: "utsikt", resume: true } },
+  });
+  const underWay = ["Start new conversation", "Continuing…"];
+  assert.deepEqual(labels(), underWay);
+  dispatch({ type: "sent", item: { repo: "utsikt" } });
+  assert.deepEqual(labels(), underWay);
+  assert.ok(repos.all("button").every(isDisabled));
+  dispatch(arrived(withRuns({ utsikt: running("12:00") })));
+  assert.deepEqual(labels(), ["Stop"]);
+  assert.ok(!isDisabled(button(repos, "Stop")));
+});
+
+Deno.test("a stop asks first, with what it ends, and the focus stays on the safe answer", () => {
+  const { doc, root, effects, dispatch } = open(
+    arrived(withRuns({ utsikt: running("12:00") })),
+  );
+  const repos = section(root, "repos");
+  const sends = () => effects.filter(({ type }) => type === "send").length;
+  const stop = button(repos, "Stop");
+  doc.activeElement = stop;
+  stop.fire("click");
+  assert.equal(sends(), 0);
+  assert.equal(stop.text, "Keep it running");
+  dispatch(arrived(withRuns({ utsikt: running("12:00", "3.4 GB") })));
+  const question = repos.all("p")
+    .find((p) => p.getAttribute("class") === "question")!;
+  assert.equal(
+    question.text,
+    "Stop utsikt? It ends 14 processes using 3.4 GB, and any work in progress.",
+  );
+  const confirm = button(repos, "Stop utsikt");
+  assert.equal(
+    confirm.getAttribute("aria-describedby"),
+    question.getAttribute("id"),
+  );
+  assert.equal(doc.activeElement, stop);
+
+  // A second click takes the question back.
+  stop.fire("click");
+  assert.deepEqual(texts(repos.all("button")), ["Stop"]);
+  stop.fire("click");
+  button(repos, "Stop utsikt").fire("click");
+  assert.equal(sends(), 1);
+  assert.deepEqual(texts(repos.all("button")), ["Stopping…"]);
+  dispatch({
+    type: "failed",
+    item: { repo: "utsikt" },
+    error: "systemd is gone",
+  });
+  assert.equal(repos.all("p").at(-1)!.text, "systemd is gone");
+  assert.ok(!isDisabled(button(repos, "Stop")));
+});
+
+Deno.test("the question goes when another run replaces the one it names", () => {
+  const { root, dispatch } = open(
+    arrived(withRuns({ utsikt: running("12:00") })),
+  );
+  const repos = section(root, "repos");
+  button(repos, "Stop").fire("click");
+  dispatch(arrived(withRuns({ utsikt: running("12:09") })));
+  assert.deepEqual(texts(repos.all("button")), ["Stop"]);
+  assert.doesNotMatch(repos.text, /Stop utsikt/);
+});
+
+Deno.test("a single process is not called processes", () => {
+  const run = { ...running("12:00"), processes: 1 };
+  const { root } = open(arrived(withRuns({ utsikt: run })));
+  assert.match(section(root, "repos").text, /1 process(?!es)/);
+});
+
+Deno.test("focus on a repo's button survives repos and memory that change", () => {
+  const { doc, root, dispatch } = open(arrived());
+  const [stop] = section(root, "repos").all("button");
+  doc.activeElement = stop!;
+  const [ludwig, ...rest] = sample.managed;
+  const moved = { ...ludwig!, run: running("21 Dec 12:01", "5 GB") };
+  dispatch(arrived({ ...sample, problem: "x", managed: [...rest, moved] }));
+  dispatch(arrived({ ...sample, waiting: [], later: [] }));
+  assert.equal(doc.activeElement, stop);
+  assert.equal(section(root, "repos").all("button")[0], stop);
 });

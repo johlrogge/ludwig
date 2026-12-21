@@ -35,6 +35,14 @@ export function runner(
       case "send":
         post(browser, effect.request).then(dispatch);
         return;
+      case "expect": {
+        const { repo, attempt, delayMs } = effect;
+        browser.later(
+          () => dispatch({ type: "overdue", repo, attempt }),
+          delayMs,
+        );
+        return;
+      }
     }
   };
 }
