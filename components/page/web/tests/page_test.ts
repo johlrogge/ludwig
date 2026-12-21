@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
-import type { Activity } from "../src/api.ts";
+import type { Activity, Deck } from "../src/api.ts";
 import { start } from "../src/app.ts";
 import { page } from "../src/page.ts";
 import { renderer } from "../src/reconcile.ts";
 import { type Action, type Effect, init, update } from "../src/state.ts";
 import { FakeDocument, type FakeElement } from "./dom.ts";
-import { question, running, sample, withItems, withRuns } from "./sample.ts";
+import {
+  question,
+  running,
+  sample,
+  withDeck,
+  withItems,
+  withRuns,
+  withStage,
+} from "./sample.ts";
 
 /** The whole page in memory; every action is drawn at once. */
 function open(...actions: Action[]) {
@@ -43,6 +51,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
   const { root, shown } = open(arrived());
   assert.equal(shown.title, "(2) Ludwig");
   assert.deepEqual(texts(root.all("h2")), [
+    "Overview",
     "Waiting for you",
     "Write to a repo",
     "Repos",
@@ -55,7 +64,9 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ["ludwig 21 Dec 12:03", "Is this the right vision?", "VISION.md"],
     ["ludwig 21 Dec 12:05", "shots/dark.png"],
   ]);
-  assert.deepEqual(root.all("li").map((li) => texts(li.all("p"))), [
+  const cards = section(root, "overview").all("li");
+  const outside = root.all("li").filter((li) => !cards.includes(li));
+  assert.deepEqual(outside.map((li) => texts(li.all("p"))), [
     [
       "ludwig /projects/ludwig",
       "Running since 21 Dec 12:01, using 1.2 GB of 8 GB, 14 processes",
@@ -676,4 +687,184 @@ Deno.test("focus on a repo's button survives repos and memory that change", () =
   dispatch(arrived({ ...sample, waiting: [], later: [] }));
   assert.equal(doc.activeElement, stop);
   assert.equal(section(root, "repos").all("button")[0], stop);
+});
+
+const decks = (root: FakeElement) =>
+  section(root, "overview").all("section").map((deck) => ({
+    lines: texts(deck.all("p")),
+    buttons: texts(deck.all("button")),
+  }));
+
+Deno.test("the decks come first and show what goes on, and what waits for whom", () => {
+  const { root } = open(arrived());
+  assert.equal(root.all("section")[0], section(root, "overview"));
+  assert.deepEqual(decks(root), [
+    {
+      lines: [
+        "ludwig",
+        "Waits for an answer. Last heard from 21 Dec 12:11",
+        "Waiting for you: 2",
+        "#13 Overview of decks and cards",
+        "Waiting for you: 1",
+        "Waits for repo mdma",
+        "#20 Measure sessions opened by hand",
+      ],
+      buttons: ["Work on this"],
+    },
+    {
+      lines: [
+        "utsikt",
+        "Listens for messages. Never heard from",
+        "Messages not taken yet: 1",
+        "#8 Typed events",
+      ],
+      buttons: ["Work on this"],
+    },
+    {
+      lines: [
+        "mdma",
+        "A session runs. Last heard from 21 Dec 12:09",
+        "No issues: no issues directory",
+      ],
+      buttons: [],
+    },
+    {
+      lines: [
+        "beacon",
+        "No session runs. Never heard from",
+        "Messages not taken yet: 1",
+        "#1 Measure the memory",
+        "Marked as being worked on, but no session runs",
+        "#2 Read the sensors",
+        "Not taken yet",
+        "#3 Show the battery",
+      ],
+      buttons: ["Work on this"],
+    },
+    {
+      lines: [
+        "kiosk",
+        "Not known whether a session runs. Never heard from",
+        "Its issues can't be read: issues/0007-screen.md: missing the title",
+      ],
+      buttons: [],
+    },
+  ]);
+  const beacon = section(root, "overview").all("li").slice(-3);
+  assert.deepEqual(
+    beacon.map((card) => card.all("span")[0]!.text),
+    ["Doing", "Handed", "Next"],
+  );
+});
+
+Deno.test("each deck is named by its repo, and each button by its card", () => {
+  const { root } = open(arrived());
+  const overview = section(root, "overview");
+  const byId = (id: string | null) =>
+    overview.all("p").find((p) => p.getAttribute("id") === id)?.text;
+  assert.deepEqual(
+    overview.all("section").map((deck) =>
+      byId(deck.getAttribute("aria-labelledby"))
+    ),
+    ["ludwig", "utsikt", "mdma", "beacon", "kiosk"],
+  );
+  assert.deepEqual(
+    overview.all("button").map((b) => byId(b.getAttribute("aria-describedby"))),
+    [
+      "#20 Measure sessions opened by hand",
+      "#8 Typed events",
+      "#3 Show the battery",
+    ],
+  );
+});
+
+Deno.test("work on this sends the card, and waits until the view shows it handed", () => {
+  const { root, effects, dispatch } = open(arrived());
+  const overview = section(root, "overview");
+  const battery = () => overview.all("button").at(-1)!;
+  battery().fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/work", body: { repo: "beacon", issue: 3 } },
+  });
+  assert.equal(battery().text, "Handing it over…");
+  assert.ok(isDisabled(battery()));
+  // The others are free.
+  assert.ok(!isDisabled(overview.all("button")[0]!));
+  battery().fire("click");
+  assert.equal(effects.filter(({ type }) => type === "send").length, 1);
+  dispatch({ type: "sent", item: { repo: "beacon", issue: 3 } });
+  assert.ok(isDisabled(battery()));
+  dispatch(
+    arrived(withStage(3, { state: "handed", message: 11, taken: true })),
+  );
+  assert.equal(overview.all("button").length, 2);
+  assert.equal(
+    texts(overview.all("li").at(-1)!.all("p")).join(" / "),
+    "#3 Show the battery / Taken, no reply yet",
+  );
+});
+
+Deno.test("work that fails says why, and can be tried again", () => {
+  const { root, dispatch } = open(arrived());
+  const overview = section(root, "overview");
+  const battery = () => overview.all("button").at(-1)!;
+  battery().fire("click");
+  dispatch({
+    type: "failed",
+    item: { repo: "beacon", issue: 3 },
+    error: "It can't be told whether a session runs.",
+  });
+  const card = overview.all("li").at(-1)!;
+  assert.equal(
+    card.all("p").at(-1)!.text,
+    "It can't be told whether a session runs.",
+  );
+  assert.equal(battery().text, "Work on this");
+  assert.ok(!isDisabled(battery()));
+});
+
+Deno.test("a card worked on where nothing runs, or nobody knows, says so", () => {
+  const notes = (session: "runs" | "none" | "unknown") => {
+    const view = withStage(3, { state: "doing", session });
+    const { root } = open(arrived(view));
+    return texts(section(root, "overview").all("li").at(-1)!.all("p"));
+  };
+  assert.deepEqual(notes("runs"), ["#3 Show the battery"]);
+  assert.deepEqual(notes("none"), [
+    "#3 Show the battery",
+    "Marked as being worked on, but no session runs",
+  ]);
+  assert.deepEqual(notes("unknown"), [
+    "#3 Show the battery",
+    "Marked as being worked on; not known whether a session runs",
+  ]);
+});
+
+Deno.test("a deck says when its issues aren't read yet, or none are open", () => {
+  const lines = (issues: Deck["issues"]) =>
+    decks(open(arrived(withDeck({ issues }))).root)[0]!.lines.slice(-1);
+  assert.deepEqual(lines({ state: "unread" }), ["Its issues aren't read yet."]);
+  assert.deepEqual(lines({ state: "read", cards: [] }), ["No open issues."]);
+  assert.deepEqual(lines({ state: "none", why: "not on the list" }), [
+    "No issues: not on the list",
+  ]);
+});
+
+Deno.test("a deck asking for an answer says so even while it listens", () => {
+  const headline = (change: Partial<Deck>) =>
+    decks(open(arrived(withDeck(change))).root)[0]!.lines[1];
+  assert.equal(
+    headline({ session: "runs", listening: true, asking: [4] }),
+    "Waits for an answer. Never heard from",
+  );
+  assert.equal(
+    headline({ session: "runs", listening: true, lastSeen: "12:30" }),
+    "Listens for messages. Last heard from 12:30",
+  );
+});
+
+Deno.test("without decks there is no overview", () => {
+  const { root } = open(arrived({ ...sample, decks: [] }));
+  assert.equal(section(root, "overview"), undefined);
 });
