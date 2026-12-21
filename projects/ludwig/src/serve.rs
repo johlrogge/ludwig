@@ -2,12 +2,13 @@ use std::error::Error;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use bus::MessageId;
 use chrono::{Local, Utc};
 use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
-use hub::Hub;
-use ipc::{Reply, Request, Server};
+use hub::{Hub, HubError};
+use ipc::{Inbox, Reply, Request, Sent, Server};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -54,7 +55,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         let hub = hub.clone();
         move || {
             let _alive = ipc_alive;
-            ipc.run(|request| reply(&hub, request))
+            ipc.run(|request| reply(&hub, port, request))
         }
     });
 
@@ -83,24 +84,51 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     Ok(ipc.await??)
 }
 
-fn reply(hub: &Hub, request: Request) -> Reply {
-    let posted = match request {
-        Request::Say { sender, text } => hub.say(&sender, None, text),
+/// `port` is where the page and the files are.
+fn reply(hub: &Hub, port: u16, request: Request) -> Reply {
+    let inbox = |messages| Reply::Inbox(Inbox { port, messages });
+    let reply = match request {
+        Request::Say { sender, to, text } => {
+            let to_repo = to.is_some();
+            hub.say(&sender, to, text).map(|id| sent(hub, to_repo, id))
+        }
         Request::Ask {
             sender,
+            to,
             text,
             files,
-        } => hub.ask(&sender, None, text, files),
+        } => {
+            let to_repo = to.is_some();
+            let id = hub.ask(&sender, to, text, files);
+            id.map(|id| sent(hub, to_repo, id))
+        }
         Request::Show {
             sender,
             text,
             files,
-        } => hub.show(&sender, text, files),
-        Request::AnswerTo(item) => {
-            return hub.answer_to(item).map_or_else(refused, Reply::Answer);
+        } => hub.show(&sender, text, files).map(Reply::Posted),
+        Request::AnswerTo(item) => hub
+            .answer_to(item)
+            .map(Reply::Answer)
+            .map_err(HubError::from),
+        Request::Arrive(sender) => hub.arrive(&sender).map(|()| Reply::Done),
+        Request::NextMessage(repo) => Ok(inbox(hub.next_message(&repo).into_iter().collect())),
+        Request::Take { sender, message } => hub.take(&sender, message).map(|()| Reply::Done),
+        Request::Unanswered(repo) => Ok(inbox(hub.unanswered(&repo))),
+        Request::Reply { sender, item, text } => {
+            hub.reply_from(&sender, item, text).map(|()| Reply::Done)
         }
     };
-    posted.map_or_else(refused, Reply::Posted)
+    reply.unwrap_or_else(refused)
+}
+
+fn sent(hub: &Hub, to_repo: bool, id: MessageId) -> Reply {
+    if to_repo {
+        let known_repos = hub.repos();
+        Reply::Sent(Sent { id, known_repos })
+    } else {
+        Reply::Posted(id)
+    }
 }
 
 fn refused(why: impl ToString) -> Reply {
@@ -132,10 +160,12 @@ mod tests {
         };
         let say = |text: &str| Request::Say {
             sender: sender.clone(),
+            to: None,
             text: text.into(),
         };
         let ask = Request::Ask {
             sender: sender.clone(),
+            to: None,
             text: "Merge?".into(),
             files: vec![],
         };
@@ -149,29 +179,112 @@ mod tests {
         };
         let [first, second, third] = ["1", "2", "3"].map(|id| id.parse().unwrap());
 
-        assert_eq!(reply(&hub, say("Building")), Reply::Posted(first));
-        assert_eq!(reply(&hub, say("")), refused("the text is empty"));
-        assert_eq!(reply(&hub, ask), Reply::Posted(second));
+        assert_eq!(reply(&hub, 6000, say("Building")), Reply::Posted(first));
+        assert_eq!(reply(&hub, 6000, say("")), refused("the text is empty"));
+        assert_eq!(reply(&hub, 6000, ask), Reply::Posted(second));
         assert_eq!(
-            reply(&hub, Request::AnswerTo(second)),
+            reply(&hub, 6000, Request::AnswerTo(second)),
             Reply::Answer(Answer::Open { later: false })
         );
         hub.reply(second, "Yes".into()).unwrap();
         assert_eq!(
-            reply(&hub, Request::AnswerTo(second)),
+            reply(&hub, 6000, Request::AnswerTo(second)),
             Reply::Answer(Answer::Closed {
                 reply: Some("Yes".into())
             })
         );
         assert_eq!(
-            reply(&hub, Request::AnswerTo(first)),
+            reply(&hub, 6000, Request::AnswerTo(first)),
             refused("there is no question or document 1")
         );
 
-        assert_eq!(reply(&hub, show(b"text".into())), Reply::Posted(third));
         assert_eq!(
-            reply(&hub, show(vec![b'a'; LIMIT + 1])),
+            reply(&hub, 6000, show(b"text".into())),
+            Reply::Posted(third)
+        );
+        assert_eq!(
+            reply(&hub, 6000, show(vec![b'a'; LIMIT + 1])),
             refused("the files of one message may be at most 5 MB together")
+        );
+    }
+
+    #[test]
+    fn repos_talk_through_the_hub() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+        )
+        .unwrap();
+        let [a, b] = ["a", "b"].map(|name| Sender {
+            id: name.parse().unwrap(),
+            dir: format!("/projects/{name}"),
+            repo: name.parse().unwrap(),
+        });
+        let [one, two] = ["1", "2"].map(|id| id.parse().unwrap());
+        let send = |request| reply(&hub, 6000, request);
+        let inbox = |request| match send(request) {
+            Reply::Inbox(Inbox { port, messages }) => {
+                assert_eq!(port, 6000);
+                messages.iter().map(|m| m.id).collect::<Vec<_>>()
+            }
+            other => panic!("{other:?}"),
+        };
+
+        let ask = send(Request::Ask {
+            sender: a.clone(),
+            to: Some(b.repo.clone()),
+            text: "Which port?".into(),
+            files: vec![],
+        });
+        let known_repos = vec![a.repo.clone()];
+        assert_eq!(
+            ask,
+            Reply::Sent(Sent {
+                id: one,
+                known_repos
+            })
+        );
+        assert_eq!(send(Request::Arrive(b.clone())), Reply::Done);
+        let say = send(Request::Say {
+            sender: a.clone(),
+            to: Some(b.repo.clone()),
+            text: "Hi".into(),
+        });
+        let known_repos = vec![a.repo.clone(), b.repo.clone()];
+        assert_eq!(
+            say,
+            Reply::Sent(Sent {
+                id: two,
+                known_repos
+            })
+        );
+
+        assert_eq!(inbox(Request::NextMessage(b.repo.clone())), [one]);
+        let take = Request::Take {
+            sender: b.clone(),
+            message: one,
+        };
+        assert_eq!(send(take), Reply::Done);
+        assert_eq!(inbox(Request::Unanswered(b.repo.clone())), [one]);
+        let answer = |sender: &Sender| {
+            send(Request::Reply {
+                sender: sender.clone(),
+                item: one,
+                text: "5839".into(),
+            })
+        };
+        assert_eq!(answer(&a), refused("1 is not for a"));
+        assert_eq!(answer(&b), Reply::Done);
+        assert_eq!(inbox(Request::Unanswered(b.repo.clone())), []);
+        assert_eq!(
+            send(Request::AnswerTo(one)),
+            Reply::Answer(Answer::Answered {
+                by: b.repo.clone(),
+                reply: "5839".into()
+            })
         );
     }
 }

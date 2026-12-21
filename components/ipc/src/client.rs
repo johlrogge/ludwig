@@ -1,12 +1,12 @@
 use std::time::Duration;
 
 use attachment::File;
-use bus::{Answer, MessageId, Sender};
+use bus::{Answer, MessageId, RepoName, Sender};
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
 use nng::{Error, Protocol, Socket};
 
-use crate::{MAX_MESSAGE, Reply, Request};
+use crate::{Inbox, MAX_MESSAGE, Reply, Request, Sent};
 
 /// Replies are immediate, so this only bounds a daemon that hangs.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -19,7 +19,7 @@ pub enum ClientError {
     NotRunning,
     /// It may or may not have done what was asked.
     #[error(
-        "lost the ludwig daemon before it replied ({0}); once it is back, `ludwig answer <id>` resumes a wait"
+        "lost the ludwig daemon before it replied ({0}); once it is back, `ludwig answer <id>` or `ludwig inbox` resumes a wait"
     )]
     Lost(Error),
     #[error("cannot talk to the ludwig daemon: {0}")]
@@ -44,21 +44,33 @@ impl Client {
         }
     }
 
-    pub fn say(&self, sender: Sender, text: String) -> Result<MessageId, ClientError> {
-        posted(self.request(&Request::Say { sender, text })?)
+    /// To the operator, unless `to` names a repo.
+    pub fn say(
+        &self,
+        sender: Sender,
+        to: Option<RepoName>,
+        text: String,
+    ) -> Result<Sent, ClientError> {
+        let to_repo = to.is_some();
+        sent(to_repo, self.request(&Request::Say { sender, to, text })?)
     }
 
+    /// To the operator, unless `to` names a repo.
     pub fn ask(
         &self,
         sender: Sender,
+        to: Option<RepoName>,
         text: String,
         files: Vec<File>,
-    ) -> Result<MessageId, ClientError> {
-        posted(self.request(&Request::Ask {
+    ) -> Result<Sent, ClientError> {
+        let to_repo = to.is_some();
+        let request = Request::Ask {
             sender,
+            to,
             text,
             files,
-        })?)
+        };
+        sent(to_repo, self.request(&request)?)
     }
 
     pub fn show(
@@ -67,11 +79,40 @@ impl Client {
         text: String,
         files: Vec<File>,
     ) -> Result<MessageId, ClientError> {
-        posted(self.request(&Request::Show {
+        let request = Request::Show {
             sender,
             text,
             files,
-        })?)
+        };
+        match self.request(&request)? {
+            Reply::Posted(id) => Ok(id),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Say that the session is there.
+    pub fn arrive(&self, sender: Sender) -> Result<(), ClientError> {
+        done(self.request(&Request::Arrive(sender))?)
+    }
+
+    /// The next message to the repo, if there is one. The session that got it
+    /// [takes](Self::take) it once it has printed it.
+    pub fn next_message(&self, repo: RepoName) -> Result<Inbox, ClientError> {
+        inbox(self.request(&Request::NextMessage(repo))?)
+    }
+
+    pub fn take(&self, sender: Sender, message: MessageId) -> Result<(), ClientError> {
+        done(self.request(&Request::Take { sender, message })?)
+    }
+
+    /// The questions to the repo that were taken but not answered.
+    pub fn unanswered(&self, repo: RepoName) -> Result<Inbox, ClientError> {
+        inbox(self.request(&Request::Unanswered(repo))?)
+    }
+
+    /// Reply to a message to the sender's repo.
+    pub fn reply(&self, sender: Sender, item: MessageId, text: String) -> Result<(), ClientError> {
+        done(self.request(&Request::Reply { sender, item, text })?)
     }
 
     /// Where a question or a document stands.
@@ -115,9 +156,27 @@ impl Client {
     }
 }
 
-fn posted(reply: Reply) -> Result<MessageId, ClientError> {
+fn sent(to_repo: bool, reply: Reply) -> Result<Sent, ClientError> {
     match reply {
-        Reply::Posted(id) => Ok(id),
+        Reply::Posted(id) if !to_repo => Ok(Sent {
+            id,
+            known_repos: Vec::new(),
+        }),
+        Reply::Sent(sent) if to_repo => Ok(sent),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn done(reply: Reply) -> Result<(), ClientError> {
+    match reply {
+        Reply::Done => Ok(()),
+        other => Err(unexpected(other)),
+    }
+}
+
+fn inbox(reply: Reply) -> Result<Inbox, ClientError> {
+    match reply {
+        Reply::Inbox(inbox) => Ok(inbox),
         other => Err(unexpected(other)),
     }
 }

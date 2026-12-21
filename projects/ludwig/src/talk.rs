@@ -1,4 +1,4 @@
-//! What a session says to the operator, and how it hears back.
+//! What a session says, to the operator or to a repo, and how it hears back.
 
 use std::error::Error;
 use std::io::{self, Write};
@@ -6,18 +6,18 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
-use bus::{Answer, MessageId, Sender, SessionId};
+use bus::{Answer, MessageId, RepoName, Sender, SessionId};
 use hicli::{Arg, Success, command};
-use ipc::{Client, ClientError};
+use ipc::{Client, ClientError, Sent};
 
 use crate::Ctx;
 use crate::files::read_files;
 use crate::repo::repo_of;
 
-/// The exit code of `answer --no-wait` for an item that is still open.
-const STILL_OPEN: u8 = 3;
+/// The exit code of `--no-wait` when there is nothing yet.
+pub const STILL_OPEN: u8 = 3;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The session that speaks; Claude Code sets the variable
 #[derive(Debug, Clone, Arg)]
@@ -29,15 +29,20 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 )]
 pub struct Session(SessionId);
 
-/// Return at once instead of waiting for the answer
+/// Return at once instead of waiting
 #[derive(Debug, Clone, Arg)]
 #[arg(long = "no-wait")]
-pub struct NoWait(bool);
+pub struct NoWait(pub bool);
 
-/// What to tell the operator, as one argument
+/// What to say, as one argument
 #[derive(Debug, Clone, Arg)]
 #[arg(positional = "TEXT")]
-pub struct Text(String);
+pub struct Text(pub String);
+
+/// The repo it is for, by the name of its directory; the operator unless given
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "to", metavar = "REPO")]
+pub struct To(Option<RepoName>);
 
 /// A file to go with the question; repeat for more
 #[derive(Debug, Clone, Arg)]
@@ -54,26 +59,29 @@ pub struct Shown(Vec<PathBuf>);
 #[arg(long = "note", metavar = "TEXT")]
 pub struct Note(Option<String>);
 
-/// The number of the question or document, as it was printed when it was sent
+/// The number of the question, document or message, as it was printed
 #[derive(Debug, Clone, Arg)]
 #[arg(positional = "ID")]
-pub struct Item(MessageId);
+pub struct Item(pub MessageId);
 
-/// Tell the operator how it's going
+/// Tell the operator how it's going, or tell a repo something
 #[command]
-pub fn say(session: Session, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    client(ctx)?.say(sender(session)?, text.0)?;
+pub fn say(session: Session, to: To, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+    let sender = sender(session)?;
+    let sent = client(ctx)?.say(sender, to.0.clone(), text.0)?;
+    warn_of_stranger(to.0.as_ref(), &sent);
     Ok(())
 }
 
-/// Ask the operator a question and print the answer
+/// Ask the operator or a repo a question and print the answer
 ///
 /// The question's number goes to stderr first. If the wait is cut off, `ludwig answer`
 /// with that number resumes it. Attached files are text or pictures, at most 5 MB
-/// together.
+/// together. The operator may answer a question to a repo too; stderr says who did.
 #[command]
 pub fn ask(
     session: Session,
+    to: To,
     no_wait: NoWait,
     attached: Attached,
     text: Text,
@@ -81,9 +89,11 @@ pub fn ask(
 ) -> Result<Success, Box<dyn Error>> {
     let files = read_files(&attached.0)?;
     let client = client(ctx)?;
-    let question = client.ask(sender(session)?, text.0, files)?;
+    let sent = client.ask(sender(session)?, to.0.clone(), text.0, files)?;
+    let question = sent.id;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
+    warn_of_stranger(to.0.as_ref(), &sent);
     if no_wait.0 {
         return Ok(Success::code(0));
     }
@@ -118,11 +128,30 @@ pub fn answer(no_wait: NoWait, item: Item, ctx: &Ctx) -> Result<Success, Box<dyn
     Ok(report(item.0, answer)?)
 }
 
-fn client(ctx: &Ctx) -> Result<Client, Box<dyn Error>> {
+/// A message to a repo that was never heard from waits there, but it may be a typo.
+fn warn_of_stranger(to: Option<&RepoName>, sent: &Sent) {
+    if let Some(warning) = to.and_then(|to| stranger(to, sent)) {
+        eprintln!("{warning}");
+    }
+}
+
+fn stranger(to: &RepoName, sent: &Sent) -> Option<String> {
+    let Sent { id, known_repos } = sent;
+    if known_repos.contains(to) {
+        return None;
+    }
+    let known: Vec<_> = known_repos.iter().map(RepoName::to_string).collect();
+    let known = known.join(", ");
+    Some(format!(
+        "nobody from the repo {to} has been heard from yet: {id} waits there; known repos: {known}"
+    ))
+}
+
+pub fn client(ctx: &Ctx) -> Result<Client, Box<dyn Error>> {
     Ok(Client::new(ctx.paths.socket_address()?))
 }
 
-fn sender(session: Session) -> Result<Sender, Box<dyn Error>> {
+pub fn sender(session: Session) -> Result<Sender, Box<dyn Error>> {
     let dir = std::env::current_dir()?;
     Ok(Sender {
         id: session.0,
@@ -223,6 +252,26 @@ mod tests {
         let mut answers = [open, Err(ClientError::NotRunning)].into_iter();
         let error = poll(|| answers.next().unwrap(), || {}, || {}).unwrap_err();
         assert!(error.to_string().contains("isn't running"));
+    }
+
+    #[test]
+    fn a_repo_that_was_never_heard_from_is_noticed() {
+        let sent = Sent {
+            id: "7".parse().unwrap(),
+            known_repos: ["ludwig", "mdma"].map(|r| r.parse().unwrap()).into(),
+        };
+        assert_eq!(stranger(&"mdma".parse().unwrap(), &sent), None);
+        assert_eq!(
+            stranger(&"mdna".parse().unwrap(), &sent).unwrap(),
+            "nobody from the repo mdna has been heard from yet: 7 waits there; \
+             known repos: ludwig, mdma"
+        );
+    }
+
+    #[test]
+    fn a_repo_is_named_not_located() {
+        let parsed = app().parse(cli! { say --session a --to "../utsikt" hello });
+        assert!(matches!(parsed, Err(Stop::Usage(_))));
     }
 
     #[test]
