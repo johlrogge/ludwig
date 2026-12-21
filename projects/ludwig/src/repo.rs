@@ -21,9 +21,8 @@ pub enum RepoError {
 /// The repo's name, the same for all its worktrees and subdirectories. Outside git, the
 /// directory's own name.
 pub fn repo_of(dir: &Path) -> Result<RepoName, RepoError> {
-    let output = Command::new("git")
+    let output = git_in(dir)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-        .current_dir(dir)
         // Git's messages are matched below.
         .env("LC_ALL", "C")
         .output()
@@ -39,6 +38,18 @@ pub fn repo_of(dir: &Path) -> Result<RepoName, RepoError> {
         last_part(dir)
     };
     name.parse().map_err(|_| RepoError::NoName(dir.to_owned()))
+}
+
+/// Git, for the repo that `dir` is in. Git tells the programs it runs, such as hooks, which
+/// repo to use, and that would go before the directory.
+fn git_in(dir: &Path) -> Command {
+    let mut git = Command::new("git");
+    git.current_dir(dir);
+    let inherited = std::env::vars_os().map(|(name, _)| name);
+    for name in inherited.filter(|name| name.as_bytes().starts_with(b"GIT_")) {
+        git.env_remove(name);
+    }
+    git
 }
 
 /// A repo's name from its common git directory. `.git` and `.bare` are inside the
@@ -68,10 +79,9 @@ mod tests {
     use super::*;
 
     fn git(dir: &Path, args: &[&str]) {
-        let status = Command::new("git")
+        let status = git_in(dir)
             .args(["-c", "user.name=Nannette", "-c", "user.email=n@example.com"])
             .args(args)
-            .current_dir(dir)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .output()
