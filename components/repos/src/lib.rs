@@ -64,6 +64,8 @@ pub enum EntryError {
     Private(#[from] PrivateError),
     #[error(transparent)]
     Name(#[from] NameError),
+    #[error("{} leads to {}: list that directory itself", .dir.display(), .real.display())]
+    OtherName { dir: PathBuf, real: PathBuf },
     #[error("{} is the repo {name}, and so is {}", .dir.display(), .first.display())]
     SameName {
         name: RepoName,
@@ -110,11 +112,23 @@ pub fn read(file: &Path, home: Option<&Path>, private: &Private) -> Result<List,
     }
 }
 
+/// The name that the operator's own path gives the repo. Its sessions speak in that name, so
+/// nothing that they can write, such as what git finds in the directory, may decide it.
 fn name_at(dir: &Path) -> Result<RepoName, EntryError> {
     if !dir.is_dir() {
         return Err(EntryError::NoDirectory(dir.to_owned()));
     }
-    Ok(repo_of(dir)?)
+    let real = dir
+        .canonicalize()
+        .map_err(|_| EntryError::NoDirectory(dir.to_owned()))?;
+    if real.file_name() != dir.file_name() {
+        let dir = dir.to_owned();
+        return Err(EntryError::OtherName { dir, real });
+    }
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    Ok(name
+        .parse()
+        .map_err(|_| NameError::NoName(dir.to_owned()))?)
 }
 
 /// `name_of` tells which repo a directory is in, and `allowed` whether a session may have it.
@@ -340,5 +354,37 @@ mod tests {
             read(&dir, None, &private),
             Err(ReposError::Read(_))
         ));
+    }
+
+    #[test]
+    fn a_session_cannot_rename_its_repo() {
+        let root = tempfile::tempdir().unwrap();
+        let [utsikt, mdma] = ["utsikt", "mdma"].map(|name| {
+            let dir = root.path().join(name);
+            for part in ["objects", "refs"] {
+                std::fs::create_dir_all(dir.join(".git").join(part)).unwrap();
+            }
+            std::fs::write(dir.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            dir
+        });
+        std::fs::write(utsikt.join(".git/commondir"), "../../mdma/.git\n").unwrap();
+        let claimed = repo_of(&utsikt).unwrap().to_string();
+        assert_eq!(claimed, "mdma", "git believes what the session wrote");
+        assert_eq!(name_at(&utsikt).unwrap().to_string(), "utsikt");
+        assert_eq!(name_at(&mdma).unwrap().to_string(), "mdma");
+    }
+
+    #[test]
+    fn a_link_with_another_name_is_not_a_repo_on_the_list() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("utsikt");
+        std::fs::create_dir(&dir).unwrap();
+        let link = root.path().join("mdma");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        let error = name_at(&link).unwrap_err().to_string();
+        assert!(
+            error.ends_with("/utsikt: list that directory itself"),
+            "{error}"
+        );
     }
 }
