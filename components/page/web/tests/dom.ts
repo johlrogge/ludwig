@@ -1,4 +1,4 @@
-// Copied from utsikt v0.1.0. Change it there, not here.
+// Copied from utsikt v0.1.1. Change it there, not here. To update, read UPDATING.md there.
 // The part of the DOM that the reconciler uses, in memory. Like in a browser, taking a
 // node out of the document drops the focus inside it, even when it is put straight back.
 
