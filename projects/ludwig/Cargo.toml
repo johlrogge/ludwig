@@ -6,10 +6,12 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+attachment.workspace = true
 axum.workspace = true
 bus.workspace = true
 chrono.workspace = true
 fact-log.workspace = true
+file-store.workspace = true
 hicli.workspace = true
 hub.workspace = true
 ipc.workspace = true
@@ -17,6 +19,9 @@ issue.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
 web.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

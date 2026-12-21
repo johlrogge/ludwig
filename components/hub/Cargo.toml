@@ -4,12 +4,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "The one owner of the bus and its log"
+description = "The one owner of the bus, its log and its files"
 
 [dependencies]
+attachment.workspace = true
 bus.workspace = true
 chrono.workspace = true
 fact-log.workspace = true
+file-store.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 

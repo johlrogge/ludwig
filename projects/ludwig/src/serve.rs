@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use chrono::{Local, Utc};
 use fact_log::FileLog;
+use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::Hub;
 use ipc::{Reply, Request, Server};
@@ -23,7 +24,7 @@ const GRACE: Duration = Duration::from_secs(2);
 #[arg(long = "port", metavar = "N")]
 pub struct Port(Option<u16>);
 
-/// Run the daemon: it keeps the log and serves the web page, until Ctrl-C
+/// Run the daemon: it keeps the log and the files, and serves the web page, until Ctrl-C
 #[command]
 pub fn serve(port: Port, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     tokio::runtime::Builder::new_current_thread()
@@ -34,7 +35,10 @@ pub fn serve(port: Port, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 
 async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     // The log's lock comes first, so a second daemon stops here before touching anything.
-    let hub = Hub::open(FileLog::open(&ctx.paths.log_dir()?)?, Utc::now, Local)?;
+    let data_dir = ctx.paths.data_dir()?;
+    let log = FileLog::open(&data_dir)?;
+    let files = FileStore::new(DirStorage::open(&data_dir)?);
+    let hub = Hub::open(log, files, Utc::now, Local)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -82,9 +86,18 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 fn reply(hub: &Hub, request: Request) -> Reply {
     let posted = match request {
         Request::Say { sender, text } => hub.say(&sender, text),
-        Request::Ask { sender, text } => hub.ask(&sender, text),
-        Request::AnswerTo(question) => {
-            return hub.answer_to(question).map_or_else(refused, Reply::Answer);
+        Request::Ask {
+            sender,
+            text,
+            files,
+        } => hub.ask(&sender, text, files),
+        Request::Show {
+            sender,
+            text,
+            files,
+        } => hub.show(&sender, text, files),
+        Request::AnswerTo(item) => {
+            return hub.answer_to(item).map_or_else(refused, Reply::Answer);
         }
     };
     posted.map_or_else(refused, Reply::Posted)
@@ -97,13 +110,21 @@ fn refused(why: impl ToString) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bus::Sender;
+    use attachment::{File, LIMIT};
+    use bus::{Answer, Sender};
     use fact_log::MemoryLog;
+    use file_store::MemoryStorage;
 
     #[test]
     fn requests_reach_the_hub() {
         let now = || "2026-12-21T11:03:00Z".parse().unwrap();
-        let hub = Hub::open(MemoryLog::default(), now, Utc).unwrap();
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+        )
+        .unwrap();
         let sender = Sender {
             id: "session-a".parse().unwrap(),
             dir: "/projects/ludwig".into(),
@@ -115,21 +136,41 @@ mod tests {
         let ask = Request::Ask {
             sender: sender.clone(),
             text: "Merge?".into(),
+            files: vec![],
         };
-        let (first, second) = ("1".parse().unwrap(), "2".parse().unwrap());
+        let show = |contents: Vec<u8>| Request::Show {
+            sender: sender.clone(),
+            text: String::new(),
+            files: vec![File {
+                name: "a.md".into(),
+                contents,
+            }],
+        };
+        let [first, second, third] = ["1", "2", "3"].map(|id| id.parse().unwrap());
 
         assert_eq!(reply(&hub, say("Building")), Reply::Posted(first));
         assert_eq!(reply(&hub, say("")), refused("the text is empty"));
         assert_eq!(reply(&hub, ask), Reply::Posted(second));
-        assert_eq!(reply(&hub, Request::AnswerTo(second)), Reply::Answer(None));
-        hub.answer(second, "Yes".into()).unwrap();
         assert_eq!(
             reply(&hub, Request::AnswerTo(second)),
-            Reply::Answer(Some("Yes".into()))
+            Reply::Answer(Answer::Open { later: false })
+        );
+        hub.reply(second, "Yes".into()).unwrap();
+        assert_eq!(
+            reply(&hub, Request::AnswerTo(second)),
+            Reply::Answer(Answer::Closed {
+                reply: Some("Yes".into())
+            })
         );
         assert_eq!(
             reply(&hub, Request::AnswerTo(first)),
-            refused("there is no question 1")
+            refused("there is no question or document 1")
+        );
+
+        assert_eq!(reply(&hub, show(b"text".into())), Reply::Posted(third));
+        assert_eq!(
+            reply(&hub, show(vec![b'a'; LIMIT + 1])),
+            refused("the files of one message may be at most 5 MB together")
         );
     }
 }

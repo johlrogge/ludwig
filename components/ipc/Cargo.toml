@@ -7,6 +7,7 @@ publish.workspace = true
 description = "Requests from the CLI to the daemon over an NNG socket"
 
 [dependencies]
+attachment.workspace = true
 bus.workspace = true
 nng.workspace = true
 serde.workspace = true

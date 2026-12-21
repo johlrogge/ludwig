@@ -9,7 +9,7 @@ pub struct Paths {
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PathError {
-    #[error("set XDG_DATA_HOME or HOME to an absolute path: the log is kept there")]
+    #[error("set XDG_DATA_HOME or HOME to an absolute path: the log and the files are kept there")]
     NoData,
     #[error("set XDG_RUNTIME_DIR to an absolute path: the daemon's socket is there")]
     NoRuntime,
@@ -25,7 +25,7 @@ impl Paths {
         }
     }
 
-    pub fn log_dir(&self) -> Result<PathBuf, PathError> {
+    pub fn data_dir(&self) -> Result<PathBuf, PathError> {
         let data = self.data.as_ref().ok_or(PathError::NoData)?;
         Ok(data.join("ludwig"))
     }
@@ -54,7 +54,7 @@ mod tests {
             ("XDG_DATA_HOME", "/data"),
             ("XDG_RUNTIME_DIR", "/run/user/1"),
         ]);
-        assert_eq!(paths.log_dir(), Ok("/data/ludwig".into()));
+        assert_eq!(paths.data_dir(), Ok("/data/ludwig".into()));
         assert_eq!(
             paths.socket_address(),
             Ok("ipc:///run/user/1/ludwig.sock".into())
@@ -62,16 +62,16 @@ mod tests {
     }
 
     #[test]
-    fn the_log_falls_back_to_the_home_directory() {
+    fn the_data_falls_back_to_the_home_directory() {
         for unset in ["", "relative"] {
             let paths = paths(&[("HOME", "/home/j"), ("XDG_DATA_HOME", unset)]);
-            assert_eq!(paths.log_dir(), Ok("/home/j/.local/share/ludwig".into()));
+            assert_eq!(paths.data_dir(), Ok("/home/j/.local/share/ludwig".into()));
         }
     }
 
     #[test]
     fn missing_directories_are_errors() {
-        assert_eq!(paths(&[]).log_dir(), Err(PathError::NoData));
+        assert_eq!(paths(&[]).data_dir(), Err(PathError::NoData));
         assert_eq!(paths(&[]).socket_address(), Err(PathError::NoRuntime));
     }
 }

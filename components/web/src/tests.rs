@@ -1,9 +1,11 @@
 use super::*;
+use attachment::{ContentHash, File};
 use axum::body::{Body, BodyDataStream, to_bytes};
 use axum::http::request::Builder;
-use bus::{Fact, Sender};
+use bus::{Answer, Fact, Sender};
 use chrono::{DateTime, Utc};
 use fact_log::{Log, LogError, MemoryLog};
+use file_store::{FileStore, MemoryStorage, Storage};
 use tower::ServiceExt;
 
 const HOST_OK: &str = "127.0.0.1:5839";
@@ -20,11 +22,35 @@ fn sender() -> Sender {
     }
 }
 
+fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
+    Hub::open(log, FileStore::new(files), now, Utc).unwrap()
+}
+
 /// A hub with one open question, number 1.
 fn asked() -> Hub {
-    let hub = Hub::open(MemoryLog::default(), now, Utc).unwrap();
-    hub.ask(&sender(), "Merge?".into()).unwrap();
+    let hub = open(MemoryLog::default(), MemoryStorage::default());
+    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
     hub
+}
+
+/// A hub with an open question, number 1, and an open document, number 2, with a page
+/// and a picture.
+fn shown(files: MemoryStorage) -> Hub {
+    let hub = open(MemoryLog::default(), files);
+    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+    let files = [("a.html", HTML), ("b.png", PNG)].map(|(name, contents)| File {
+        name: name.into(),
+        contents: contents.into(),
+    });
+    hub.show(&sender(), String::new(), files.into()).unwrap();
+    hub
+}
+
+const HTML: &[u8] = b"<script>alert(1)</script>";
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\xff";
+
+fn answer_to(hub: &Hub, item: &str) -> Answer {
+    hub.answer_to(item.parse().unwrap()).unwrap()
 }
 
 async fn send(hub: &Hub, request: Builder, body: &str) -> Response {
@@ -36,8 +62,8 @@ fn get(path: &str) -> Builder {
     Request::get(path).header(HOST, HOST_OK)
 }
 
-fn post_answer() -> Builder {
-    Request::post("/answers")
+fn post(path: &str) -> Builder {
+    Request::post(path)
         .header(HOST, HOST_OK)
         .header(ORIGIN, ORIGIN_OK)
         .header(CONTENT_TYPE, "application/json")
@@ -82,9 +108,9 @@ async fn every_change_is_an_event_until_the_hub_closes() {
         format!("event: view\ndata: {view}\n\n")
     };
     assert_eq!(next_event(&mut events).await, Some(expected(&hub)));
-    hub.answer("1".parse().unwrap(), "Yes".into()).unwrap();
+    hub.reply("1".parse().unwrap(), "Yes".into()).unwrap();
     let event = next_event(&mut events).await;
-    assert!(event.as_ref().unwrap().contains(r#""answer":"Yes""#));
+    assert!(event.as_ref().unwrap().contains(r#""reply":"Yes""#));
     assert_eq!(event, Some(expected(&hub)));
 
     hub.close();
@@ -92,46 +118,157 @@ async fn every_change_is_an_event_until_the_hub_closes() {
 }
 
 #[tokio::test]
-async fn an_answer_is_recorded() {
+async fn a_reply_is_recorded() {
     for (host, content_type) in [
         (HOST_OK, "application/json"),
         ("localhost:5839", "application/json; charset=utf-8"),
     ] {
         let hub = asked();
-        let request = Request::post("/answers")
+        let request = Request::post("/replies")
             .header(HOST, host)
             .header(ORIGIN, format!("http://{host}"))
             .header(CONTENT_TYPE, content_type);
-        let response = send(&hub, request, r#"{"question":1,"text":"Yes"}"#).await;
+        let response = send(&hub, request, r#"{"item":1,"text":"Yes"}"#).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
-        assert_eq!(hub.answer_to("1".parse().unwrap()), Ok(Some("Yes".into())));
+        assert_eq!(
+            answer_to(&hub, "1"),
+            Answer::Closed {
+                reply: Some("Yes".into())
+            }
+        );
     }
 }
 
 #[tokio::test]
-async fn a_refused_answer_says_why() {
-    let hub = asked();
-    let first = send(&hub, post_answer(), r#"{"question":1,"text":"Yes"}"#).await;
-    assert_eq!(first.status(), StatusCode::NO_CONTENT);
-    for (body, status, error) in [
-        (r#"{"question":1,"text":""}"#, 400, "the text is empty"),
+async fn a_document_is_put_off_taken_back_and_read() {
+    let hub = shown(MemoryStorage::default());
+    for (path, body, answer) in [
         (
-            r#"{"question":1,"text":"No"}"#,
-            409,
-            "question 1 is already answered",
+            "/later",
+            r#"{"item":2,"later":true}"#,
+            Answer::Open { later: true },
         ),
         (
-            r#"{"question":9,"text":"No"}"#,
-            404,
-            "there is no question 9",
+            "/later",
+            r#"{"item":2,"later":true}"#,
+            Answer::Open { later: true },
         ),
+        (
+            "/later",
+            r#"{"item":2,"later":false}"#,
+            Answer::Open { later: false },
+        ),
+        ("/read", r#"{"item":2}"#, Answer::Closed { reply: None }),
     ] {
-        let response = send(&hub, post_answer(), body).await;
-        assert_eq!(response.status(), status);
+        let response = send(&hub, post(path), body).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path} {body}");
+        assert_eq!(answer_to(&hub, "2"), answer);
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_says_why() {
+    let hub = shown(MemoryStorage::default());
+    let first = send(&hub, post("/read"), r#"{"item":2}"#).await;
+    assert_eq!(first.status(), StatusCode::NO_CONTENT);
+    let unknown = "there is no question or document 9";
+    for (path, body, status, error) in [
+        (
+            "/replies",
+            r#"{"item":1,"text":""}"#,
+            400,
+            "the text is empty",
+        ),
+        (
+            "/replies",
+            r#"{"item":2,"text":"No"}"#,
+            409,
+            "2 is already closed",
+        ),
+        ("/replies", r#"{"item":9,"text":"No"}"#, 404, unknown),
+        (
+            "/read",
+            r#"{"item":1}"#,
+            400,
+            "1 is a question: only a reply closes it",
+        ),
+        ("/read", r#"{"item":2}"#, 409, "2 is already closed"),
+        ("/read", r#"{"item":9}"#, 404, unknown),
+        (
+            "/later",
+            r#"{"item":2,"later":true}"#,
+            409,
+            "2 is already closed",
+        ),
+        ("/later", r#"{"item":9,"later":true}"#, 404, unknown),
+    ] {
+        let response = send(&hub, post(path), body).await;
+        assert_eq!(response.status(), status, "{path} {body}");
         assert_eq!(error_of(response).await, error);
     }
-    let response = send(&hub, post_answer(), "nonsense").await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    for path in ["/replies", "/read", "/later"] {
+        let response = send(&hub, post(path), "nonsense").await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert!(!error_of(response).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_file_is_served_so_that_nothing_in_it_runs() {
+    let hub = shown(MemoryStorage::default());
+    for (path, content_type, contents) in [
+        ("/files/2/0", "text/plain; charset=utf-8", HTML),
+        ("/files/2/1", "image/png", PNG),
+    ] {
+        let response = send(&hub, get(path), "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        for (header, value) in [
+            ("content-type", content_type),
+            ("x-content-type-options", "nosniff"),
+            (
+                "content-security-policy",
+                "sandbox; default-src 'none'; frame-ancestors 'none'",
+            ),
+            ("cross-origin-resource-policy", "same-origin"),
+        ] {
+            let values: Vec<_> = response.headers().get_all(header).iter().collect();
+            assert_eq!(values, [value], "{header}");
+        }
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        assert_eq!(body, contents);
+    }
+    for path in [
+        "/files/2/2",
+        "/files/1/0",
+        "/files/9/0",
+        "/files/2/-1",
+        "/files/x/0",
+    ] {
+        let response = send(&hub, get(path), "").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(!error_of(response).await.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_or_missing_file_is_an_error() {
+    let files = MemoryStorage::default();
+    let log = MemoryLog::default();
+    let hub = open(log.clone(), files.clone());
+    let file = File {
+        name: "a.md".into(),
+        contents: b"right".into(),
+    };
+    hub.show(&sender(), String::new(), vec![file]).unwrap();
+    files.write(&ContentHash::of(b"right"), b"wrong").unwrap();
+
+    let without_files = open(log, MemoryStorage::default());
+    for (hub, why) in [(hub, "damaged"), (without_files, "missing")] {
+        let response = send(&hub, get("/files/1/0"), "").await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let error = error_of(response).await;
+        assert!(error.contains(why), "{error}");
+    }
 }
 
 #[tokio::test]
@@ -146,12 +283,12 @@ async fn a_failed_write_is_an_error() {
         }
     }
     let log = MemoryLog::default();
-    let hub = Hub::open(log.clone(), now, Utc).unwrap();
-    hub.ask(&sender(), "Merge?".into()).unwrap();
-    let hub = Hub::open(FullLog(log), now, Utc).unwrap();
-    let response = send(&hub, post_answer(), r#"{"question":1,"text":"Yes"}"#).await;
+    let hub = open(log.clone(), MemoryStorage::default());
+    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+    let hub = open(FullLog(log), MemoryStorage::default());
+    let response = send(&hub, post("/replies"), r#"{"item":1,"text":"Yes"}"#).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(hub.answer_to("1".parse().unwrap()), Ok(None));
+    assert_eq!(answer_to(&hub, "1"), Answer::Open { later: false });
 }
 
 #[tokio::test]
@@ -161,7 +298,7 @@ async fn other_sites_are_kept_out() {
         [(HOST, host), (ORIGIN, origin), (CONTENT_TYPE, content_type)]
             .into_iter()
             .filter_map(|(name, value)| Some((name, value?.to_owned())))
-            .fold(Request::post("/answers"), |r, (name, value)| {
+            .fold(Request::post("/replies"), |r, (name, value)| {
                 r.header(name, value)
             })
     };
@@ -170,6 +307,7 @@ async fn other_sites_are_kept_out() {
         Request::get("/"),
         Request::get("/").header(HOST, "evil.example:5839"),
         Request::get("/events").header(HOST, "127.0.0.1:80"),
+        Request::get("/files/1/0").header(HOST, "evil.example:5839"),
         Request::get("/unknown/path").header(HOST, "evil.example:5839"),
         answer(Some("evil.example:5839"), Some(ORIGIN_OK), json),
         answer(Some(HOST_OK), Some("http://evil.example"), json),
@@ -181,8 +319,8 @@ async fn other_sites_are_kept_out() {
     ];
     for request in requests {
         let shown = format!("{request:?}");
-        let response = send(&hub, request, r#"{"question":1,"text":"Yes"}"#).await;
+        let response = send(&hub, request, r#"{"item":1,"text":"Yes"}"#).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{shown}");
     }
-    assert_eq!(hub.answer_to("1".parse().unwrap()), Ok(None));
+    assert_eq!(answer_to(&hub, "1"), Answer::Open { later: false });
 }
