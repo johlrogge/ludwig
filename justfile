@@ -28,6 +28,10 @@ fmt:
     cargo fmt --all
     cd {{web}} && deno fmt
 
+# Run the daemon and its web page until Ctrl-C; `just serve --port N` for another port
+serve *args:
+    @cargo run --quiet -p ludwig -- serve {{args}}
+
 # List local issues; `just issues --all` includes done ones
 issues *args:
     @cargo run --quiet -p ludwig -- issues {{args}}

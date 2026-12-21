@@ -1,3 +1,7 @@
+mod paths;
+mod serve;
+mod talk;
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -5,9 +9,14 @@ use std::process::ExitCode;
 use hicli::bpaf::pure;
 use hicli::{App, Arg, app, command};
 use issue::{Issue, Status};
+use paths::Paths;
+// Globs, because each command brings a hidden companion that `app!` needs.
+use serve::*;
+use talk::*;
 
 struct Ctx {
     issues_dir: PathBuf,
+    paths: Paths,
 }
 
 /// Include issues that are done
@@ -46,7 +55,7 @@ fn read_issue_files(dir: &Path) -> io::Result<Vec<(String, String)>> {
 }
 
 fn app() -> App<(), Ctx> {
-    app! { globals: pure(()), commands: [issues] }
+    app! { globals: pure(()), commands: [say, ask, answer, serve, issues] }
         .about("ludwig: coordinate Claude Code work across repos")
         .version(env!("CARGO_PKG_VERSION"))
 }
@@ -55,6 +64,7 @@ fn main() -> ExitCode {
     app().run(|()| {
         Ok(Ctx {
             issues_dir: PathBuf::from("issues"),
+            paths: Paths::from_env(|name| std::env::var_os(name)),
         })
     })
 }
@@ -82,5 +92,17 @@ mod tests {
     fn the_command_line_parses() {
         assert!(app().parse(cli! { issues }).is_ok());
         assert!(app().parse(cli! { issues --all }).is_ok());
+        assert!(app().parse(cli! { serve --port 6000 }).is_ok());
+        assert!(app().parse(cli! { answer 3 --no-wait }).is_ok());
+        assert!(
+            app()
+                .parse(cli! { say --session a "Building the page" })
+                .is_ok()
+        );
+        assert!(
+            app()
+                .parse(cli! { ask --session a --no-wait "Merge?" })
+                .is_ok()
+        );
     }
 }
