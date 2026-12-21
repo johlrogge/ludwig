@@ -1,0 +1,18 @@
+[package]
+name = "fact-log"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Where facts are stored: in a file, or in memory"
+
+[dependencies]
+bus.workspace = true
+stainless-facts = { workspace = true, features = ["io"] }
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
