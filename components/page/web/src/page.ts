@@ -344,7 +344,7 @@ function runState(run: Run, limit: string): View<Action>[] {
         h(
           "p",
           { class: "join" },
-          "Join it in a terminal: ",
+          "Join it in any terminal: ",
           h("span", { class: "command" }, run.join),
         ),
       ];

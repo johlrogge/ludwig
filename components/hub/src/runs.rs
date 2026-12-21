@@ -2,10 +2,12 @@
 
 use bus::RepoName;
 use repos::Repo;
-use runner::{Found, Run, UnitsError};
+use runner::{Found, Run, Runner, UnitsError};
 
 pub struct Runs {
     pub known: Vec<Known>,
+    /// What the operator runs to join a session.
+    pub ludwig: String,
     /// What is wrong for as long as the daemon runs.
     lasting: Vec<String>,
     /// What went wrong at the latest look.
@@ -24,8 +26,8 @@ pub struct Known {
 
 impl Runs {
     /// Before the first look.
-    pub fn new(listed: &[Repo], lasting: Vec<String>) -> Self {
-        let known = listed.iter().map(|repo| Known {
+    pub fn new(runner: &Runner, lasting: Vec<String>) -> Self {
+        let known = runner.repos().iter().map(|repo| Known {
             name: repo.name.clone(),
             listed: Some(repo.clone()),
             run: None,
@@ -33,6 +35,7 @@ impl Runs {
         });
         Self {
             known: known.collect(),
+            ludwig: runner.ludwig().display().to_string(),
             lasting,
             latest: Vec::new(),
         }

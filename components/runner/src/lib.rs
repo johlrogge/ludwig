@@ -11,7 +11,7 @@ mod systemd;
 mod trace;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use bus::RepoName;
@@ -183,6 +183,8 @@ pub fn count(processes: &usize) -> String {
 
 pub struct Runner {
     repos: Vec<Repo>,
+    /// What the operator runs to join a session.
+    ludwig: PathBuf,
     units: Box<dyn Units>,
     /// Held from looking at what runs until it is changed. Nothing else starts these
     /// units, so a run can't be replaced by another in between. systemd may take its time,
@@ -194,9 +196,20 @@ impl Runner {
     pub fn new(repos: Vec<Repo>, units: impl Units + 'static) -> Self {
         Self {
             repos,
+            ludwig: "ludwig".into(),
             units: Box::new(units),
             changing: Mutex::new(()),
         }
+    }
+
+    /// `ludwig` is only on the PATH in a devenv shell; with its full path, joining a
+    /// session works in any terminal.
+    pub fn joined_with(self, ludwig: PathBuf) -> Self {
+        Self { ludwig, ..self }
+    }
+
+    pub fn ludwig(&self) -> &Path {
+        &self.ludwig
     }
 
     /// Those on the operator's list, in its order.

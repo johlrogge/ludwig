@@ -127,7 +127,8 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
         problems.extend(programs.problem());
     }
     let units = SystemdUnits::new(programs, ctx.paths.instance()?)?;
-    Ok((Runner::new(repos, units), problems))
+    let runner = Runner::new(repos, units).joined_with(std::env::current_exe()?);
+    Ok((runner, problems))
 }
 
 async fn again_and_again(interval: Duration, hub: Hub, look: fn(&Hub)) {

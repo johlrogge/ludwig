@@ -59,7 +59,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     [
       "ludwig /projects/ludwig",
       "Running since 21 Dec 12:01, using 1.2 GB of 8 GB, 14 processes",
-      "Join it in a terminal: ludwig join ludwig",
+      "Join it in any terminal: ludwig join ludwig",
     ],
     [
       "utsikt /projects/utsikt",
@@ -75,7 +75,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     [
       "old /projects/old",
       "Running since 21 Dec 12:01, using 320 MB of 4 GB, 5 processes",
-      "Join it in a terminal: ludwig join old",
+      "Join it in any terminal: ludwig join old",
       "Not on the list of repos any more, so it can't be started.",
     ],
     ["mdma 21 Dec 12:04", "Which port?"],

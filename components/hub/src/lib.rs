@@ -97,7 +97,7 @@ impl Hub {
         Z::Offset: std::fmt::Display,
     {
         let bus = Bus::replay(log.read()?);
-        let runs = Runs::new(runner.repos(), problems);
+        let runs = Runs::new(&runner, problems);
         let activities = Activities::default();
         let show = move |bus: &Bus, runs: &Runs, activities: &Activities| {
             View::of(bus, runs, activities, &zone)
