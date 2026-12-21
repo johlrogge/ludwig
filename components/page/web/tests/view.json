@@ -41,20 +41,20 @@
   ],
   "sessions": [
     {
-      "id": "session-b",
-      "name": "mdma",
-      "dir": "/home/nannette/projects/mdma",
-      "lastSeen": "21 Dec 12:06",
-      "status": null,
-      "waiting": 0
-    },
-    {
       "id": "session-a",
       "name": "ludwig",
       "dir": "/home/nannette/projects/ludwig",
-      "lastSeen": "21 Dec 12:05",
+      "lastSeen": "21 Dec 12:11",
       "status": "Building the page",
       "waiting": 2
+    },
+    {
+      "id": "session-b",
+      "name": "mdma",
+      "dir": "/home/nannette/projects/mdma",
+      "lastSeen": "21 Dec 12:09",
+      "status": null,
+      "waiting": 0
     }
   ],
   "history": [
@@ -91,5 +91,54 @@
       "files": [],
       "reply": null
     }
+  ],
+  "messages": [
+    {
+      "id": 9,
+      "from": null,
+      "to": "utsikt",
+      "at": "21 Dec 12:10",
+      "text": "Start with the README",
+      "files": [],
+      "taken": false,
+      "open": false,
+      "reply": null
+    },
+    {
+      "id": 8,
+      "from": "mdma",
+      "to": "ludwig",
+      "at": "21 Dec 12:09",
+      "text": "Which version runs?",
+      "files": [],
+      "taken": true,
+      "open": false,
+      "reply": {
+        "from": "ludwig",
+        "at": "21 Dec 12:11",
+        "text": "0.1.0"
+      }
+    },
+    {
+      "id": 7,
+      "from": "ludwig",
+      "to": "mdma",
+      "at": "21 Dec 12:08",
+      "text": "Can you use this view?",
+      "files": [
+        {
+          "name": "view.ts",
+          "url": "/files/7/0",
+          "kind": "text"
+        }
+      ],
+      "taken": true,
+      "open": true,
+      "reply": null
+    }
+  ],
+  "repos": [
+    "ludwig",
+    "mdma"
   ]
 }

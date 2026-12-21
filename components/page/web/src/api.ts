@@ -12,9 +12,12 @@
 // as JSON.
 //
 // POST /replies  ReplyRequest: answers a question, or replies to a document. Closes it.
+//                Also answers a question that one repo asked another.
 // POST /read     ReadRequest: marks a document as read, without a reply. Closes it.
 //                400 for a question.
 // POST /later    LaterRequest: puts an open item off, or takes it back.
+// POST /messages MessageRequest: a message from the operator to a repo. 400 for a blank
+//                text or repo name.
 //
 // tests/view.json is a sample View that both sides test against.
 
@@ -27,6 +30,35 @@ export interface View {
   readonly sessions: readonly Session[];
   /** Statuses and closed items, newest first. */
   readonly history: readonly HistoryEntry[];
+  /** Everything sent to a repo, by the operator or another repo, newest first. */
+  readonly messages: readonly Message[];
+  /** The names of the repos heard from, most recent first. */
+  readonly repos: readonly string[];
+}
+
+/** A message to a repo. Who it is from is what the sender claims. */
+export interface Message {
+  readonly id: number;
+  /** The sending repo's name, or null for the operator. */
+  readonly from: string | null;
+  /** The receiving repo's name. */
+  readonly to: string;
+  /** When it was sent, ready to show. */
+  readonly at: string;
+  readonly text: string;
+  readonly files: readonly FileLink[];
+  /** Whether a session of the receiving repo has taken it. */
+  readonly taken: boolean;
+  /** Whether it can be answered now: a repo's question without an answer. */
+  readonly open: boolean;
+  readonly reply: MessageReply | null;
+}
+
+export interface MessageReply {
+  /** The answering repo's name, or null for the operator. */
+  readonly from: string | null;
+  readonly at: string;
+  readonly text: string;
 }
 
 /** Something to answer (a question) or to look at (a document). */
@@ -53,7 +85,7 @@ export interface FileLink {
 
 export interface Session {
   readonly id: string;
-  /** The last part of its directory. */
+  /** Its repo's name; the same for all the repo's worktrees. */
   readonly name: string;
   readonly dir: string;
   /** When it was last heard from, ready to show. */
@@ -88,6 +120,12 @@ export interface ReadRequest {
 export interface LaterRequest {
   readonly item: number;
   readonly later: boolean;
+}
+
+export interface MessageRequest {
+  /** A repo's name. It need not have been heard from yet. */
+  readonly to: string;
+  readonly text: string;
 }
 
 export interface ErrorResponse {
