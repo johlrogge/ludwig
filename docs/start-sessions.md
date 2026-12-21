@@ -1,6 +1,6 @@
 # Starting and isolating sessions
 
-The design for #10 (start sessions from Ludwig) and #14 (isolate the sessions Ludwig starts), by the architect on 2026-12-21. Proposed: Joakim has not approved it yet.
+The design for #10 (start sessions from Ludwig) and #14 (isolate the sessions Ludwig starts), by the architect on 2026-12-21. Joakim approved the direction and slice 1 on 2026-12-21, with decisions 1, 2 and 6 as recommended. On 5 he said that 8 GB "is probably too small for MDMA": the limit is set per repo, 8 GB when nothing is set. The decisions for slices 2 and 3 are still to be asked.
 
 I changed nothing in the repo and started no logged-in session. My trial daemon ran on port 5941 with temporary directories. The trial units and processes are stopped.
 - **[tested]**: tried here.
