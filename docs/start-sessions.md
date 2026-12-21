@@ -1,6 +1,6 @@
 # Starting and isolating sessions
 
-The design for #10 (start sessions from Ludwig) and #14 (isolate the sessions Ludwig starts), by the architect on 2026-12-21. Joakim approved the direction and slice 1 on 2026-12-21, with decisions 1, 2 and 6 as recommended. On 5 he said that 8 GB "is probably too small for MDMA": the limit is set per repo, 8 GB when nothing is set. MDMA starts with 16 GB. The decisions for slices 2 and 3 are still to be asked.
+The design for #10 (start sessions from Ludwig) and #14 (isolate the sessions Ludwig starts), by the architect on 2026-12-21. Joakim approved the direction and slice 1 on 2026-12-21, with decisions 1, 2 and 6 as recommended. On 5 he said that 8 GB "is probably too small for MDMA": the limit is set per repo, 8 GB when nothing is set. MDMA starts with 16 GB. The list is JSON, which he prefers over TOML. The decisions for slices 2 and 3 are still to be asked.
 
 I changed nothing in the repo and started no logged-in session. My trial daemon ran on port 5941 with temporary directories. The trial units and processes are stopped.
 - **[tested]**: tried here.
@@ -66,12 +66,17 @@ Each repo gets **a home of its own**, `~/.local/share/ludwig/homes/<repo>`, moun
 | what the list gives it | read-only |
 
 - **Login:** he joins once per repo and logs in there. Sharing `.credentials.json` risks a stale mount when Claude Code replaces the file. If separate logins are a nuisance, `claude setup-token` gives a one-year token [docs].
-- **The list:** `~/.config/ludwig/repos.toml`, never mounted. The name comes from the directory, so the two can't disagree:
-  ```toml
-  [[repo]]
-  dir = "~/projects/utsikt"
-  read = ["~/projects/modular-digital-music-array"]
-  memory = "8G"
+- **The list:** `~/.config/ludwig/repos.json`, never mounted. The name comes from the directory, so the two can't disagree:
+  ```json
+  {
+    "repos": [
+      {
+        "dir": "~/projects/utsikt",
+        "read": ["~/projects/modular-digital-music-array"],
+        "memory": "8G"
+      }
+    ]
+  }
   ```
 - **When something is refused:** the session is told at the start what it can see, and to ask him with `ludwig ask` for more.
 
@@ -95,7 +100,7 @@ One started session per repo, so one socket per repo: `$XDG_RUNTIME_DIR/ludwig/<
 - **Sessions started by hand:** they keep the shared socket and work as today. The page and `ludwig inbox` mark them "not verified".
 
 ### 7. Registering, and messages without a session
-- **Register:** add the repo to `repos.toml` and restart Ludwig. A broken file doesn't stop the daemon; the page shows the error.
+- **Register:** add the repo to `repos.json` and restart Ludwig. A broken file doesn't stop the daemon; the page shows the error.
 - **A message from the operator** to a registered repo starts its session.
 - **A message from another repo** waits, with a Start button beside it. Otherwise repos could start each other and spend his quota unseen.
 - **An unregistered repo:** messages wait, as today.
@@ -149,10 +154,10 @@ A and B can run in parallel once the types are agreed, and so can C and D.
 ## Fit with the vision
 - **Serves:** "Ludwig starts the session that does it", "Environments that aren't in use cost no memory" (once stopped), plain files, one place to look.
 - **Pulls away:** an idle session still holds about 400 MB until he stops it, and joining is a terminal, not the page. I accept both: the page says when joining is needed.
-- **Conflicts with earlier decisions:** none. `repos.toml` is configuration, so it goes in `~/.config` and not with the state.
+- **Conflicts with earlier decisions:** none. `repos.json` is configuration, so it goes in `~/.config` and not with the state.
 
 ## Decision record (text)
-> **Sessions that Ludwig starts run as systemd user units, each in its own sandbox.** A session is interactive Claude Code in a terminal held by dtach, which the operator can join. systemd owns the processes, so Ludwig can restart without ending them. Each repo has a home, a network and a Ludwig socket of its own; the socket a message comes through proves which repo sent it. The Nix daemon is reached only through an untrusted proxy, because the operator is a trusted Nix user, which amounts to root. What a repo may read beyond itself is in `~/.config/ludwig/repos.toml`, which no session can see. Rejected: headless runs per message (background waits are cut off, and prompts need a handler of our own); a secret in the browser (leaves other local services open). Limit: code a session writes in its repo runs with the operator's rights when he runs it outside the sandbox.
+> **Sessions that Ludwig starts run as systemd user units, each in its own sandbox.** A session is interactive Claude Code in a terminal held by dtach, which the operator can join. systemd owns the processes, so Ludwig can restart without ending them. Each repo has a home, a network and a Ludwig socket of its own; the socket a message comes through proves which repo sent it. The Nix daemon is reached only through an untrusted proxy, because the operator is a trusted Nix user, which amounts to root. What a repo may read beyond itself is in `~/.config/ludwig/repos.json`, which no session can see. Rejected: headless runs per message (background waits are cut off, and prompts need a handler of our own); a secret in the browser (leaves other local services open). Limit: code a session writes in its repo runs with the operator's rights when he runs it outside the sandbox.
 
 ## Decisions that are his
 1. **Is it fine that the first version starts sessions without the isolation?** They can do what a session he opens in a terminal can do today. Recommend yes, since he gets it sooner; isolation comes next.

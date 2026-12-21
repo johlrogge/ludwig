@@ -1,5 +1,5 @@
 //! Which repo a directory is in, and the repos that Ludwig starts sessions for. The
-//! operator lists those in `repos.toml`.
+//! operator lists those in `repos.json`.
 
 mod bytes;
 mod name;
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use bus::RepoName;
 use serde::Deserialize;
-use toml::Spanned;
+use serde_json::Value;
 
 pub use bytes::{BadBytes, Bytes};
 pub use name::{NameError, repo_of};
@@ -37,16 +37,19 @@ pub struct List {
 }
 
 #[derive(Debug, thiserror::Error)]
-#[error("line {line}: {why}")]
-pub struct BadEntry {
-    line: usize,
-    why: EntryError,
+pub enum BadEntry {
+    /// `number` counts the entries from 1.
+    #[error("entry {number}: {why}")]
+    Repo { number: usize, why: EntryError },
+    /// Anything beside the entries, such as `repo` for `repos`.
+    #[error("unknown setting `{0}`")]
+    Setting(String),
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum EntryError {
     #[error("{0}")]
-    Toml(String),
+    Json(String),
     #[error("{0:?} is neither an absolute path nor one that starts with ~/")]
     NotAbsolute(String),
     #[error("{0:?} starts with ~, but HOME isn't set to an absolute path")]
@@ -69,14 +72,16 @@ pub enum ReposError {
     #[error("cannot read it: {0}")]
     Read(io::Error),
     #[error(transparent)]
-    Toml(BadEntry),
+    Json(#[from] serde_json::Error),
 }
 
 /// Each entry is read by itself, so that a bad one doesn't take the others with it.
 #[derive(Deserialize)]
 struct File {
     #[serde(default)]
-    repo: Vec<Spanned<toml::Value>>,
+    repos: Vec<Value>,
+    #[serde(flatten)]
+    unknown: BTreeMap<String, Value>,
 }
 
 /// Unknown keys are errors: a setting that does nothing must not look as if it works.
@@ -109,49 +114,30 @@ fn parse(
     home: Option<&Path>,
     name_of: impl Fn(&Path) -> Result<RepoName, EntryError>,
 ) -> Result<List, ReposError> {
-    let bad_file = |e: toml::de::Error| {
-        ReposError::Toml(BadEntry {
-            line: line_at(text, e.span().map_or(0, |span| span.start)),
-            why: EntryError::Toml(e.message().to_owned()),
-        })
-    };
-    let file: File = toml::from_str(text).map_err(bad_file)?;
+    let File { repos, unknown } = serde_json::from_str(text)?;
     let mut list = List {
         repos: Vec::new(),
-        problems: unknown_settings(text).map_err(bad_file)?,
+        problems: unknown.into_keys().map(BadEntry::Setting).collect(),
     };
-    for entry in file.repo {
-        let line = line_at(text, entry.span().start);
-        match repo(entry.into_inner(), home, &name_of, &list.repos) {
+    for (entry, number) in repos.into_iter().zip(1..) {
+        match repo(entry, home, &name_of, &list.repos) {
             Ok(repo) => list.repos.push(repo),
-            Err(why) => list.problems.push(BadEntry { line, why }),
+            Err(why) => list.problems.push(BadEntry::Repo { number, why }),
         }
     }
     Ok(list)
 }
 
-/// Everything outside the entries, such as `[[repos]]` for `[[repo]]`.
-fn unknown_settings(text: &str) -> Result<Vec<BadEntry>, toml::de::Error> {
-    let settings: BTreeMap<Spanned<String>, toml::Value> = toml::from_str(text)?;
-    let unknown = settings.keys().filter(|key| key.get_ref() != "repo");
-    let bad = unknown.map(|key| BadEntry {
-        line: line_at(text, key.span().start),
-        why: EntryError::Toml(format!("unknown setting `{}`", key.get_ref())),
-    });
-    Ok(bad.collect())
-}
-
 fn repo(
-    entry: toml::Value,
+    entry: Value,
     home: Option<&Path>,
     name_of: impl Fn(&Path) -> Result<RepoName, EntryError>,
     others: &[Repo],
 ) -> Result<Repo, EntryError> {
-    let named = entry.get("dir").and_then(toml::Value::as_str);
+    let named = entry.get("dir").and_then(Value::as_str);
     let named = named.map(|dir| format!("{dir}: ")).unwrap_or_default();
     let entry = Entry::deserialize(entry);
-    let Entry { dir, memory } =
-        entry.map_err(|e| EntryError::Toml(format!("{named}{}", e.message())))?;
+    let Entry { dir, memory } = entry.map_err(|e| EntryError::Json(format!("{named}{e}")))?;
     let dir = absolute(dir, home)?;
     let name = name_of(&dir)?;
     if let Some(first) = others.iter().find(|repo| repo.name == name) {
@@ -174,11 +160,6 @@ fn absolute(dir: String, home: Option<&Path>) -> Result<PathBuf, EntryError> {
         (None, _) if Path::new(&dir).is_absolute() => Ok(dir.into()),
         (None, _) => Err(EntryError::NotAbsolute(dir)),
     }
-}
-
-fn line_at(text: &str, offset: usize) -> usize {
-    let before = &text.as_bytes()[..offset.min(text.len())];
-    before.iter().filter(|b| **b == b'\n').count() + 1
 }
 
 #[cfg(test)]
@@ -207,14 +188,12 @@ mod tests {
 
     #[test]
     fn repos_keep_their_order_and_get_the_default_limit() {
-        let list = r#"
-            [[repo]]
-            dir = "~/projects/utsikt"
-
-            [[repo]]
-            dir = "/srv/mdma"
-            memory = "16G"
-        "#;
+        let list = r#"{
+            "repos": [
+                { "dir": "~/projects/utsikt" },
+                { "dir": "/srv/mdma", "memory": "16G" }
+            ]
+        }"#;
         let list = parse_plain(list).unwrap();
         assert!(list.problems.is_empty());
         assert_eq!(
@@ -224,40 +203,39 @@ mod tests {
                 repo("mdma", "/srv/mdma", Bytes::gb(16)),
             ]
         );
-        assert_eq!(parse_plain("").unwrap().repos, []);
+        assert_eq!(parse_plain("{}").unwrap().repos, []);
     }
 
     #[test]
     fn a_bad_entry_is_named_and_the_others_stay() {
-        let good = |dir: &str| format!("[[repo]]\ndir = \"/x/{dir}\"\n");
         for (entry, why) in [
             (
-                "[[repo]]\ndir = \"/a\"\nread = [\"/b\"]\n",
-                "line 3: /a: unknown field `read`",
+                r#"{ "dir": "/a", "read": ["/b"] }"#,
+                "entry 2: /a: unknown field `read`",
             ),
-            ("[[repo]]\nmemory = \"8G\"\n", "line 3: missing field `dir`"),
+            (r#"{ "memory": "8G" }"#, "entry 2: missing field `dir`"),
+            (r#""/a""#, "entry 2: invalid type: string"),
             (
-                "[[repo]]\ndir = \"/a\"\nmemory = \"lots\"\n",
-                "line 3: /a: an amount of memory is",
-            ),
-            (
-                "[[repo]]\ndir = \"a\"\n",
-                "line 3: \"a\" is neither an absolute path nor",
+                r#"{ "dir": "/a", "memory": "lots" }"#,
+                "entry 2: /a: an amount of memory is",
             ),
             (
-                "[[repo]]\ndir = \"~b/a\"\n",
-                "line 3: \"~b/a\" is neither an absolute path",
+                r#"{ "dir": "a" }"#,
+                "entry 2: \"a\" is neither an absolute path nor",
             ),
             (
-                "[[repo]]\ndir = \"/y/one\"\n",
-                "line 3: /y/one is the repo one, and so is /x/one",
+                r#"{ "dir": "~b/a" }"#,
+                "entry 2: \"~b/a\" is neither an absolute path",
             ),
             (
-                "[[repos]]\ndir = \"/a\"\n",
-                "line 3: unknown setting `repos`",
+                r#"{ "dir": "/y/one" }"#,
+                "entry 2: /y/one is the repo one, and so is /x/one",
             ),
         ] {
-            let list = parse_plain(&[&good("one"), entry, &good("two")].concat()).unwrap();
+            let list = format!(
+                r#"{{ "repos": [{{ "dir": "/x/one" }}, {entry}, {{ "dir": "/x/two" }}] }}"#
+            );
+            let list = parse_plain(&list).unwrap();
             let names: Vec<_> = list.repos.iter().map(|r| r.name.to_string()).collect();
             assert_eq!(names, ["one", "two"], "{entry}");
             let [problem] = &problems(&list)[..] else {
@@ -268,16 +246,28 @@ mod tests {
     }
 
     #[test]
-    fn what_is_no_toml_is_no_list() {
-        for (text, line) in [("\n[[repo]\n", "line 2: "), ("[repo]\ndir = 1", "line 1: ")] {
+    fn an_unknown_setting_is_named_and_the_entries_stay() {
+        let list = parse_plain(r#"{ "repo": [], "repos": [{ "dir": "/a" }] }"#).unwrap();
+        assert_eq!(list.repos.len(), 1);
+        assert_eq!(problems(&list), ["unknown setting `repo`"]);
+    }
+
+    #[test]
+    fn what_is_no_list_says_where() {
+        for (text, why) in [
+            ("", "line 1"),
+            ("{\n\"repos\": [}", "line 2"),
+            (r#"{ "repos": 1 }"#, "line 1"),
+            (r#"{ "repos": [], "repos": [] }"#, "duplicate field `repos`"),
+        ] {
             let error = parse_plain(text).unwrap_err().to_string();
-            assert!(error.starts_with(line), "{error}");
+            assert!(error.contains(why), "{error}");
         }
     }
 
     #[test]
     fn a_home_that_is_unknown_is_only_missed_when_it_is_needed() {
-        let list = "[[repo]]\ndir = \"/a\"\n[[repo]]\ndir = \"~/b\"";
+        let list = r#"{ "repos": [{ "dir": "/a" }, { "dir": "~/b" }] }"#;
         let list = parse(list, None, |_| Ok("a".parse().unwrap())).unwrap();
         assert_eq!(list.repos.len(), 1);
         assert!(problems(&list)[0].contains("HOME isn't set"));
@@ -286,18 +276,18 @@ mod tests {
     #[test]
     fn the_file_and_its_directories_are_looked_up() {
         let root = tempfile::tempdir().unwrap();
-        let file = root.path().join("repos.toml");
+        let file = root.path().join("repos.json");
         let none = read(&file, None).unwrap();
         assert!(none.repos.is_empty() && none.problems.is_empty());
 
-        let entries = "[[repo]]\ndir = \"~/gone\"\n[[repo]]\ndir = \"~/notes\"";
+        let entries = r#"{ "repos": [{ "dir": "~/gone" }, { "dir": "~/notes" }] }"#;
         std::fs::write(&file, entries).unwrap();
         let dir = root.path().join("notes");
         std::fs::create_dir(&dir).unwrap();
         let list = read(&file, Some(root.path())).unwrap();
         assert_eq!(list.repos[0].name.to_string(), "notes");
         assert_eq!(list.repos[0].dir, dir);
-        assert!(problems(&list)[0].starts_with("line 1: there is no directory"));
+        assert!(problems(&list)[0].starts_with("entry 1: there is no directory"));
 
         assert!(matches!(read(&dir, None), Err(ReposError::Read(_))));
     }
