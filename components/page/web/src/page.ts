@@ -261,6 +261,14 @@ function cardOf(
         `Waits for ${waitsFor.map((repo) => `repo ${repo}`).join(", ")}`,
       ),
     ),
+    failure({ attempt }),
+    attempt?.phase === "failed"
+      ? h("button", {
+        type: "button",
+        "aria-describedby": id,
+        on: { click: { type: "dismissHanding", card: subject } },
+      }, "Dismiss")
+      : null,
     stage.state === "next"
       ? h("button", {
         type: "button",
@@ -269,7 +277,6 @@ function cardOf(
         on: { click: { type: "work", card: subject } },
       }, isBusy({ attempt }) ? "Handing it over…" : "Work on this")
       : null,
-    failure({ attempt }),
   );
 }
 

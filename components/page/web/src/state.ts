@@ -145,6 +145,8 @@ export type Action =
   | { readonly type: "sent"; readonly item: Subject }
   | { readonly type: "failed"; readonly item: Subject; readonly error: string }
   | { readonly type: "dismiss"; readonly item: number }
+  /** Takes away a card's failed attempt, once the operator has read it. */
+  | { readonly type: "dismissHanding"; readonly card: CardSubject }
   | { readonly type: "unfolded"; readonly open: boolean };
 
 export type Effect =
@@ -450,6 +452,10 @@ export function update(state: State, action: Action): Step<State, Effect> {
         ...state,
         closed: state.closed.filter((c) => c.item.id !== action.item),
       });
+    case "dismissHanding": {
+      const failed = handingOf(state, action.card)?.phase === "failed";
+      return still(failed ? withHanding(state, action.card, null) : state);
+    }
   }
 }
 
@@ -540,15 +546,14 @@ function handed(state: State, card: CardSubject): Step<State, Effect> {
   };
 }
 
-/** Failed, unless the view shows that it was handed after all. */
+/**
+ * Failed, whatever the card's stage: the issue may have been handed over and the start
+ * failed after it, and that has to show.
+ */
 function notHanded(state: State, card: CardSubject, error: string): State {
   const attempt = handingOf(state, card);
   if (attempt === null) return state;
-  return withHanding(
-    state,
-    card,
-    isNext(state.view, card) ? { ...attempt, phase: "failed", error } : null,
-  );
+  return withHanding(state, card, { ...attempt, phase: "failed", error });
 }
 
 /** An accepted attempt that is still waiting for its result, which never came. */
@@ -568,12 +573,15 @@ function overdue(state: State, item: Expected, attempt: Pending): State {
 
 /**
  * The cards being handed in the next view. Any stage but `next` is the result: one in
- * flight stays until its response, and anything else is over.
+ * flight stays until its response, a failure stays until it is dismissed or a new attempt
+ * replaces it, and an accepted one is over.
  */
 function handingIn(state: State, next: View): State["handing"] {
   return new Map(
     [...state.handing].flatMap(([key, { card, attempt }]) => {
-      if (isNext(next, card)) return [[key, { card, attempt }]];
+      if (isNext(next, card) || attempt.phase === "failed") {
+        return [[key, { card, attempt }]];
+      }
       return attempt.phase === "sending"
         ? [[key, { card, attempt: { ...attempt, shown: true } }]]
         : [];

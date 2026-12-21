@@ -621,7 +621,7 @@ Deno.test("accepted work that never shows can be tried again", () => {
   assert.equal(update(next, overdue).state, next);
 });
 
-Deno.test("failed work says why until it is retried or done after all", () => {
+Deno.test("failed work says why until it is retried and succeeds", () => {
   const state = after(
     showsBattery(),
     workOnBattery,
@@ -635,12 +635,33 @@ Deno.test("failed work says why until it is retried or done after all", () => {
     handingOf(update(state, workOnBattery).state, BATTERY)?.phase,
     "sending",
   );
-  assert.equal(handingOf(update(state, handedAction).state, BATTERY), null);
-  // The message was recorded, though the start failed: the view tells.
-  assert.equal(
-    battery(showsBattery(), workOnBattery, handedAction, handRefused),
-    null,
-  );
+  const retried = [workOnBattery, handAccepted, handedAction];
+  const later = retried.reduce((s, action) => update(s, action).state, state);
+  assert.equal(handingOf(later, BATTERY), null, "it succeeds later");
+});
+
+Deno.test("a failed start shows on a card that was handed over all the same", () => {
+  // The message was recorded and shown before the start failed, or after it.
+  for (
+    const actions of [
+      [showsBattery(), workOnBattery, handedAction, handRefused],
+      [showsBattery(), workOnBattery, handRefused, handedAction],
+    ]
+  ) {
+    const state = after(...actions);
+    const attempt = handingOf(state, BATTERY);
+    assert.ok(attempt?.phase === "failed");
+    assert.equal(attempt.error, "beacon couldn't be started");
+    const doing = withStage(3, { state: "doing", session: "none" });
+    const later = update(state, showsBattery(doing)).state;
+    assert.equal(handingOf(later, BATTERY)?.phase, "failed", "any stage");
+    const dismiss: Action = { type: "dismissHanding", card: BATTERY };
+    assert.equal(handingOf(update(later, dismiss).state, BATTERY), null);
+  }
+  // Only a failure is dismissed.
+  const sending = after(showsBattery(), workOnBattery);
+  const dismiss: Action = { type: "dismissHanding", card: BATTERY };
+  assert.equal(update(sending, dismiss).state, sending);
 });
 
 Deno.test("each card has its own attempt", () => {

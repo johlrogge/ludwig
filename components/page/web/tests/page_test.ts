@@ -824,6 +824,34 @@ Deno.test("work that fails says why, and can be tried again", () => {
   assert.ok(!isDisabled(battery()));
 });
 
+Deno.test("a failed start on a handed card says why until dismissed", () => {
+  const { root, dispatch } = open(arrived());
+  const overview = section(root, "overview");
+  overview.all("button").at(-1)!.fire("click");
+  dispatch(
+    arrived(withStage(3, { state: "handed", message: 11, taken: false })),
+  );
+  dispatch({
+    type: "failed",
+    item: { repo: "beacon", issue: 3 },
+    error: "beacon couldn't be started",
+  });
+  const card = () => overview.all("li").at(-1)!;
+  assert.deepEqual(texts(card().all("p")), [
+    "#3 Show the battery",
+    "Not taken yet",
+    "beacon couldn't be started",
+  ]);
+  const dismiss = card().all("button").at(-1)!;
+  assert.equal(dismiss.text, "Dismiss");
+  dismiss.fire("click");
+  assert.deepEqual(texts(card().all("p")), [
+    "#3 Show the battery",
+    "Not taken yet",
+  ]);
+  assert.equal(card().all("button").length, 0);
+});
+
 Deno.test("a card worked on where nothing runs, or nobody knows, says so", () => {
   const notes = (session: "runs" | "none" | "unknown") => {
     const view = withStage(3, { state: "doing", session });
