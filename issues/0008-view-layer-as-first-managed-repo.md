@@ -25,3 +25,5 @@ The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, 
 ## Vision, in Joakim's words
 
 - **Who it is for** (2026-12-21): "It is for me first and foremost. I would like it to be usable by others but first scratch my own itch."
+- **Its next users** (2026-12-21): "mdma console is the next client, maybe also mdma beacon."
+- **Why, and what it should feel like** (2026-12-21): "It needs to be tiny, and easy to reason about. I didn't really like the event centric way of knockout.js and I don't really like magic strings as templates."
