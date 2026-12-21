@@ -405,6 +405,7 @@ dependencies = [
  "runner",
  "serde",
  "serde_json",
+ "sessions",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -554,6 +555,7 @@ dependencies = [
  "issue",
  "repos",
  "runner",
+ "sessions",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -679,6 +681,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "program"
+version = "0.1.0"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -719,6 +728,7 @@ version = "0.1.0"
 dependencies = [
  "bus",
  "chrono",
+ "program",
  "repos",
  "serde",
  "sha2",
@@ -803,6 +813,18 @@ dependencies = [
  "itoa",
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "sessions"
+version = "0.1.0"
+dependencies = [
+ "bus",
+ "program",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1126,6 +1148,7 @@ dependencies = [
  "runner",
  "serde",
  "serde_json",
+ "sessions",
  "tokio",
  "tokio-stream",
  "tower",

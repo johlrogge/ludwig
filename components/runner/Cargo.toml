@@ -9,6 +9,7 @@ description = "The sessions that Ludwig starts, stops and lists"
 [dependencies]
 bus.workspace = true
 chrono.workspace = true
+program.workspace = true
 repos.workspace = true
 serde.workspace = true
 sha2.workspace = true

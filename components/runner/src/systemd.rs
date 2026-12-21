@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use bus::RepoName;
 use chrono::{DateTime, Utc};
+use program::{CallError, Program, call};
 use repos::{Bytes, Repo};
 
-use crate::call::{CallError, call};
 use crate::group::{groups, processes, usage};
 use crate::trace::{FailedUnit, SESSION, Trace, UNIT, unless_missing};
 use crate::{Conversation, Found, Instance, Run, RunId, TOTAL_MEMORY, Units, UnitsError};
@@ -44,33 +44,10 @@ pub struct Programs {
     devenv: Program,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Program {
-    name: &'static str,
-    path: Option<PathBuf>,
-}
-
-impl Program {
-    fn path(&self) -> Result<&Path, UnitsError> {
-        self.path.as_deref().ok_or_else(|| self.missing())
-    }
-
-    fn missing(&self) -> UnitsError {
-        let name = self.name;
-        UnitsError(format!("{name} is not on the PATH of the ludwig daemon"))
-    }
-}
-
 impl Programs {
     /// `path` is the daemon's `PATH`.
     pub fn find(path: &OsStr) -> Self {
-        let find = |name| Program {
-            name,
-            path: std::env::split_paths(path)
-                .filter(|dir| dir.is_absolute())
-                .map(|dir| dir.join(name))
-                .find(|file| is_program(file)),
-        };
+        let find = |name| Program::find(name, path);
         Self {
             systemctl: find("systemctl"),
             systemd_run: find("systemd-run"),
@@ -87,13 +64,9 @@ impl Programs {
             &self.dtach,
             &self.devenv,
         ];
-        let missing = all.into_iter().find(|program| program.path.is_none())?;
-        Some(format!("cannot start sessions: {}", missing.missing()))
+        let missing = all.into_iter().find_map(|program| program.path().err())?;
+        Some(format!("cannot start sessions: {missing}"))
     }
-}
-
-fn is_program(file: &Path) -> bool {
-    fs::metadata(file).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
 }
 
 /// Transient units of the operator's systemd, with dtach holding a terminal in each.
@@ -203,7 +176,7 @@ impl SystemdUnits {
         }
         let failed = unit.filter(|unit| unit.get("ActiveState") == "failed");
         let failed = failed.map(|unit| {
-            Ok(FailedUnit {
+            Ok::<_, UnitsError>(FailedUnit {
                 at: unit.time("StateChangeTimestamp")?,
                 result: unit.get("Result"),
             })

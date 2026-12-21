@@ -1,0 +1,40 @@
+//! Finding another program and asking it something, within a time limit.
+
+mod call;
+
+use std::ffi::OsStr;
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+pub use call::{CallError, call};
+
+/// A program by its full path, if it was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Program {
+    name: &'static str,
+    path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("{0} is not on the PATH of the ludwig daemon")]
+pub struct Missing(&'static str);
+
+impl Program {
+    /// `path` is the daemon's `PATH`.
+    pub fn find(name: &'static str, path: &OsStr) -> Self {
+        let path = std::env::split_paths(path)
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(name))
+            .find(|file| is_program(file));
+        Self { name, path }
+    }
+
+    pub fn path(&self) -> Result<&Path, Missing> {
+        self.path.as_deref().ok_or(Missing(self.name))
+    }
+}
+
+fn is_program(file: &Path) -> bool {
+    fs::metadata(file).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+}

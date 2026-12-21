@@ -4,7 +4,6 @@
 //! live on while Ludwig restarts, and what runs is asked of it and never made up: what
 //! can't be told is an error.
 
-mod call;
 mod group;
 mod instance;
 mod memory;
@@ -17,6 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 
 use bus::RepoName;
 use chrono::{DateTime, Utc};
+use program::Missing;
 use repos::{Bytes, Repo};
 use serde::{Deserialize, Serialize};
 
@@ -127,6 +127,12 @@ pub enum Conversation {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
 pub struct UnitsError(pub String);
+
+impl From<Missing> for UnitsError {
+    fn from(missing: Missing) -> Self {
+        Self(missing.to_string())
+    }
+}
 
 /// What was found for one repo.
 #[derive(Debug, Clone, PartialEq, Eq)]

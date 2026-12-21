@@ -73,8 +73,7 @@ impl Runs {
         }
     }
 
-    pub fn problem(&self) -> Option<String> {
-        let all: Vec<_> = self.lasting.iter().chain(&self.latest).cloned().collect();
-        (!all.is_empty()).then(|| all.join("\n"))
+    pub fn problems(&self) -> impl Iterator<Item = String> {
+        self.lasting.iter().chain(&self.latest).cloned()
     }
 }

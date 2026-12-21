@@ -1,6 +1,7 @@
 // The page as a view of its state. Everything from the daemon is shown as it came.
 
 import type {
+  Activity,
   FileLink,
   HistoryEntry,
   Item,
@@ -110,7 +111,7 @@ export function page(state: State): Screen {
           write(state.outgoing, state.view),
           ...repos(state, state.view),
           ...later(state, state.view),
-          sessions(state.view),
+          sessions(state, state.view),
           messages(state, state.view),
           history(state.view),
         ],
@@ -558,24 +559,45 @@ function fileLink({ name, url, kind }: FileLink): View<Action> {
   );
 }
 
-function sessions({ sessions }: Data): View<Action> {
+function sessions({ showEnded }: State, { sessions }: Data): View<Action> {
+  const ended = sessions.filter(hasEnded);
+  const others = sessions.filter((session) => !hasEnded(session));
   return h(
     "section",
     { key: "sessions", class: "sessions", "aria-labelledby": "sessions" },
     h("h2", { id: "sessions" }, "Sessions"),
-    sessions.length === 0
-      ? h("p", { class: "empty" }, "No sessions yet.")
-      : h("ul", {}, sessions.map(session)),
+    others.length === 0
+      ? h("p", { class: "empty" }, "No session runs.")
+      : h("ul", {}, others.map(session)),
+    ended.length === 0 ? null : h(
+      "details",
+      {
+        open: showEnded,
+        on: {
+          toggle: ({ currentTarget }) => ({
+            type: "showEnded",
+            open: currentTarget.open,
+          }),
+        },
+      },
+      h("summary", {}, `Ended: ${ended.length}`),
+      h("ul", {}, ended.map(session)),
+    ),
   );
 }
 
+function hasEnded({ activity }: Session): boolean {
+  return activity.state === "ended";
+}
+
 function session(
-  { id, name, dir, lastSeen, status, waiting }: Session,
+  { id, name, dir, lastSeen, status, waiting, activity }: Session,
 ): View<Action> {
   return h(
     "li",
     { key: id },
-    byline(name, lastSeen),
+    byline(name, lastSeen ?? "Never wrote to Ludwig"),
+    doing(activity),
     status === null
       ? h("p", { class: "empty" }, "No status yet")
       : h("p", { class: "text" }, status),
@@ -584,6 +606,26 @@ function session(
       ? null
       : h("p", { class: "count" }, `Waiting for you: ${waiting}`),
   );
+}
+
+function doing(activity: Activity): View<Action> {
+  switch (activity.state) {
+    case "working":
+      return h("p", {}, "Working");
+    case "waiting":
+      return h(
+        "p",
+        { class: "stuck" },
+        "Stuck until you go to its terminal",
+        activity.for === null ? null : `: ${activity.for}`,
+      );
+    case "idle":
+      return h("p", {}, "Idle");
+    case "ended":
+      return h("p", {}, "Ended");
+    case "unknown":
+      return h("p", { class: "doubt" }, "Not known what it does now");
+  }
 }
 
 function messages(state: State, { messages }: Data): View<Action> {
