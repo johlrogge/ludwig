@@ -20,9 +20,7 @@ The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, 
 
 ## Taking a new release into use
 
-Files that start with `// Copied from utsikt` are changed in utsikt, never here: ask for the change with `ludwig ask --to utsikt`. A new release, from the repo root in the devenv shell:
-
-    just --justfile ~/projects/utsikt/justfile install <tag> components/page/web
+Follow `UPDATING.md` in utsikt. A change is asked for with `ludwig ask --to utsikt`.
 
 ## Vision, in Joakim's words
 
