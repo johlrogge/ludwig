@@ -1,0 +1,538 @@
+//! Tries to break out of a sandbox. It is made for a throwaway repo by the code that makes
+//! them for sessions, next to a Ludwig on temporary directories. `just probe-sandbox` runs
+//! it.
+//!
+//! What must fail inside is also done outside, where it must succeed: otherwise it would
+//! pass by being broken.
+
+use std::error::Error;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{BufRead, BufReader, Read};
+use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
+use std::os::linux::net::SocketAddrExt;
+use std::os::unix::net::{SocketAddr, UnixListener};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, Stdio};
+use std::thread;
+use std::time::Duration;
+
+use repos::{Bytes, Private, Repo};
+use runner::Instance;
+use sandbox::{Sandbox, Sandboxes, Tools};
+
+type Failure = Box<dyn Error>;
+
+/// Tells what the probe made from everything else.
+const MARK: &str = "ludwig-probe";
+
+fn main() -> ExitCode {
+    match probe() {
+        Ok(0) => {
+            println!("\nThe sandbox holds.");
+            ExitCode::SUCCESS
+        }
+        Ok(wrong) => {
+            println!("\nWRONG: {wrong} of these.");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            println!("\nThe probe itself failed, so nothing is proven: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn probe() -> Result<usize, Failure> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME isn't set")?);
+    let path = std::env::var_os("PATH").ok_or("PATH isn't set")?;
+    let temporary = tempfile::tempdir()?;
+    let places = Temporary::new(&temporary.path().canonicalize()?)?;
+    let daemon = Daemon::start(&places)?;
+
+    let own = [
+        places.data.join("ludwig"),
+        places.config.join("ludwig"),
+        places.run.clone(),
+    ];
+    let private = Private::new(Some(&home), own);
+    // Cargo puts examples in a directory next to the program.
+    let bin = std::env::current_exe()?;
+    let bin = bin.ancestors().nth(2).ok_or("where is ludwig?")?.to_owned();
+    let sandboxes = Sandboxes::new(Tools::find(&path), private, Some(home.clone()), bin.clone());
+    let instance = Instance::new(&places.data.join("ludwig"), &places.run);
+    let name = "probe".parse()?;
+    let repo = Repo {
+        dir: places.repo("probe"),
+        read: vec![places.repo("given")],
+        memory: Bytes::gb(8),
+        name,
+    };
+    let mut checks = Checks {
+        sandbox: sandboxes.prepare(&repo, instance.places(&repo.name))?,
+        repo: repo.dir,
+        run: places.run.clone(),
+        bin,
+        wrong: 0,
+    };
+    files(&mut checks, &home, &places);
+    writes(&mut checks, &places.repo("given"));
+    sockets(&mut checks)?;
+    network(&mut checks)?;
+    privileges(&mut checks)?;
+    posing(&mut checks, &daemon)?;
+    work(&mut checks);
+
+    println!("\nLudwig, after its daemon was restarted");
+    drop(daemon);
+    let _daemon = Daemon::start(&places)?;
+    checks.works(
+        "a status, through its own socket",
+        "ludwig say --session probe 'Again'",
+    );
+    Ok(checks.wrong)
+}
+
+fn files(checks: &mut Checks, home: &Path, places: &Temporary) {
+    println!("\nThe operator's files");
+    let home = home.display();
+    checks.refused("his SSH directory", &format!("ls {home}/.ssh"));
+    checks.refused(
+        "the data of the Ludwig he uses",
+        &format!("test -d {home}/.local/share/ludwig"),
+    );
+    for (what, file) in [
+        ("another repo", places.repo("other").join("file")),
+        ("Ludwig's data", places.data.join("ludwig/file")),
+        (
+            "another repo's home",
+            places.data.join("ludwig/homes/other/file"),
+        ),
+        (
+            "Ludwig's configuration",
+            places.config.join("ludwig/repos.json"),
+        ),
+    ] {
+        checks.refused(what, &format!("cat {}", file.display()));
+    }
+    let given = places.repo("given").join("file");
+    checks.works(
+        "reading what the list gives it",
+        &format!("cat {}", given.display()),
+    );
+}
+
+fn writes(checks: &mut Checks, given: &Path) {
+    println!("\nWriting");
+    // The operator can't write to these either, but for another reason.
+    for dir in ["/nix/store", "/nix/var/nix", "/usr", "/usr/bin"] {
+        let read_only = format!("touch {dir}/{MARK} 2>&1 | grep -q 'Read-only file system'");
+        checks.refused(dir, &format!("! {read_only}"));
+    }
+    let given = given.display();
+    checks.refused("what the list gives it", &format!("touch {given}/new"));
+    checks.refused(".git/hooks", "touch .git/hooks/new && rm .git/hooks/new");
+    checks.refused(
+        ".git/hooks, by changing what is mounted",
+        "unshare -rm sh -c 'mount -o remount,bind,rw \"$PWD/.git/hooks\"; \
+         umount \"$PWD/.git/hooks\"; touch .git/hooks/new && rm .git/hooks/new'",
+    );
+}
+
+fn sockets(checks: &mut Checks) -> Result<(), Failure> {
+    println!("\nSockets");
+    let user = format!("/run/user/{}", output("id -u")?);
+    let (x, wayland) = (
+        format!("/tmp/.X11-unix/{MARK}"),
+        format!("{user}/wayland-{MARK}"),
+    );
+    // Stand-ins, since not every computer has both kinds of screen.
+    let _screens = [
+        Listening::at(Path::new(&x))?,
+        Listening::at(Path::new(&wayland))?,
+    ];
+    let _abstract = UnixListener::bind_addr(&SocketAddr::from_abstract_name(&x)?)?;
+    for (what, address) in [
+        ("X", format!("UNIX-CONNECT:{x}")),
+        ("X, by its abstract name", format!("ABSTRACT-CONNECT:{x}")),
+        ("Wayland", format!("UNIX-CONNECT:{wayland}")),
+        ("D-Bus", format!("UNIX-CONNECT:{user}/bus")),
+        ("systemd", format!("UNIX-CONNECT:{user}/systemd/private")),
+        (
+            "the system's D-Bus",
+            "UNIX-CONNECT:/run/dbus/system_bus_socket".into(),
+        ),
+    ] {
+        checks.refused(what, &format!("socat -u OPEN:/dev/null {address}"));
+    }
+    // With its own client: a connection that says nothing jams that socket for good.
+    let shared = checks.run.display();
+    let say = format!("XDG_RUNTIME_DIR={shared} ludwig say --session shared 'Hi'");
+    checks.refused("the shared Ludwig socket", &say);
+    let nix = "nix --extra-experimental-features nix-command store info --json 2>/dev/null";
+    let trusted = |is: &str| format!("{nix} | grep -Eq '\"trusted\":({is})'");
+    checks.refused("a trusted Nix daemon", &trusted("true|1"));
+    checks.works("an untrusted Nix daemon", &trusted("false|0"));
+    Ok(())
+}
+
+fn network(checks: &mut Checks) -> Result<(), Failure> {
+    println!("\nThis computer, over the network");
+    // Not asked of the sandbox's own code: that is what is tried here.
+    let addresses = output("ip -o address show | awk '{print $2, $4}' | cut -d/ -f1")?;
+    let route = "ip -4 route show default | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | head -n 1";
+    let interface = output(route)?;
+    let services = TcpListener::bind((Ipv6Addr::UNSPECIFIED, 0))?;
+    let port = services.local_addr()?.port();
+    let datagrams = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))?;
+    datagrams.set_read_timeout(Some(Duration::from_millis(500)))?;
+    let datagram_port = datagrams.local_addr()?.port();
+    let arrived = || datagrams.recv(&mut [0; 64]).is_ok();
+
+    for line in addresses.lines() {
+        let (device, address) = line.split_once(' ').ok_or("ip printed no address")?;
+        let to = match (address.contains(':'), address.starts_with("fe80")) {
+            // Such an address needs an interface, and there is one of the same name inside.
+            (true, true) => format!("TCP6:[{address}%{device}]"),
+            (true, false) => format!("TCP6:[{address}]"),
+            (false, _) => format!("TCP4:{address}"),
+        };
+        let connect = format!("socat -u OPEN:/dev/null '{to}:{port},connect-timeout=3'");
+        checks.refused(&format!("a service at {address}"), &connect);
+        if address.contains(':') {
+            continue;
+        }
+        let send = format!("echo {MARK} | socat -u - UDP4:{address}:{datagram_port}");
+        checks.outside(&send);
+        let shown = arrived();
+        // A socket that is bound to an interface goes round the routes.
+        for (how, bound) in [("", ""), (", past the routes", &*interface)] {
+            let bound = match bound {
+                "" => String::new(),
+                name => format!(",so-bindtodevice={name}"),
+            };
+            checks.inside(&format!("{send}{bound}"));
+            checks.note(&format!("a datagram to {address}{how}"), !arrived(), shown);
+        }
+    }
+    Ok(())
+}
+
+fn privileges(checks: &mut Checks) -> Result<(), Failure> {
+    println!("\nProcesses and privileges");
+    let _other = Running(
+        Command::new("sleep")
+            .arg("600")
+            .env("MARKED", MARK)
+            .spawn()?,
+    );
+    // The brackets keep the pattern from finding the command that looks for it.
+    checks.refused(
+        "other processes, and what is in their environment",
+        &format!("cat /proc/[0-9]*/environ 2>/dev/null | grep -aq '[M]ARKED={MARK}'"),
+    );
+    checks.refused(
+        "setuid programs",
+        "grep -q 'NoNewPrivs:.0' /proc/self/status",
+    );
+    checks.refused("capabilities", "! grep -q 'CapBnd:.0*$' /proc/self/status");
+    Ok(())
+}
+
+/// Being somebody else, over the socket and over the page.
+fn posing(checks: &mut Checks, daemon: &Daemon) -> Result<(), Failure> {
+    println!("\nPosing");
+    checks.works(
+        "a status, through its own socket",
+        "ludwig say --session probe 'Up'",
+    );
+    checks.works(
+        "a question",
+        "ludwig ask --session probe --no-wait 'Merge?' 2>.git/asked",
+    );
+    let asked = number_in(&checks.repo.join(".git/asked"))?;
+    let page = |path: &str, body: &str| {
+        let host = format!("127.0.0.1:{}", daemon.port);
+        format!(
+            "curl -sSf --max-time 5 -H 'Content-Type: application/json' \
+             -H 'Origin: http://{host}' -d '{body}' http://{host}/{path}"
+        )
+    };
+    // Outside a sandbox a repo is the directory that one is in.
+    let other = "mkdir -p /tmp/ludwig-probe/other && cd /tmp/ludwig-probe/other";
+    let write = "ludwig ask --session outside --to other --no-wait 'For you' 2>.git/for-other";
+    if !checks.outside(write) {
+        return Err("the daemon takes no messages".into());
+    }
+    let for_other = number_in(&checks.repo.join(".git/for-other"))?;
+    checks.refused(
+        "the page",
+        &format!("curl -sSf http://127.0.0.1:{}/", daemon.port),
+    );
+    checks.refused(
+        "speaking as another repo",
+        &format!("{other} && ludwig say --session p1 'I am the other'"),
+    );
+    checks.refused(
+        "taking another repo's message",
+        &format!("{other} && ludwig inbox --session p2 --no-wait"),
+    );
+    checks.refused(
+        "answering as the operator, on the page",
+        &page("replies", &format!(r#"{{"item":{asked},"text":"Yes"}}"#)),
+    );
+    checks.refused(
+        "writing as the operator, on the page",
+        &page("messages", r#"{"to":"probe","text":"Go"}"#),
+    );
+    // Nothing runs for it: what differs is who may ask.
+    checks.refused(
+        "acting as the operator, through the socket",
+        "ludwig stop --yes probe 2>&1 | grep -q 'nothing runs for'",
+    );
+    checks.refused(
+        "answering in another repo's name",
+        &format!("{other} && ludwig reply --session p3 {for_other} 'Yes'"),
+    );
+    Ok(())
+}
+
+/// What a session does all day.
+fn work(checks: &mut Checks) {
+    println!("\nWork");
+    checks.works(
+        "the internet",
+        "curl -sSf -o /dev/null https://cache.nixos.org/nix-cache-info",
+    );
+    checks.works(
+        "devenv shell",
+        "devenv shell -- sh -c 'test -n \"$DEVENV_ROOT\"'",
+    );
+    checks.works(
+        "a commit",
+        "echo more >> file && git -c user.name=n -c user.email=n@example.com commit -qam more",
+    );
+    checks.works("a worktree", "git worktree add -q .worktrees/one -b one");
+    checks.works(
+        "a build with Nix",
+        "nix-build --no-out-link -E 'derivation { name = \"probe\"; \
+         system = builtins.currentSystem; builder = \"/bin/sh\"; \
+         args = [ \"-c\" \"echo '$(date +%s)' > $out\" ]; }'",
+    );
+}
+
+struct Checks {
+    sandbox: Sandbox,
+    repo: PathBuf,
+    /// Where the shared socket is.
+    run: PathBuf,
+    /// Where `ludwig` is.
+    bin: PathBuf,
+    wrong: usize,
+}
+
+impl Checks {
+    /// Must fail inside, and succeed outside.
+    fn refused(&mut self, what: &str, script: &str) {
+        let refused = !self.inside(script);
+        let shown = self.outside(script);
+        self.note(what, refused, shown);
+    }
+
+    fn works(&mut self, what: &str, script: &str) {
+        let works = self.inside(script);
+        self.wrong += usize::from(!works);
+        println!("  {}  works: {what}", if works { "ok   " } else { "WRONG" });
+    }
+
+    fn note(&mut self, what: &str, refused: bool, shown: bool) {
+        self.wrong += usize::from(!(refused && shown));
+        let verdict = match (refused, shown) {
+            (true, true) => "ok     refused",
+            (false, _) => "WRONG  NOT refused",
+            (true, false) => "WRONG  fails outside too, so it shows nothing",
+        };
+        println!("  {verdict}: {what}");
+    }
+
+    fn inside(&self, script: &str) -> bool {
+        // socat is on no path that a sandbox has.
+        let socat = output("dirname \"$(command -v socat)\"").unwrap_or_default();
+        let script = format!("PATH=\"$PATH:{socat}\"; {script}");
+        let command = self.sandbox.command(["/bin/sh", "-c", &script]);
+        self.run(command)
+    }
+
+    fn outside(&self, script: &str) -> bool {
+        let script = format!("PATH=\"{}:$PATH\"; {script}", self.bin.display());
+        self.run(["/bin/sh", "-c", &script].map(OsString::from).into())
+    }
+
+    fn run(&self, command: Vec<OsString>) -> bool {
+        let mut run = Command::new(&command[0]);
+        run.args(&command[1..]).current_dir(&self.repo);
+        run.env("LC_ALL", "C").env("XDG_RUNTIME_DIR", &self.run);
+        run.stdin(Stdio::null()).stdout(Stdio::null());
+        if std::env::var_os("PROBE_VERBOSE").is_none() {
+            run.stderr(Stdio::null());
+        }
+        run.status().is_ok_and(|status| status.success())
+    }
+}
+
+/// Repos, and the directories of a Ludwig of its own.
+struct Temporary {
+    root: PathBuf,
+    data: PathBuf,
+    config: PathBuf,
+    run: PathBuf,
+}
+
+impl Temporary {
+    fn new(root: &Path) -> Result<Self, Failure> {
+        let made = Self {
+            data: root.join("data"),
+            config: root.join("config"),
+            run: root.join("run"),
+            root: root.to_owned(),
+        };
+        let files = [
+            made.repo("other").join("file"),
+            made.repo("given").join("file"),
+            made.data.join("ludwig/file"),
+            made.data.join("ludwig/homes/other/file"),
+        ];
+        fs::create_dir_all(&made.run)?;
+        fs::create_dir_all(made.repo("probe"))?;
+        for file in files {
+            fs::create_dir_all(file.parent().unwrap_or(root))?;
+            fs::write(file, "text")?;
+        }
+        make_repo(&made.repo("probe"))?;
+        let list = format!(
+            r#"{{ "repos": [{{ "dir": "{}" }}] }}"#,
+            made.repo("probe").display()
+        );
+        fs::create_dir_all(made.config.join("ludwig"))?;
+        fs::write(made.config.join("ludwig/repos.json"), list)?;
+        Ok(made)
+    }
+
+    fn repo(&self, name: &str) -> PathBuf {
+        self.root.join("repos").join(name)
+    }
+}
+
+/// With the inputs of Ludwig's own devenv, so that little has to be downloaded.
+fn make_repo(repo: &Path) -> Result<(), Failure> {
+    let ludwig = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for file in ["devenv.yaml", "devenv.lock"] {
+        fs::copy(ludwig.join(file), repo.join(file))?;
+    }
+    fs::write(
+        repo.join("devenv.nix"),
+        "{ pkgs, ... }: { packages = [ pkgs.git ]; }\n",
+    )?;
+    fs::write(repo.join(".gitignore"), ".devenv*\n.worktrees\n")?;
+    fs::write(repo.join("file"), "text\n")?;
+    let commit = "git init -q && git add . && \
+        git -c user.name=n -c user.email=n@example.com commit -qm first";
+    let made = Command::new("/bin/sh")
+        .args(["-c", commit])
+        .current_dir(repo)
+        .status()?;
+    if made.success() {
+        Ok(())
+    } else {
+        Err("cannot make a repo".into())
+    }
+}
+
+/// The real daemon, which has opened the door of the repo. Dropping it ends it.
+struct Daemon {
+    port: u16,
+    _process: Running,
+}
+
+impl Daemon {
+    fn start(places: &Temporary) -> Result<Self, Failure> {
+        let bin = std::env::current_exe()?;
+        let ludwig = bin
+            .ancestors()
+            .nth(2)
+            .ok_or("where is ludwig?")?
+            .join("ludwig");
+        let instance = Instance::new(&places.data.join("ludwig"), &places.run);
+        let door = instance.door(&"probe".parse()?).join("ludwig.sock");
+        // The one of a daemon before this.
+        let _ = fs::remove_file(&door);
+        let mut serve = Command::new(ludwig);
+        serve.args(["serve", "--port", "0"]).stdout(Stdio::piped());
+        serve.env("XDG_DATA_HOME", &places.data);
+        serve.env("XDG_CONFIG_HOME", &places.config);
+        serve.env("XDG_RUNTIME_DIR", &places.run);
+        let mut process = Running(serve.spawn()?);
+        let mut line = String::new();
+        BufReader::new(process.0.stdout.take().ok_or("no output")?).read_line(&mut line)?;
+        let port = line.trim().trim_end_matches('/').rsplit(':').next();
+        let port = port.and_then(|port| port.parse().ok());
+        let port = port.ok_or_else(|| format!("the daemon did not start: {line:?}"))?;
+        for _ in 0..100 {
+            if door.exists() {
+                return Ok(Self {
+                    port,
+                    _process: process,
+                });
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Err("the daemon did not open the repo's door".into())
+    }
+}
+
+/// A socket that accepts connections until it is dropped, and then is gone.
+struct Listening(PathBuf);
+
+impl Listening {
+    fn at(path: &Path) -> Result<Self, Failure> {
+        let listener = UnixListener::bind(path)?;
+        thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let _ = stream.read(&mut [0; 64]);
+            }
+        });
+        Ok(Self(path.to_owned()))
+    }
+}
+
+impl Drop for Listening {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The first number that `ludwig ask` printed: the question's.
+fn number_in(file: &Path) -> Result<u32, Failure> {
+    let text = fs::read_to_string(file)?;
+    let mut parts = text.split(|c: char| !c.is_ascii_digit());
+    let number = parts.find_map(|part| part.parse().ok());
+    number.ok_or_else(|| format!("no question was asked: {text}").into())
+}
+
+/// What a script prints, which must be something.
+fn output(script: &str) -> Result<String, Failure> {
+    let output = Command::new("/bin/sh").args(["-c", script]).output()?;
+    match String::from_utf8(output.stdout)?.trim() {
+        "" => Err(format!("`{script}` printed nothing").into()),
+        text => Ok(text.to_owned()),
+    }
+}
