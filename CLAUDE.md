@@ -23,7 +23,7 @@ Joakim's tool for coordinating Claude Code work across his repos: a bus (agents 
 
 Work goes through `just` recipes, the same for humans and agents: `just check`, `just test`, `just lint`, `just issues`, `just serve`. Outside the devenv shell: `devenv shell -- just check`. A new recurring task gets a recipe.
 
-`just serve` runs the daemon and its page; Joakim starts it. A session then uses `ludwig say "…"` for a status and `ludwig ask "…"` for a question he answers on the page. If the wait is cut off, `ludwig answer <id>` resumes it.
+`just serve` runs the daemon and its page; Joakim starts it. A session then uses `ludwig say "…"` for a status and `ludwig ask "…"` for a question he answers on the page. `--file <path>` attaches a text file or a picture to a question, and `ludwig show <path>…` shows him files without one. If the wait is cut off, `ludwig answer <id>` resumes it.
 
 Tools are added to `devenv.nix`, never installed imperatively.
 

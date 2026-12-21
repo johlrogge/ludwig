@@ -4,9 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "The daemon's HTTP side: the page, its live view and its answers"
+description = "The daemon's HTTP side: the page, its live view, its files and the replies"
 
 [dependencies]
+attachment.workspace = true
 axum.workspace = true
 bus.workspace = true
 hub.workspace = true
@@ -19,6 +20,7 @@ tokio-stream.workspace = true
 [dev-dependencies]
 chrono.workspace = true
 fact-log.workspace = true
+file-store.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower = { version = "0.5", features = ["util"] }
 

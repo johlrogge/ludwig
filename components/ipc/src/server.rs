@@ -1,9 +1,10 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io;
 
+use nng::options::{Options, RecvMaxSize};
 use nng::{Error, Protocol, Socket};
 
-use crate::{Reply, Request};
+use crate::{MAX_MESSAGE, Reply, Request};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ServerError {
@@ -48,6 +49,7 @@ impl Server {
             .map(|path| lock(address, format!("{path}.lock")))
             .transpose()?;
         let socket = Socket::new(Protocol::Rep0).map_err(failed)?;
+        socket.set_opt::<RecvMaxSize>(MAX_MESSAGE).map_err(failed)?;
         socket.listen(address).map_err(|e| match e {
             Error::AddressInUse => ServerError::InUse(address.to_owned()),
             other => failed(other),

@@ -4,9 +4,10 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Sessions, messages and answers: the facts, their fold and the page's view"
+description = "Sessions, messages and replies: the facts, their fold and the page's view"
 
 [dependencies]
+attachment.workspace = true
 chrono.workspace = true
 serde.workspace = true
 stainless-facts.workspace = true
