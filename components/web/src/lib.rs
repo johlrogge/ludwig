@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bus::view::View;
-use bus::{MessageId, Refusal};
+use bus::{MessageId, Refusal, RepoName};
 use hub::{Hub, HubError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -49,6 +49,7 @@ pub fn router(hub: Hub, port: u16) -> Router {
         .route("/replies", post(reply))
         .route("/read", post(read))
         .route("/later", post(later))
+        .route("/messages", post(message))
         .with_state(hub)
         .layer(middleware::from_fn_with_state(hosts, only_this_page))
 }
@@ -154,6 +155,12 @@ struct LaterRequest {
     later: bool,
 }
 
+#[derive(Deserialize)]
+struct MessageRequest {
+    to: RepoName,
+    text: String,
+}
+
 #[derive(Serialize)]
 struct ErrorResponse {
     error: String,
@@ -169,6 +176,13 @@ async fn read(State(hub): State<Hub>, body: Bytes) -> Response {
 
 async fn later(State(hub): State<Hub>, body: Bytes) -> Response {
     record(body, move |r: LaterRequest| hub.later(r.item, r.later)).await
+}
+
+async fn message(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: MessageRequest| {
+        hub.write_to(r.to, r.text).map(drop)
+    })
+    .await
 }
 
 async fn record<R: DeserializeOwned + Send + 'static>(
