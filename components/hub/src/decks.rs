@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use crate::calls::Calls;
 use crate::issues::Shelves;
-use crate::runs::Runs;
+use crate::runs::{Runs, Stale};
 use crate::sessions::Activities;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -171,14 +171,19 @@ fn card(issue: &Issue, threads: &bus::Threads, session: Presence) -> Option<Card
     })
 }
 
-/// Ludwig's run first, then what Claude Code lists.
+/// Ludwig's run first, then what Claude Code lists. A session that Claude Code lists runs
+/// even while what Ludwig runs can't be told; that no session runs can't be told then.
 pub fn presence(sources: &Sources, repo: &RepoName) -> Presence {
-    if let Some(Run::Running { .. }) = sources.runs.run_of(repo) {
+    let run = sources.runs.run_of(repo);
+    if let Ok(Some(Run::Running { .. })) = run {
         return Presence::Runs;
     }
-    match sources.activities.runs_in(repo, sources.bus, sources.runs) {
-        Some(true) => Presence::Runs,
-        Some(false) => Presence::None,
-        None => Presence::Unknown,
+    match (
+        sources.activities.runs_in(repo, sources.bus, sources.runs),
+        run,
+    ) {
+        (Some(true), _) => Presence::Runs,
+        (None, _) | (_, Err(Stale)) => Presence::Unknown,
+        (Some(false), Ok(_)) => Presence::None,
     }
 }

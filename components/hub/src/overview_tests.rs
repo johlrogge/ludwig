@@ -390,6 +390,48 @@ fn an_isolated_session_that_claude_code_cant_see_has_not_ended() {
 }
 
 #[test]
+fn nothing_is_told_from_a_run_that_was_found_before_a_failed_look() {
+    let overview = Overview::new();
+    overview
+        .hub
+        .start(&name("ludwig"), Conversation::New)
+        .unwrap();
+    overview.hub.arrive(&overview.door("a")).unwrap();
+    overview.tick(1);
+    overview.listed(&[]);
+    assert_eq!(overview.deck().session, Presence::Runs);
+
+    let broken = UnitsError("systemd is gone".into());
+    overview.units.hide(&name("ludwig"), Some(broken));
+    overview.hub.refresh();
+    overview.listed(&[]);
+    let view = overview.hub.subscribe().unwrap().borrow().clone();
+    assert!(view.managed[0].stale);
+    assert_eq!(view.decks[0].session, Presence::Unknown);
+    assert_eq!(overview.stage("11"), doing(Presence::Unknown));
+    let shown = Activity::Unknown { ran: false };
+    assert_eq!(
+        view.bus.sessions[0].activity, shown,
+        "neither runs nor ended"
+    );
+    assert!(matches!(
+        overview.work_on("10"),
+        Err(HubError::Work(WorkError::CannotTell(_)))
+    ));
+    assert_eq!(overview.messages(), []);
+    overview.listed(&[("b", "ludwig", Some(Doing::Idle))]);
+    assert_eq!(
+        overview.deck().session,
+        Presence::Runs,
+        "Claude Code sees one"
+    );
+
+    overview.units.hide(&name("ludwig"), None);
+    overview.hub.refresh();
+    assert_eq!(overview.deck().session, Presence::Runs, "seen again");
+}
+
+#[test]
 fn a_repo_listens_while_a_session_of_it_waits_for_its_next_message() {
     let overview = Overview::new();
     assert!(!overview.deck().listening);

@@ -4,10 +4,11 @@
 use bus::view::session_name;
 use bus::{Bus, RepoName, SessionId};
 use chrono::{DateTime, TimeDelta, Utc};
+use runner::Run;
 use serde::Serialize;
 use sessions::{Doing, Look, Running, SessionsError};
 
-use crate::runs::Runs;
+use crate::runs::{Runs, Stale};
 
 /// A session that runs or was heard from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -181,7 +182,8 @@ impl Activities {
     }
 
     /// A session that came through its repo's own door, while that repo's run runs in a
-    /// sandbox, may well run: Claude Code can't see into a sandbox.
+    /// sandbox, may well run: Claude Code can't see into a sandbox. While what runs for the
+    /// repo can't be told, neither can whether the session ended.
     fn activity(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> Activity {
         let running = self.running(id);
         let unknown = Activity::Unknown {
@@ -198,13 +200,13 @@ impl Activities {
                 .map_or(unknown, Activity::Runs),
             None if unreadable > 0 => unknown,
             None if bus.last_seen(id).is_some_and(|seen| seen >= at) => unknown,
-            None if bus
-                .proven_repo(id)
-                .is_some_and(|repo| runs.runs_isolated(repo)) =>
-            {
-                Activity::Unknown { ran: true }
-            }
-            None => Activity::Ended,
+            None => match bus.proven_repo(id).map(|repo| runs.run_of(repo)) {
+                Some(Err(Stale)) => unknown,
+                Some(Ok(Some(Run::Running { isolated: true, .. }))) => {
+                    Activity::Unknown { ran: true }
+                }
+                _ => Activity::Ended,
+            },
         }
     }
 
