@@ -47,6 +47,10 @@ Deno.test("every request goes to its own path, and the result to its subject", a
     [{ path: "/stop", body: { repo: "utsikt", run: "run-1" } }, {
       repo: "utsikt",
     }],
+    [{ path: "/work", body: { repo: "beacon", issue: 3 } }, {
+      repo: "beacon",
+      issue: 3,
+    }],
   ];
   for (const [request, item] of requests) {
     assert.deepEqual(await sending(recorded, undefined, request), {
@@ -111,13 +115,17 @@ Deno.test("an accepted act that is expected to show is overdue after its delay",
     openEvents: unused,
     later: (run, delayMs) => timers.push({ run, delayMs }),
   })(
-    { type: "expect", repo: "utsikt", attempt, delayMs: 500 },
+    { type: "expect", item: { repo: "utsikt" }, attempt, delayMs: 500 },
     (action) => actions.push(action),
   );
   assert.deepEqual(timers.map(({ delayMs }) => delayMs), [500]);
   assert.deepEqual(actions, []);
   timers[0]!.run();
-  assert.deepEqual(actions, [{ type: "overdue", repo: "utsikt", attempt }]);
+  assert.deepEqual(actions, [{
+    type: "overdue",
+    item: { repo: "utsikt" },
+    attempt,
+  }]);
 });
 
 Deno.test("the event stream gives views, and tells when it drops", () => {

@@ -36,9 +36,9 @@ export function runner(
         post(browser, effect.request).then(dispatch);
         return;
       case "expect": {
-        const { repo, attempt, delayMs } = effect;
+        const { item, attempt, delayMs } = effect;
         browser.later(
-          () => dispatch({ type: "overdue", repo, attempt }),
+          () => dispatch({ type: "overdue", item, attempt }),
           delayMs,
         );
         return;

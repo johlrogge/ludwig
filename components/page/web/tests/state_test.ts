@@ -3,6 +3,7 @@ import type { Run } from "../src/api.ts";
 import {
   type Act,
   type Action,
+  handingOf,
   init,
   type Request,
   type RunAct,
@@ -10,6 +11,7 @@ import {
   type State,
   update,
   workOn,
+  workRequest,
 } from "../src/state.ts";
 import {
   after,
@@ -18,6 +20,7 @@ import {
   sample,
   withItems,
   withRuns,
+  withStage,
 } from "./sample.ts";
 
 const arrived: Action = { type: "view", view: sample };
@@ -458,8 +461,9 @@ for (const [name, before, begin] of BEGUN) {
     const [effect] = step.effects;
     assert.ok(effect?.type === "expect");
     assert.equal(effect.delayMs, 30_000);
-    const { repo, attempt } = effect;
-    const overdue: Action = { type: "overdue", repo, attempt };
+    const { item, attempt } = effect;
+    assert.deepEqual(item, { repo: "utsikt" });
+    const overdue: Action = { type: "overdue", item, attempt };
     // Views that show the same run don't make it another attempt.
     const state =
       update(update(step.state, shows(before)).state, overdue).state;
@@ -540,4 +544,114 @@ Deno.test("a stop refused because of another run says so, whichever comes first"
     assert.ok(attempt?.phase === "failed");
     assert.equal(attempt.error, "No systemd");
   }
+});
+
+const BATTERY = { repo: "beacon", issue: 3 };
+const workOnBattery: Action = { type: "work", card: BATTERY };
+const handedOver = withStage(3, { state: "handed", message: 11, taken: false });
+const showsBattery = (view = sample): Action => ({ type: "view", view });
+const handedAction: Action = showsBattery(handedOver);
+const handAccepted: Action = { type: "sent", item: BATTERY };
+const handRefused: Action = {
+  type: "failed",
+  item: BATTERY,
+  error: "beacon couldn't be started",
+};
+const battery = (...actions: Action[]) => handingOf(after(...actions), BATTERY);
+
+Deno.test("work on an issue is sent once, with its repo and number", () => {
+  const step = update(after(showsBattery()), workOnBattery);
+  assert.deepEqual(step.effects, [{
+    type: "send",
+    request: { path: "/work", body: { repo: "beacon", issue: 3 } },
+  }]);
+  assert.deepEqual(update(step.state, workOnBattery).effects, []);
+  assert.deepEqual(update(step.state, showsBattery()).state.handing.size, 1);
+});
+
+Deno.test("only a card that is next can be worked on", () => {
+  const state = after(showsBattery());
+  const tries = [
+    { repo: "beacon", issue: 1 }, // doing
+    { repo: "beacon", issue: 2 }, // handed
+    { repo: "beacon", issue: 9 }, // not there
+    { repo: "kiosk", issue: 7 }, // its issues can't be read
+    { repo: "nowhere", issue: 3 },
+  ];
+  for (const card of tries) {
+    assert.equal(workRequest(state, card), null);
+    assert.deepEqual(update(state, { type: "work", card }).effects, []);
+  }
+  assert.equal(workRequest(init.state, BATTERY), null);
+  assert.notEqual(workRequest(state, { repo: "ludwig", issue: 20 }), null);
+});
+
+Deno.test("accepted work is under way until a view shows the card handed", () => {
+  const start = [showsBattery(), workOnBattery];
+  assert.equal(battery(...start, handAccepted, showsBattery())?.phase, "sent");
+  assert.equal(battery(...start, handAccepted, handedAction), null);
+  assert.equal(battery(...start, handedAction, handAccepted), null);
+  // It came and went before the response.
+  assert.equal(
+    battery(...start, handedAction, showsBattery(), handAccepted),
+    null,
+  );
+  // Done elsewhere, or gone: any stage but next is the end of it.
+  const doing = withStage(3, { state: "doing", session: "runs" });
+  assert.equal(battery(...start, handAccepted, showsBattery(doing)), null);
+});
+
+Deno.test("accepted work that never shows can be tried again", () => {
+  const step = update(after(showsBattery(), workOnBattery), handAccepted);
+  const [effect] = step.effects;
+  assert.ok(effect?.type === "expect");
+  assert.equal(effect.delayMs, 30_000);
+  assert.deepEqual(effect.item, BATTERY);
+  const overdue: Action = {
+    type: "overdue",
+    item: effect.item,
+    attempt: effect.attempt,
+  };
+  const state = update(update(step.state, showsBattery()).state, overdue).state;
+  assert.equal(handingOf(state, BATTERY)?.phase, "failed");
+  const retried = update(state, workOnBattery).state;
+  assert.equal(handingOf(retried, BATTERY)?.phase, "sending");
+  // An old deadline says nothing about a new attempt.
+  const next = update(retried, handAccepted).state;
+  assert.equal(update(next, overdue).state, next);
+});
+
+Deno.test("failed work says why until it is retried or done after all", () => {
+  const state = after(
+    showsBattery(),
+    workOnBattery,
+    handRefused,
+    showsBattery(),
+  );
+  const attempt = handingOf(state, BATTERY);
+  assert.ok(attempt?.phase === "failed");
+  assert.equal(attempt.error, "beacon couldn't be started");
+  assert.equal(
+    handingOf(update(state, workOnBattery).state, BATTERY)?.phase,
+    "sending",
+  );
+  assert.equal(handingOf(update(state, handedAction).state, BATTERY), null);
+  // The message was recorded, though the start failed: the view tells.
+  assert.equal(
+    battery(showsBattery(), workOnBattery, handedAction, handRefused),
+    null,
+  );
+});
+
+Deno.test("each card has its own attempt", () => {
+  const other: Action = {
+    type: "work",
+    card: { repo: "ludwig", issue: 20 },
+  };
+  const state = after(showsBattery(), workOnBattery, other, handRefused);
+  assert.equal(handingOf(state, BATTERY)?.phase, "failed");
+  assert.equal(
+    handingOf(state, { repo: "ludwig", issue: 20 })?.phase,
+    "sending",
+  );
 });

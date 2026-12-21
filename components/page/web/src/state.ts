@@ -12,6 +12,7 @@ import type {
   StartRequest,
   StopRequest,
   View,
+  WorkRequest,
 } from "./api.js";
 import type { Step } from "./app.js";
 
@@ -30,6 +31,8 @@ export interface State {
   readonly runs: ReadonlyMap<string, RunWork>;
   /** Whether the sessions that aren't known to run are unfolded. */
   readonly unfolded: boolean;
+  /** Issues being handed to their repo with "work on this", by `cardKey`. */
+  readonly handing: ReadonlyMap<string, Handing>;
 }
 
 /** What can be answered: an item for the operator, or a message between repos. */
@@ -65,11 +68,19 @@ export interface RunWork {
   readonly attempt: RunAttempt | null;
 }
 
-export type RunAttempt = {
-  readonly act: RunAct;
-  /** Whether a view has shown another run since it was sent. */
+/** A request whose result shows in a later view. */
+export type Pending = {
+  /** Whether a view has shown its result, or another change, since it was sent. */
   readonly shown: boolean;
 } & Progress;
+
+export type RunAttempt = { readonly act: RunAct } & Pending;
+
+/** A card that is being handed to its repo. */
+export interface Handing {
+  readonly card: CardSubject;
+  readonly attempt: Pending;
+}
 
 export interface ClosedDraft {
   readonly item: Answerable;
@@ -89,10 +100,25 @@ export type Request =
   | { readonly path: "/later"; readonly body: LaterRequest }
   | { readonly path: "/messages"; readonly body: MessageRequest }
   | { readonly path: "/start"; readonly body: StartRequest }
-  | { readonly path: "/stop"; readonly body: StopRequest };
+  | { readonly path: "/stop"; readonly body: StopRequest }
+  | { readonly path: "/work"; readonly body: WorkRequest };
 
-/** What a request is about: an open item, the outgoing message, or a managed repo. */
-export type Subject = number | "outgoing" | { readonly repo: string };
+/** A managed repo. */
+export interface RepoSubject {
+  readonly repo: string;
+}
+
+/** An issue of a repo, as its card shows it. */
+export interface CardSubject {
+  readonly repo: string;
+  readonly issue: number;
+}
+
+/** What waits for a view to show its result. */
+export type Expected = RepoSubject | CardSubject;
+
+/** What a request is about: an open item, the outgoing message, a repo or a card. */
+export type Subject = number | "outgoing" | Expected;
 
 export type Action =
   | { readonly type: "view"; readonly view: View }
@@ -110,10 +136,11 @@ export type Action =
     readonly asking: boolean;
   }
   | { readonly type: "run"; readonly repo: string; readonly act: RunAct }
+  | { readonly type: "work"; readonly card: CardSubject }
   | {
     readonly type: "overdue";
-    readonly repo: string;
-    readonly attempt: RunAttempt;
+    readonly item: Expected;
+    readonly attempt: Pending;
   }
   | { readonly type: "sent"; readonly item: Subject }
   | { readonly type: "failed"; readonly item: Subject; readonly error: string }
@@ -126,14 +153,14 @@ export type Effect =
   /** Gives "overdue" after the delay. */
   | {
     readonly type: "expect";
-    readonly repo: string;
-    readonly attempt: RunAttempt;
+    readonly item: Expected;
+    readonly attempt: Pending;
     readonly delayMs: number;
   };
 
 const RECONNECT_MS = 3000;
 
-/** How long an accepted start or stop may take to show. */
+/** How long an accepted start, stop or work on an issue may take to show. */
 const SHOW_MS = 30_000;
 
 export const init: Step<State, Effect> = {
@@ -145,6 +172,7 @@ export const init: Step<State, Effect> = {
     outgoing: { to: "", text: "", attempt: null },
     runs: new Map(),
     unfolded: false,
+    handing: new Map(),
   },
   effects: [{ type: "connect", delayMs: 0 }],
 };
@@ -270,7 +298,35 @@ export function runRequest(
 
 export function subjectOf({ body }: Request): Subject {
   if ("item" in body) return body.item;
+  if ("issue" in body) return { repo: body.repo, issue: body.issue };
   return "repo" in body ? { repo: body.repo } : "outgoing";
+}
+
+/** Tells cards apart; a repo's name may have spaces, a number has none. */
+export function cardKey({ repo, issue }: CardSubject): string {
+  return `${issue} ${repo}`;
+}
+
+/** The attempt to hand this card to its repo, until it is over. */
+export function handingOf(state: State, card: CardSubject): Pending | null {
+  return state.handing.get(cardKey(card))?.attempt ?? null;
+}
+
+/** The request to work on an issue, or null unless it is next and not under way. */
+export function workRequest(state: State, card: CardSubject): Request | null {
+  const busy = isBusy({ attempt: handingOf(state, card) });
+  return busy || !isNext(state.view, card)
+    ? null
+    : { path: "/work", body: { repo: card.repo, issue: card.issue } };
+}
+
+/** Only a card that is next can be handed; any other stage is the result. */
+function isNext(view: View | null, { repo, issue }: CardSubject): boolean {
+  const issues = view?.decks.find((deck) => deck.repo === repo)?.issues;
+  return issues?.state === "read" &&
+    issues.cards.some(({ number, stage }) =>
+      number === issue && stage.state === "next"
+    );
 }
 
 export function update(state: State, action: Action): Step<State, Effect> {
@@ -288,6 +344,7 @@ export function update(state: State, action: Action): Step<State, Effect> {
         ),
         closed: [...state.closed, ...closedBy(state, action.view)],
         runs: runsIn(state, action.view),
+        handing: handingIn(state, action.view),
       });
     case "disconnected":
       return {
@@ -338,18 +395,22 @@ export function update(state: State, action: Action): Step<State, Effect> {
         effects: [{ type: "send", request }],
       };
     }
-    case "overdue": {
-      const { repo, attempt } = action;
-      // The same object, or it is about an attempt that is over.
-      return runWorkOn(state, repo).attempt === attempt
-        ? still(withRun(state, repo, {
-          attempt: { ...attempt, phase: "failed", error: NOT_SHOWN },
-        }))
-        : still(state);
+    case "work": {
+      const { card } = action;
+      const request = workRequest(state, card);
+      if (request === null) return still(state);
+      return {
+        state: withHanding(state, card, { shown: false, phase: "sending" }),
+        effects: [{ type: "send", request }],
+      };
     }
+    case "overdue":
+      return still(overdue(state, action.item, action.attempt));
     case "sent":
       if (typeof action.item === "object") {
-        return accepted(state, action.item.repo);
+        return "issue" in action.item
+          ? handed(state, action.item)
+          : accepted(state, action.item.repo);
       }
       if (action.item === "outgoing") {
         return still(withOutgoing(state, { text: "", attempt: null }));
@@ -362,7 +423,12 @@ export function update(state: State, action: Action): Step<State, Effect> {
       });
     case "failed":
       if (typeof action.item === "object") {
-        return still(refused(state, action.item.repo, action.error));
+        const { item, error } = action;
+        return still(
+          "issue" in item
+            ? notHanded(state, item, error)
+            : refused(state, item.repo, error),
+        );
       }
       if (action.item === "outgoing") {
         const { error } = action;
@@ -444,15 +510,88 @@ function isResult(act: RunAct, run: Run): boolean {
 }
 
 /** Accepted: over if the change has shown, else it waits for it, but not for good. */
+function acceptedAs<A extends Pending>(attempt: A): A | null {
+  return attempt.shown ? null : { ...attempt, phase: "sent" };
+}
+
+function expect(item: Expected, attempt: Pending | null): Effect[] {
+  return attempt === null
+    ? []
+    : [{ type: "expect", item, attempt, delayMs: SHOW_MS }];
+}
+
 function accepted(state: State, repo: string): Step<State, Effect> {
   const { attempt } = runWorkOn(state, repo);
   if (attempt === null) return still(state);
-  if (attempt.shown) return still(withRun(state, repo, { attempt: null }));
-  const waiting: RunAttempt = { ...attempt, phase: "sent" };
+  const waiting = acceptedAs(attempt);
   return {
     state: withRun(state, repo, { attempt: waiting }),
-    effects: [{ type: "expect", repo, attempt: waiting, delayMs: SHOW_MS }],
+    effects: expect({ repo }, waiting),
   };
+}
+
+function handed(state: State, card: CardSubject): Step<State, Effect> {
+  const attempt = handingOf(state, card);
+  if (attempt === null) return still(state);
+  const waiting = acceptedAs(attempt);
+  return {
+    state: withHanding(state, card, waiting),
+    effects: expect(card, waiting),
+  };
+}
+
+/** Failed, unless the view shows that it was handed after all. */
+function notHanded(state: State, card: CardSubject, error: string): State {
+  const attempt = handingOf(state, card);
+  if (attempt === null) return state;
+  return withHanding(
+    state,
+    card,
+    isNext(state.view, card) ? { ...attempt, phase: "failed", error } : null,
+  );
+}
+
+/** An accepted attempt that is still waiting for its result, which never came. */
+function overdue(state: State, item: Expected, attempt: Pending): State {
+  const failed = { phase: "failed", error: NOT_SHOWN } as const;
+  if ("issue" in item) {
+    // The same object, or it is about an attempt that is over.
+    return handingOf(state, item) === attempt
+      ? withHanding(state, item, { ...attempt, ...failed })
+      : state;
+  }
+  const work = runWorkOn(state, item.repo);
+  return work.attempt === attempt
+    ? withRun(state, item.repo, { attempt: { ...work.attempt, ...failed } })
+    : state;
+}
+
+/**
+ * The cards being handed in the next view. Any stage but `next` is the result: one in
+ * flight stays until its response, and anything else is over.
+ */
+function handingIn(state: State, next: View): State["handing"] {
+  return new Map(
+    [...state.handing].flatMap(([key, { card, attempt }]) => {
+      if (isNext(next, card)) return [[key, { card, attempt }]];
+      return attempt.phase === "sending"
+        ? [[key, { card, attempt: { ...attempt, shown: true } }]]
+        : [];
+    }),
+  );
+}
+
+/** Sets or ends the attempt to hand a card. */
+function withHanding(
+  state: State,
+  card: CardSubject,
+  attempt: Pending | null,
+): State {
+  const handing = new Map(state.handing);
+  const key = cardKey(card);
+  if (attempt === null) handing.delete(key);
+  else handing.set(key, { card, attempt });
+  return { ...state, handing };
 }
 
 /** Failed, unless the view shows that it was done after all. */
