@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # Make the view layer the first repo Ludwig manages
@@ -21,3 +21,10 @@ The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, 
 ## To settle
 
 - How a project takes it into use, when each one compiles its TypeScript file by file without a bundler.
+
+## Vision, in Joakim's words
+
+- **Who it is for** (2026-12-21): "It is for me first and foremost. I would like it to be usable by others but first scratch my own itch."
+- **Its next users** (2026-12-21): "mdma console is the next client, maybe also mdma beacon."
+- **Why, and what it should feel like** (2026-12-21): "It needs to be tiny, and easy to reason about. I didn't really like the event centric way of knockout.js and I don't really like magic strings as templates."
+- **What it is not, and what it is** (2026-12-21): "no npm no bundler, no serverside, no big component collection. It should be the neural system of the web page making it easy to make consistent UX with high levels of AI assisted tailored code."

@@ -6,14 +6,21 @@ status: open
 
 Ludwig starts the Claude Code sessions it coordinates, instead of only seeing the ones Joakim started. Decided by Joakim on 2026-12-21.
 
+Joakim added on 2026-12-21: Ludwig should also start the devenv shells, and the page should show which ones are running.
+
 ## Done when
 
+- The page lists the repos Ludwig knows, and for each one whether its devenv is up, which processes run in it, which sessions, and how much memory they take together.
+- A repo's devenv can be started and stopped from the page and from the CLI. Stopping it says what will be stopped first.
 - A session can be started in a repo, inside that repo's devenv, from the page and from the CLI.
 - The page shows it, and it can be stopped from there. A stopped session leaves no processes behind.
 - A session that crashes, or never gets going, is shown as that.
 
 ## To settle in the plan
 
+- What "started" means for a devenv: a shell is only an environment around a command, so there is nothing to keep running but its processes and the sessions in it.
+- What Ludwig sees of shells that Joakim opened himself in a terminal.
+- How Ludwig knows the repos: a list he keeps, or every repo under `~/projects` with a devenv.
 - How it runs: without a terminal, or in one that Joakim can join.
 - Who answers Claude Code's permission prompts when nobody watches the terminal.
 - How many may run at once, given the memory they take.

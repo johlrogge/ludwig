@@ -1,10 +1,12 @@
 ---
-status: open
+status: doing
 ---
 
 # Bootstrap a repo for Ludwig
 
 Any of Joakim's repos can get what its agents need, as plain files, without Nix generating them. Replaces metadev's `/init` and `/migrate`; see `docs/metadev.md`.
+
+The goal beyond this issue, from Joakim on 2026-12-21: every metadev project under `~/projects` becomes a Ludwig project in time, and metadev is retired.
 
 ## Done when
 
