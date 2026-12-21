@@ -39,7 +39,8 @@ struct Owner {
 }
 
 impl Hub {
-    /// Pick up where `log` left off; `files` has the files it refers to. `now` is the clock; the view shows times in `zone`.
+    /// Pick up where `log` left off; `files` has the files it refers to. `now` is
+    /// the clock; the view shows times in `zone`.
     pub fn open<Z>(
         log: impl Log + 'static,
         files: FileStore,
