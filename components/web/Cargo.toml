@@ -23,6 +23,7 @@ chrono.workspace = true
 fact-log.workspace = true
 file-store.workspace = true
 repos.workspace = true
+sessions.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower = { version = "0.5", features = ["util"] }
 

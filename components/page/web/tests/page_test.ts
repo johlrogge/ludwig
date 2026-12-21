@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { Activity } from "../src/api.ts";
 import { start } from "../src/app.ts";
 import { page } from "../src/page.ts";
 import { renderer } from "../src/reconcile.ts";
@@ -80,11 +81,24 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ["mdma 21 Dec 12:04", "Which port?"],
     [
       "ludwig 21 Dec 12:11",
+      "Working",
       "Building the page",
       "/home/nannette/projects/ludwig",
       "Waiting for you: 2",
     ],
-    ["mdma 21 Dec 12:09", "No status yet", "/home/nannette/projects/mdma"],
+    [
+      "mdma 21 Dec 12:09",
+      "Stuck until you go to its terminal: permission prompt",
+      "No status yet",
+      "/home/nannette/projects/mdma",
+    ],
+    [
+      "utsikt Never wrote to Ludwig",
+      "Idle",
+      "No status yet",
+      "/projects/utsikt",
+    ],
+    ["ludwig 21 Dec 12:00", "Ended", "No status yet", "/projects/ludwig"],
     [
       "You to repo utsikt 21 Dec 12:10",
       "Not taken yet",
@@ -186,7 +200,9 @@ Deno.test("a repo called You doesn't look like the operator", () => {
       at: "12:00",
       reply,
     }));
-    const { root } = open(arrived({ ...withItems([]), messages: sent }));
+    const { root } = open(
+      arrived({ ...withItems([]), sessions: [], messages: sent }),
+    );
     const shown = texts(root.all("p"));
     return shown.filter((text) => /12:0[01]$/.test(text));
   };
@@ -195,6 +211,64 @@ Deno.test("a repo called You doesn't look like the operator", () => {
     "repo You to repo utsikt 12:00",
     "repo You 12:01",
   ]);
+});
+
+/** The sample with sessions that do this, called "0", "1" and so on. */
+const doing = (...activities: Activity[]): Action =>
+  arrived({
+    ...sample,
+    sessions: activities.map((activity, i) => ({
+      ...sample.sessions[0]!,
+      id: String(i),
+      activity,
+    })),
+  });
+
+const ENDED: Activity = { state: "ended" };
+const STUCK: Activity = { state: "waiting", for: null };
+
+Deno.test("what isn't told of a session isn't made up", () => {
+  const { root } = open(doing(STUCK, { state: "unknown" }));
+  assert.deepEqual(
+    root.all("section").find((s) => s.getAttribute("class") === "sessions")!
+      .all("li").map((li) => li.all("p")[1]!.text),
+    ["Stuck until you go to its terminal", "Not known what it does now"],
+  );
+  assert.deepEqual(root.all("details"), []);
+});
+
+Deno.test("a session that is stuck doesn't count as an item in the title", () => {
+  const { shown } = open(doing(STUCK, STUCK, STUCK));
+  assert.equal(shown.title, "(2) Ludwig");
+});
+
+Deno.test("ended sessions are folded away until the user opens them", () => {
+  const { doc, root, dispatch } = open(doing(ENDED));
+  assert.match(root.text, /No session runs\./);
+  const [fold] = root.all("details");
+  assert.equal(fold!.getAttribute("open"), null);
+  const summary = fold!.all("summary")[0]!;
+  assert.equal(summary.text, "Ended: 1");
+
+  // What the browser does when the user opens it.
+  fold!.setAttribute("open", "");
+  fold!.fire("toggle", { currentTarget: { open: true } });
+  doc.activeElement = summary;
+  dispatch(doing({ state: "working" }, ENDED, ENDED));
+  assert.equal(summary.text, "Ended: 2");
+  assert.equal(root.all("details")[0], fold);
+  assert.equal(fold!.getAttribute("open"), "");
+  assert.equal(doc.activeElement, summary);
+  assert.equal(fold!.all("li").length, 2);
+
+  // A look that failed, and the next one that didn't.
+  dispatch(doing({ state: "unknown" }, { state: "unknown" }));
+  assert.deepEqual(root.all("details"), []);
+  dispatch(doing(ENDED, ENDED));
+  const [again] = root.all("details");
+  assert.equal(again!.getAttribute("open"), "");
+  again!.fire("toggle", { currentTarget: { open: false } });
+  assert.equal(again!.getAttribute("open"), null);
 });
 
 Deno.test("text from sessions stays text", () => {

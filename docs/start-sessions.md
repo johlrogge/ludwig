@@ -132,7 +132,7 @@ One started session per repo, so one socket per repo: `$XDG_RUNTIME_DIR/ludwig/<
 **He can:** write to a repo and have its session start; see "waits for you in the terminal: `ludwig join utsikt`"; see the sessions and shells he opened himself.
 
 - Claude Code hooks, given by Ludwig through `--settings`, report busy, idle and waiting over the repo's socket. This is a first part of #3 (Claude Code hooks). It stays in memory.
-- `claude agents --json` and the `DEVENV_ROOT` count for what he opened himself.
+- `claude agents --json` (done in #17, show which sessions still run) and the `DEVENV_ROOT` count for what he opened himself. A session in a sandbox with a home of its own (slice 2) is not listed by that call, so it would show as ended: it needs another way to tell.
 
 **Could go wrong:** a failed start looks like a delivered message; the card must show the failure and the message must stay waiting.
 **Verify:** in memory, that an operator's message starts a stopped repo once and a repo's message doesn't. By hand, provoke a permission prompt and see it on the page.

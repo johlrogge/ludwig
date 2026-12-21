@@ -9,12 +9,13 @@ use runner::{Run, RunId, TOTAL_MEMORY};
 use serde::Serialize;
 
 use crate::runs::{Known, Runs};
+use crate::sessions::{Activities, Session};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     #[serde(flatten)]
-    pub bus: bus::view::View,
+    pub bus: bus::view::View<Session>,
     /// The repos Ludwig starts sessions for, in the operator's order, and then others whose
     /// session still runs.
     pub managed: Vec<Managed>,
@@ -59,14 +60,17 @@ pub enum RunView {
 }
 
 impl View {
-    pub(crate) fn of<Z: TimeZone>(bus: &Bus, runs: &Runs, zone: &Z) -> Self
+    pub(crate) fn of<Z: TimeZone>(bus: &Bus, runs: &Runs, activities: &Activities, zone: &Z) -> Self
     where
         Z::Offset: Display,
     {
+        let problems: Vec<_> = runs.problems().chain(activities.problem()).collect();
         Self {
-            bus: bus.view(zone),
+            bus: bus
+                .view(zone)
+                .with_sessions(|heard| activities.with(heard, bus)),
             managed: runs.known.iter().map(|k| managed(k, zone)).collect(),
-            problem: runs.problem(),
+            problem: (!problems.is_empty()).then(|| problems.join("\n")),
             shared_limit: TOTAL_MEMORY.to_string(),
         }
     }

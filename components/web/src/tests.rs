@@ -8,6 +8,7 @@ use fact_log::{Log, LogError, MemoryLog};
 use file_store::{FileStore, MemoryStorage, Storage};
 use repos::{Bytes, Repo};
 use runner::{MemoryUnits, Run, Runner, UnitsError};
+use sessions::{MemorySessions, Watch};
 use tower::ServiceExt;
 
 const HOST_OK: &str = "127.0.0.1:5839";
@@ -25,9 +26,22 @@ fn sender() -> Sender {
     }
 }
 
+fn no_sessions() -> Watch {
+    Watch::new(MemorySessions::default(), |_| None)
+}
+
 fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
     let runner = Runner::new(Vec::new(), MemoryUnits::new(now));
-    Hub::open(log, FileStore::new(files), now, Utc, runner, vec![]).unwrap()
+    Hub::open(
+        log,
+        FileStore::new(files),
+        now,
+        Utc,
+        runner,
+        no_sessions(),
+        vec![],
+    )
+    .unwrap()
 }
 
 /// A hub that manages utsikt, and its units.
@@ -40,7 +54,15 @@ fn managing() -> (Hub, MemoryUnits) {
     let units = MemoryUnits::new(now);
     let runner = Runner::new(vec![repo], units.clone());
     let files = FileStore::new(MemoryStorage::default());
-    let hub = Hub::open(MemoryLog::default(), files, now, Utc, runner, vec![]);
+    let hub = Hub::open(
+        MemoryLog::default(),
+        files,
+        now,
+        Utc,
+        runner,
+        no_sessions(),
+        vec![],
+    );
     (hub.unwrap(), units)
 }
 

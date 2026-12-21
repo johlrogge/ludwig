@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::ffi::OsStr;
 use std::net::Ipv4Addr;
 use std::thread;
 use std::time::Duration;
@@ -11,9 +12,11 @@ use hicli::{Arg, command};
 use hub::{Hub, HubError};
 use ipc::{Inbox, Reply, Request, Responder, RunNow, Sent, Server};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
+use sessions::{ClaudeCode, Watch};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
@@ -23,8 +26,10 @@ const DEFAULT_PORT: u16 = 5839;
 /// How long open connections may delay a shutdown.
 const GRACE: Duration = Duration::from_secs(2);
 
-/// How often the hub looks at what runs.
+/// How often the hub looks at what it runs, and at what every session does. The second
+/// costs a tenth of a second of processor time.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+const SESSIONS_INTERVAL: Duration = Duration::from_secs(5);
 
 /// The web page's port on 127.0.0.1, 5839 unless given
 #[derive(Debug, Clone, Arg)]
@@ -38,7 +43,7 @@ pub fn serve(port: Port, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         .enable_all()
         .build()?;
     let ended = runtime.block_on(run(port.0.unwrap_or(DEFAULT_PORT), ctx));
-    // A thread that waits for systemd has nothing left to do here.
+    // A thread that waits for systemd or Claude Code has nothing left to do here.
     runtime.shutdown_background();
     ended
 }
@@ -48,8 +53,10 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let data_dir = ctx.paths.data_dir()?;
     let log = FileLog::open(&data_dir)?;
     let files = FileStore::new(DirStorage::open(&data_dir)?);
-    let (runner, problems) = runner(ctx)?;
-    let hub = Hub::open(log, files, Utc::now, Local, runner, problems)?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let (runner, problems) = runner(ctx, &path)?;
+    let watch = Watch::new(ClaudeCode::find(&path), |dir| repos::repo_of(dir).ok());
+    let hub = Hub::open(log, files, Utc::now, Local, runner, watch, problems)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -76,7 +83,14 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     });
     let web = tokio::spawn(web.into_future());
 
-    let looks = tokio::spawn(look_again_and_again(hub.clone()));
+    let looks = [
+        tokio::spawn(again_and_again(LOOK_INTERVAL, hub.clone(), Hub::refresh)),
+        tokio::spawn(again_and_again(
+            SESSIONS_INTERVAL,
+            hub.clone(),
+            Hub::refresh_sessions,
+        )),
+    ];
 
     println!("Ludwig is at http://127.0.0.1:{port}/");
     tokio::select! {
@@ -87,7 +101,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 
     // Closing the hub ends the event streams, which would otherwise never finish. A
     // connection that is still open after the grace period is dropped.
-    looks.abort();
+    looks.iter().for_each(JoinHandle::abort);
     stop_ipc.stop();
     hub.close();
     drop(stop_web);
@@ -98,7 +112,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 }
 
 /// What starts the sessions, and what stands in its way. The rest works without it.
-fn runner(ctx: &Ctx) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
+fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
     let file = ctx.paths.repos_file()?;
     let in_file = |why: String| format!("{}: {why}", file.display());
     let (repos, mut problems) = match repos::read(&file, ctx.paths.home()) {
@@ -108,7 +122,7 @@ fn runner(ctx: &Ctx) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
         }
         Err(e) => (Vec::new(), vec![in_file(e.to_string())]),
     };
-    let programs = Programs::find(&std::env::var_os("PATH").unwrap_or_default());
+    let programs = Programs::find(path);
     if !repos.is_empty() {
         problems.extend(programs.problem());
     }
@@ -116,14 +130,14 @@ fn runner(ctx: &Ctx) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
     Ok((Runner::new(repos, units), problems))
 }
 
-async fn look_again_and_again(hub: Hub) {
-    let mut ticks = tokio::time::interval(LOOK_INTERVAL);
+async fn again_and_again(interval: Duration, hub: Hub, look: fn(&Hub)) {
+    let mut ticks = tokio::time::interval(interval);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
         let hub = hub.clone();
         // It fails only if a look panicked, and then the next one does too.
-        if tokio::task::spawn_blocking(move || hub.refresh())
+        if tokio::task::spawn_blocking(move || look(&hub))
             .await
             .is_err()
         {
@@ -225,8 +239,13 @@ mod tests {
     use ipc::Client;
     use repos::{Bytes, Repo};
     use runner::{Conversation, Found, MemoryUnits, RunId, Units, UnitsError, Usage};
+    use sessions::MemorySessions;
     use std::sync::Mutex;
     use std::sync::mpsc::{Receiver, channel};
+
+    fn no_sessions() -> Watch {
+        Watch::new(MemorySessions::default(), |_| None)
+    }
 
     #[test]
     fn requests_reach_the_hub() {
@@ -237,6 +256,7 @@ mod tests {
             now,
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
             vec![],
         )
         .unwrap();
@@ -304,6 +324,7 @@ mod tests {
             now,
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
             vec![],
         )
         .unwrap();
@@ -393,6 +414,7 @@ mod tests {
             now,
             Utc,
             Runner::new(vec![repo], units.clone()),
+            no_sessions(),
             vec![],
         )
         .unwrap();
@@ -477,6 +499,7 @@ mod tests {
             now,
             Utc,
             Runner::new(vec![repo], units),
+            no_sessions(),
             vec![],
         )
         .unwrap();

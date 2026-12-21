@@ -1,15 +1,18 @@
 //! The one owner of the [`Bus`], its log and its files. A change is stored first, then
 //! folded in, then shown to every subscriber.
 //!
-//! The hub also shows what the [`Runner`] runs. That is never stored: systemd knows it, and
-//! [`Hub::refresh`] looks again.
+//! The hub also shows what the [`Runner`] runs, and what every session does. That is never
+//! stored: systemd and Claude Code know it, and [`Hub::refresh`] and
+//! [`Hub::refresh_sessions`] look again.
 
 mod runs;
+mod sessions;
 mod view;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use ::sessions::Watch;
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{Answer, Bus, Fact, Incoming, MessageId, Refusal, RepoName, Sender};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
@@ -19,6 +22,8 @@ use runner::{Conversation, Run, RunId, Runner, RunnerError};
 use tokio::sync::watch;
 
 use runs::Runs;
+use sessions::Activities;
+pub use sessions::{Activity, Session};
 pub use view::{Managed, RunView, View};
 
 /// How long a session that was handed a message has to take it. Taking it follows at once
@@ -51,9 +56,12 @@ struct Shared {
     runner: Runner,
     /// Held while looking at what runs, so that an older look never replaces a newer one.
     looking: Mutex<()>,
+    /// Outside the owner's lock too, for the same reason.
+    watch: Watch,
+    looking_at_sessions: Mutex<()>,
 }
 
-type Show = dyn Fn(&Bus, &Runs) -> View + Send;
+type Show = dyn Fn(&Bus, &Runs, &Activities) -> View + Send;
 
 struct Owner {
     bus: Bus,
@@ -62,6 +70,7 @@ struct Owner {
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
     show: Box<Show>,
     runs: Runs,
+    activities: Activities,
     /// The messages that were handed to a session that hasn't taken them yet, and when.
     /// Not a fact: after a restart a message may be handed out twice, but never lost.
     handed_out: BTreeMap<MessageId, DateTime<Utc>>,
@@ -72,13 +81,15 @@ struct Owner {
 impl Hub {
     /// Pick up where `log` left off; `files` has the files it refers to. `now` is
     /// the clock; the view shows times in `zone`. It shows what `runner` runs from the
-    /// first [look](Self::refresh), and `problems` always.
+    /// first [look](Self::refresh), what `watch` sees from the first look
+    /// [there](Self::refresh_sessions), and `problems` always.
     pub fn open<Z>(
         log: impl Log + 'static,
         files: FileStore,
         now: impl Fn() -> DateTime<Utc> + Send + 'static,
         zone: Z,
         runner: Runner,
+        watch: Watch,
         problems: Vec<String>,
     ) -> Result<Self, LogError>
     where
@@ -87,8 +98,11 @@ impl Hub {
     {
         let bus = Bus::replay(log.read()?);
         let runs = Runs::new(runner.repos(), problems);
-        let show = move |bus: &Bus, runs: &Runs| View::of(bus, runs, &zone);
-        let views = watch::Sender::new(Arc::new(show(&bus, &runs)));
+        let activities = Activities::default();
+        let show = move |bus: &Bus, runs: &Runs, activities: &Activities| {
+            View::of(bus, runs, activities, &zone)
+        };
+        let views = watch::Sender::new(Arc::new(show(&bus, &runs, &activities)));
         Ok(Self(Arc::new(Shared {
             owner: Mutex::new(Owner {
                 bus,
@@ -97,11 +111,14 @@ impl Hub {
                 now: Box::new(now),
                 show: Box::new(show),
                 runs,
+                activities,
                 handed_out: BTreeMap::new(),
                 views: Some(views),
             }),
             runner,
             looking: Mutex::new(()),
+            watch,
+            looking_at_sessions: Mutex::new(()),
         })))
     }
 
@@ -112,6 +129,18 @@ impl Hub {
         let look = self.0.runner.list();
         let mut owner = self.owner();
         owner.runs.take_in(look);
+        owner.publish();
+    }
+
+    /// Look at what every session does, and show it if that is something new. This waits for
+    /// Claude Code, and nothing else waits for it.
+    pub fn refresh_sessions(&self) {
+        let looking = &self.0.looking_at_sessions;
+        let _looking = looking.lock().expect("a look at the sessions panicked");
+        let began = (self.owner().now)();
+        let look = self.0.watch.look();
+        let mut owner = self.owner();
+        owner.activities.take_in(look, began);
         owner.publish();
     }
 
@@ -309,7 +338,7 @@ impl Owner {
     /// Send the view, unless it looks like the last one.
     fn publish(&self) {
         let Some(views) = &self.views else { return };
-        let view = (self.show)(&self.bus, &self.runs);
+        let view = (self.show)(&self.bus, &self.runs, &self.activities);
         views.send_if_modified(|last| {
             let changed = **last != view;
             if changed {
@@ -323,6 +352,7 @@ impl Owner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::sessions::{Doing, Listed, MemorySessions, Sessions, SessionsError};
     use attachment::ContentHash;
     use fact_log::MemoryLog;
     use file_store::{MemoryStorage, Storage};
@@ -339,12 +369,30 @@ mod tests {
         Runner::new(Vec::new(), MemoryUnits::new(now))
     }
 
+    fn no_sessions() -> Watch {
+        watching(MemorySessions::default())
+    }
+
+    /// Every directory is a repo.
+    fn watching(sessions: impl Sessions + 'static) -> Watch {
+        Watch::new(sessions, |dir| dir.file_name()?.to_str()?.parse().ok())
+    }
+
     fn open(log: impl Log + 'static) -> Hub {
         open_with(log, MemoryStorage::default())
     }
 
     fn open_with(log: impl Log + 'static, files: impl Storage + 'static) -> Hub {
-        Hub::open(log, FileStore::new(files), now, Utc, no_repos(), vec![]).unwrap()
+        Hub::open(
+            log,
+            FileStore::new(files),
+            now,
+            Utc,
+            no_repos(),
+            no_sessions(),
+            vec![],
+        )
+        .unwrap()
     }
 
     fn file(contents: &str) -> File {
@@ -454,6 +502,7 @@ mod tests {
             move || *read.lock().unwrap(),
             Utc,
             no_repos(),
+            no_sessions(),
             vec![],
         );
         let sessions = ["a", "b"].map(|id| Sender {
@@ -609,7 +658,7 @@ mod tests {
         let repos = ["ludwig", "utsikt"].map(|n| repo(n, Bytes::gb(8)));
         let runner = Runner::new(repos.into(), units);
         let files = FileStore::new(MemoryStorage::default());
-        Hub::open(log, files, now, Utc, runner, vec![]).unwrap()
+        Hub::open(log, files, now, Utc, runner, no_sessions(), vec![]).unwrap()
     }
 
     fn view(hub: &Hub) -> Arc<View> {
@@ -625,6 +674,12 @@ mod tests {
         let sample: serde_json::Value =
             serde_json::from_str(&read("page/web/tests/view.json")).unwrap();
         let mut log = MemoryLog::default();
+        let ended = Sender {
+            id: "session-d".parse().unwrap(),
+            ..sender()
+        };
+        let noon = "2026-12-21T11:00:00Z".parse().unwrap();
+        log.append(&Bus::default().arrive(&ended, noon)).unwrap();
         for file in ["bus/tests/old.jsonl", "bus/tests/new.jsonl"] {
             let lines = read(file);
             let facts = lines.lines().map(|line| Fact::from_line(line).unwrap());
@@ -645,12 +700,20 @@ mod tests {
             ("kiosk", 8),
         ];
         let repos = repos.map(|(name, gb)| repo(name, Bytes::gb(gb)));
+        let sessions = MemorySessions::default();
+        let what = Some("permission prompt".into());
+        sessions.now_run(listed(vec![
+            running("session-c", "utsikt", Doing::Idle),
+            running("session-b", "mdma", Doing::Waiting { what }),
+            running("session-a", "ludwig", Doing::Working),
+        ]));
         let hub = Hub::open(
             log,
             FileStore::new(MemoryStorage::default()),
             now,
             chrono::FixedOffset::east_opt(3600).unwrap(),
             Runner::new(repos.into(), units.clone()),
+            watching(sessions.clone()),
             vec!["line 9: there is no directory /projects/gone".into()],
         )
         .unwrap();
@@ -673,6 +736,7 @@ mod tests {
         hub.refresh();
         units.hide(&utsikt, Some(UnitsError("no answer".into())));
         hub.refresh();
+        hub.refresh_sessions();
 
         let shown = serde_json::to_value(&*view(&hub)).unwrap();
         assert_eq!(shown, sample);
@@ -812,5 +876,192 @@ mod tests {
             answer.send(()).unwrap();
         });
         assert_eq!(view(&hub).problem.as_deref(), Some("too late"));
+    }
+
+    fn listed(sessions: Vec<::sessions::Session>) -> Listed {
+        Listed {
+            sessions,
+            unreadable: 0,
+        }
+    }
+
+    fn running(id: &str, repo: &str, doing: Doing) -> ::sessions::Session {
+        ::sessions::Session {
+            id: id.parse().unwrap(),
+            dir: format!("/projects/{repo}").into(),
+            doing,
+        }
+    }
+
+    /// A hub that heard from the sessions a, b and c of ludwig, in that order, a minute
+    /// apart. Its clock is a minute later than that.
+    fn heard_from_three(watch: Watch) -> (Hub, [Sender; 3]) {
+        let clock = Arc::new(Mutex::new(now()));
+        let read = clock.clone();
+        let files = FileStore::new(MemoryStorage::default());
+        let now = move || *read.lock().unwrap();
+        let log = MemoryLog::default();
+        let hub = Hub::open(log, files, now, Utc, no_repos(), watch, vec![]).unwrap();
+        let senders = ["a", "b", "c"].map(|id| Sender {
+            id: id.parse().unwrap(),
+            ..sender()
+        });
+        for sender in &senders {
+            hub.arrive(sender).unwrap();
+            *clock.lock().unwrap() += TimeDelta::minutes(1);
+        }
+        (hub, senders)
+    }
+
+    fn activities(hub: &Hub) -> Vec<(String, Activity)> {
+        let view = view(hub);
+        let sessions = view.bus.sessions.iter();
+        let shown = sessions.map(|s| (s.id.clone().into(), s.activity.clone()));
+        shown.collect()
+    }
+
+    fn shown<const N: usize>(expected: [(&str, Activity); N]) -> Vec<(String, Activity)> {
+        expected.map(|(id, activity)| (id.into(), activity)).into()
+    }
+
+    #[test]
+    fn running_sessions_come_first_and_the_silent_ones_among_them_last() {
+        let sessions = MemorySessions::default();
+        let (hub, _) = heard_from_three(watching(sessions.clone()));
+        let unknown = ["c", "b", "a"].map(|id| (id, Activity::Unknown));
+        assert_eq!(activities(&hub), shown(unknown), "nobody has looked yet");
+        assert_eq!(view(&hub).problem, None);
+
+        let waiting = Doing::Waiting { what: None };
+        sessions.now_run(listed(vec![
+            running("z", "utsikt", Doing::Unknown),
+            running("y", "mdma", Doing::Working),
+            running("a", "ludwig", waiting),
+            running("b", "ludwig", Doing::Idle),
+        ]));
+        hub.refresh_sessions();
+        let expected = shown([
+            ("b", Activity::Idle),
+            ("a", Activity::Waiting { what: None }),
+            ("y", Activity::Working),
+            ("z", Activity::Unknown),
+            ("c", Activity::Ended),
+        ]);
+        assert_eq!(activities(&hub), expected);
+        let silent = view(&hub).bus.sessions[2].clone();
+        assert_eq!((&*silent.name, &*silent.dir), ("mdma", "/projects/mdma"));
+        assert_eq!((silent.last_seen, silent.status), (None, None));
+        assert_eq!(view(&hub).bus.repos.len(), 1, "it was not heard from");
+    }
+
+    #[test]
+    fn a_failed_look_makes_every_session_unknown_and_none_ended() {
+        let sessions = MemorySessions::default();
+        let (hub, _) = heard_from_three(watching(sessions.clone()));
+        sessions.now_run(listed(vec![
+            running("a", "ludwig", Doing::Working),
+            running("z", "utsikt", Doing::Idle),
+        ]));
+        hub.refresh_sessions();
+        let before = view(&hub);
+        sessions.fail(Some(SessionsError("no answer".into())));
+        hub.refresh_sessions();
+        let unknown = ["a", "z", "c", "b"].map(|id| (id, Activity::Unknown));
+        assert_eq!(activities(&hub), shown(unknown));
+        let why = "cannot tell which sessions run: no answer";
+        assert_eq!(view(&hub).problem.as_deref(), Some(why));
+        sessions.fail(None);
+        hub.refresh_sessions();
+        assert_eq!(view(&hub), before);
+    }
+
+    #[test]
+    fn a_session_has_not_ended_when_one_that_runs_cannot_be_told_apart() {
+        let sessions = MemorySessions::default();
+        let (hub, _) = heard_from_three(watching(sessions.clone()));
+        sessions.now_run(Listed {
+            unreadable: 1,
+            ..listed(vec![running("a", "ludwig", Doing::Working)])
+        });
+        hub.refresh_sessions();
+        let expected = [
+            ("a", Activity::Working),
+            ("c", Activity::Unknown),
+            ("b", Activity::Unknown),
+        ];
+        assert_eq!(activities(&hub), shown(expected));
+        let problem = view(&hub).problem.clone().unwrap();
+        assert!(problem.starts_with("cannot tell which sessions ended"));
+    }
+
+    #[test]
+    fn a_session_that_speaks_after_a_look_has_not_ended() {
+        let sessions = MemorySessions::default();
+        let (hub, [a, ..]) = heard_from_three(watching(sessions.clone()));
+        hub.refresh_sessions();
+        let ended = ["c", "b", "a"].map(|id| (id, Activity::Ended));
+        assert_eq!(activities(&hub), shown(ended));
+        hub.say(&a, None, "Back".into()).unwrap();
+        let expected = [
+            ("a", Activity::Unknown),
+            ("c", Activity::Ended),
+            ("b", Activity::Ended),
+        ];
+        assert_eq!(activities(&hub), shown(expected));
+    }
+
+    #[test]
+    fn a_look_at_the_sessions_is_sent_only_if_something_shown_changed() {
+        let log = MemoryLog::default();
+        let sessions = MemorySessions::default();
+        let files = FileStore::new(MemoryStorage::default());
+        let watch = watching(sessions.clone());
+        let hub = Hub::open(log.clone(), files, now, Utc, no_repos(), watch, vec![]).unwrap();
+        let mut views = hub.subscribe().unwrap();
+        let mut looked = || {
+            hub.refresh_sessions();
+            let changed = views.has_changed().unwrap();
+            views.mark_unchanged();
+            changed
+        };
+        assert!(!looked());
+        let [a, b] = ["a", "b"].map(|id| running(id, "ludwig", Doing::Idle));
+        sessions.now_run(listed(vec![a.clone(), b.clone()]));
+        assert!(looked());
+        assert!(!looked());
+        sessions.now_run(listed(vec![b, a.clone()]));
+        assert!(!looked(), "only the order in which they are listed differs");
+        sessions.now_run(listed(vec![a]));
+        assert!(looked());
+        assert_eq!(log.read().unwrap(), [], "what runs is no fact");
+    }
+
+    /// Never answers until the test lets it, and says when it is asked.
+    struct SlowSessions(Mutex<(mpsc::Sender<()>, Receiver<()>)>);
+
+    impl Sessions for SlowSessions {
+        fn list(&self) -> Result<Listed, SessionsError> {
+            let (asked, answer) = &*self.0.lock().unwrap();
+            asked.send(()).unwrap();
+            answer.recv().unwrap();
+            Err(SessionsError("too late".into()))
+        }
+    }
+
+    #[test]
+    fn nothing_else_waits_while_claude_code_does_not_answer() {
+        let ((asked, was_asked), (answer, answered)) = (channel(), channel());
+        let sessions = SlowSessions(Mutex::new((asked, answered)));
+        let (hub, [a, ..]) = heard_from_three(watching(sessions));
+        std::thread::scope(|scope| {
+            scope.spawn(|| hub.refresh_sessions());
+            was_asked.recv().unwrap();
+            hub.say(&a, None, "Building".into()).unwrap();
+            hub.refresh();
+            assert_eq!(view(&hub).bus.history.len(), 1);
+            answer.send(()).unwrap();
+        });
+        let why = "cannot tell which sessions run: too late";
+        assert_eq!(view(&hub).problem.as_deref(), Some(why));
     }
 }
