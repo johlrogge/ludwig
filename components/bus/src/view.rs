@@ -9,20 +9,34 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Bus, Kind, MessageId, Place, RepoName, SessionId, State};
 
+/// `S` is what is told of a session: more than the bus knows, for the page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct View {
+pub struct View<S = Session> {
     /// Open items, oldest first.
     pub waiting: Vec<Item>,
     /// Open items that were put off, oldest first.
     pub later: Vec<Item>,
-    /// Most recently heard from first.
-    pub sessions: Vec<Session>,
+    /// From the bus, the most recently heard from first.
+    pub sessions: Vec<S>,
     /// Statuses and closed items, newest first.
     pub history: Vec<HistoryEntry>,
     /// Everything sent to a repo, newest first.
     pub messages: Vec<Message>,
     /// The repos heard from, most recent first.
     pub repos: Vec<RepoName>,
+}
+
+impl<S> View<S> {
+    pub fn with_sessions<T>(self, change: impl FnOnce(Vec<S>) -> Vec<T>) -> View<T> {
+        View {
+            waiting: self.waiting,
+            later: self.later,
+            sessions: change(self.sessions),
+            history: self.history,
+            messages: self.messages,
+            repos: self.repos,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -224,10 +238,14 @@ fn link(item: MessageId, n: usize, file: &Attachment) -> FileLink {
     }
 }
 
-/// A session is named after its repo, or its directory if the repo isn't known.
 fn name(place: &Place) -> String {
-    let repo = place.repo.as_ref().map(ToString::to_string);
-    repo.unwrap_or_else(|| last_part(&place.dir).to_owned())
+    session_name(place.repo.as_ref(), &place.dir)
+}
+
+/// A session is named after its repo, or its directory if the repo isn't known.
+pub fn session_name(repo: Option<&RepoName>, dir: &str) -> String {
+    let repo = repo.map(ToString::to_string);
+    repo.unwrap_or_else(|| last_part(dir).to_owned())
 }
 
 /// The last part of a directory; `/` has none and is its own name.

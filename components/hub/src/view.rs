@@ -9,12 +9,13 @@ use runner::{Run, RunId, TOTAL_MEMORY};
 use serde::Serialize;
 
 use crate::runs::{Known, Runs};
+use crate::sessions::{Activities, Session};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct View {
     #[serde(flatten)]
-    pub bus: bus::view::View,
+    pub bus: bus::view::View<Session>,
     /// The repos Ludwig starts sessions for, in the operator's order, and then others whose
     /// session still runs.
     pub managed: Vec<Managed>,
@@ -59,20 +60,27 @@ pub enum RunView {
 }
 
 impl View {
-    pub(crate) fn of<Z: TimeZone>(bus: &Bus, runs: &Runs, zone: &Z) -> Self
+    pub(crate) fn of<Z: TimeZone>(bus: &Bus, runs: &Runs, activities: &Activities, zone: &Z) -> Self
     where
         Z::Offset: Display,
     {
+        let problems: Vec<_> = runs.problems().chain(activities.problems()).collect();
         Self {
-            bus: bus.view(zone),
-            managed: runs.known.iter().map(|k| managed(k, zone)).collect(),
-            problem: runs.problem(),
+            bus: bus
+                .view(zone)
+                .with_sessions(|heard| activities.with(heard, bus)),
+            managed: runs
+                .known
+                .iter()
+                .map(|k| managed(k, &runs.ludwig, zone))
+                .collect(),
+            problem: (!problems.is_empty()).then(|| problems.join("\n")),
             shared_limit: TOTAL_MEMORY.to_string(),
         }
     }
 }
 
-fn managed<Z: TimeZone>(known: &Known, zone: &Z) -> Managed
+fn managed<Z: TimeZone>(known: &Known, ludwig: &str, zone: &Z) -> Managed
 where
     Z::Offset: Display,
 {
@@ -89,11 +97,13 @@ where
         limit: limit.map_or_else(String::new, ToString::to_string),
         listed: listed.is_some(),
         stale: known.stale,
-        run: run.map_or(RunView::Unknown, |run| run_view(&known.name, run, zone)),
+        run: run.map_or(RunView::Unknown, |run| {
+            run_view(&known.name, run, ludwig, zone)
+        }),
     }
 }
 
-fn run_view<Z: TimeZone>(repo: &RepoName, run: &Run, zone: &Z) -> RunView
+fn run_view<Z: TimeZone>(repo: &RepoName, run: &Run, ludwig: &str, zone: &Z) -> RunView
 where
     Z::Offset: Display,
 {
@@ -106,7 +116,7 @@ where
             since: show_time(*since, zone),
             memory: usage.memory.rounded().to_string(),
             processes: usage.processes,
-            join: format!("ludwig join {}", quoted(repo)),
+            join: format!("{} join {}", quoted(ludwig), quoted(&repo.to_string())),
         },
         Run::LeftBehind { processes } => RunView::LeftBehind {
             processes: *processes,
@@ -118,12 +128,11 @@ where
     }
 }
 
-/// The name as one word in a shell.
-fn quoted(repo: &RepoName) -> String {
-    let name = repo.to_string();
-    let plain = |c: char| c.is_alphanumeric() || "-_.".contains(c);
+/// A name or a path as one word in a shell.
+fn quoted(name: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "-_./".contains(c);
     if name.chars().all(plain) && !name.starts_with('-') {
-        return name;
+        return name.to_owned();
     }
     format!("'{}'", name.replace('\'', r"'\''"))
 }
@@ -136,10 +145,14 @@ mod tests {
     fn a_name_is_one_word_in_the_command_to_join() {
         for (name, word) in [
             ("utsikt", "utsikt"),
+            (
+                "/projects/ludwig/target/debug/ludwig",
+                "/projects/ludwig/target/debug/ludwig",
+            ),
             ("my repo", "'my repo'"),
             ("it's; ls", r"'it'\''s; ls'"),
         ] {
-            assert_eq!(quoted(&name.parse().unwrap()), word);
+            assert_eq!(quoted(name), word);
         }
     }
 }

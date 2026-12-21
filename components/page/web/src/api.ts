@@ -33,7 +33,7 @@ export interface View {
   readonly waiting: readonly Item[];
   /** Open items that were put off, oldest first. */
   readonly later: readonly Item[];
-  /** Most recently heard from first. */
+  /** Every session that runs or was heard from: running ones first, then most recent. */
   readonly sessions: readonly Session[];
   /** Statuses and closed items, newest first. */
   readonly history: readonly HistoryEntry[];
@@ -147,13 +147,32 @@ export interface Session {
   /** Its repo's name; the same for all the repo's worktrees. */
   readonly name: string;
   readonly dir: string;
-  /** When it was last heard from, ready to show. */
-  readonly lastSeen: string;
+  /** When it was last heard from, ready to show, or null if it never was. */
+  readonly lastSeen: string | null;
   /** Its latest status text, or null before the first. */
   readonly status: string | null;
   /** How many of its items are in `waiting`. */
   readonly waiting: number;
+  readonly activity: Activity;
 }
+
+/** What a session does now, as Claude Code tells it. */
+export type Activity =
+  | { readonly state: "working" }
+  /** It is stuck until the operator does something in its terminal. */
+  | {
+    readonly state: "waiting";
+    /** What it waits for, or null if that isn't told. */
+    readonly for: string | null;
+  }
+  | { readonly state: "idle" }
+  | { readonly state: "ended" }
+  /** Whether it runs, or what it does, can't be told now. */
+  | {
+    readonly state: "unknown";
+    /** Whether it ran at the last look that succeeded. False if there was none. */
+    readonly ran: boolean;
+  };
 
 export interface HistoryEntry {
   readonly kind: "status" | "question" | "document";

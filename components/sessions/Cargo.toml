@@ -1,0 +1,20 @@
+[package]
+name = "sessions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Which Claude Code sessions run now, and what they do"
+
+[dependencies]
+bus.workspace = true
+program.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

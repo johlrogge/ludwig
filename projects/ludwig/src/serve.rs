@@ -1,19 +1,24 @@
 use std::error::Error;
+use std::ffi::OsStr;
 use std::net::Ipv4Addr;
+use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use bus::MessageId;
+use bus::{MessageId, RepoName};
 use chrono::{Local, Utc};
 use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
 use ipc::{Inbox, Reply, Request, Responder, RunNow, Sent, Server};
+use repos::NameError;
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
+use sessions::{ClaudeCode, Watch};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
+use tokio::task::{JoinError, JoinHandle};
 use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
@@ -23,8 +28,14 @@ const DEFAULT_PORT: u16 = 5839;
 /// How long open connections may delay a shutdown.
 const GRACE: Duration = Duration::from_secs(2);
 
-/// How often the hub looks at what runs.
+/// How often the hub looks at what it runs, and at what every session does. The second
+/// costs a tenth of a second of processor time.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
+const SESSIONS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long a look may take before the page says that nothing is known. The programs it asks
+/// have limits of their own, but a disk that doesn't answer has none.
+const OVERDUE: Duration = Duration::from_secs(12);
 
 /// The web page's port on 127.0.0.1, 5839 unless given
 #[derive(Debug, Clone, Arg)]
@@ -38,7 +49,7 @@ pub fn serve(port: Port, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         .enable_all()
         .build()?;
     let ended = runtime.block_on(run(port.0.unwrap_or(DEFAULT_PORT), ctx));
-    // A thread that waits for systemd has nothing left to do here.
+    // A thread that waits for systemd or Claude Code has nothing left to do here.
     runtime.shutdown_background();
     ended
 }
@@ -48,8 +59,10 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let data_dir = ctx.paths.data_dir()?;
     let log = FileLog::open(&data_dir)?;
     let files = FileStore::new(DirStorage::open(&data_dir)?);
-    let (runner, problems) = runner(ctx)?;
-    let hub = Hub::open(log, files, Utc::now, Local, runner, problems)?;
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let (runner, problems) = runner(ctx, &path)?;
+    let watch = Watch::new(ClaudeCode::find(&path), repo_in);
+    let hub = Hub::open(log, files, Utc::now, Local, runner, watch, problems)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -76,7 +89,10 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     });
     let web = tokio::spawn(web.into_future());
 
-    let looks = tokio::spawn(look_again_and_again(hub.clone()));
+    let looks = [
+        tokio::spawn(look_at_runs(hub.clone())),
+        tokio::spawn(look_at_sessions(hub.clone())),
+    ];
 
     println!("Ludwig is at http://127.0.0.1:{port}/");
     tokio::select! {
@@ -87,7 +103,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 
     // Closing the hub ends the event streams, which would otherwise never finish. A
     // connection that is still open after the grace period is dropped.
-    looks.abort();
+    looks.iter().for_each(JoinHandle::abort);
     stop_ipc.stop();
     hub.close();
     drop(stop_web);
@@ -98,7 +114,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 }
 
 /// What starts the sessions, and what stands in its way. The rest works without it.
-fn runner(ctx: &Ctx) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
+fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
     let file = ctx.paths.repos_file()?;
     let in_file = |why: String| format!("{}: {why}", file.display());
     let (repos, mut problems) = match repos::read(&file, ctx.paths.home()) {
@@ -108,26 +124,71 @@ fn runner(ctx: &Ctx) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
         }
         Err(e) => (Vec::new(), vec![in_file(e.to_string())]),
     };
-    let programs = Programs::find(&std::env::var_os("PATH").unwrap_or_default());
+    let programs = Programs::find(path);
     if !repos.is_empty() {
         problems.extend(programs.problem());
     }
     let units = SystemdUnits::new(programs, ctx.paths.instance()?)?;
-    Ok((Runner::new(repos, units), problems))
+    let runner = Runner::new(repos, units).joined_with(std::env::current_exe()?);
+    Ok((runner, problems))
 }
 
-async fn look_again_and_again(hub: Hub) {
+async fn look_at_runs(hub: Hub) {
     let mut ticks = tokio::time::interval(LOOK_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
         ticks.tick().await;
-        let hub = hub.clone();
-        // It fails only if a look panicked, and then the next one does too.
-        if tokio::task::spawn_blocking(move || hub.refresh())
-            .await
-            .is_err()
-        {
+        let given_up = Hub::give_up_refresh;
+        if look(&hub, OVERDUE, Hub::refresh, given_up).await.is_err() {
             return;
+        }
+    }
+}
+
+/// Only while somebody has the page open: nothing else needs it.
+async fn look_at_sessions(hub: Hub) {
+    loop {
+        hub.watched().await;
+        let given_up = Hub::give_up_refresh_sessions;
+        let looked = look(&hub, OVERDUE, Hub::refresh_sessions, given_up).await;
+        if looked.is_err() {
+            return;
+        }
+        tokio::time::sleep(SESSIONS_INTERVAL).await;
+    }
+}
+
+/// One look, which is given up when it takes longer than the limit, whatever it waits for.
+/// There is no next one until it has ended: that would wait for the same. An error means
+/// that it panicked, and then the next one does too.
+async fn look(
+    hub: &Hub,
+    limit: Duration,
+    look: fn(&Hub),
+    give_up: fn(&Hub),
+) -> Result<(), JoinError> {
+    let mut looking = tokio::task::spawn_blocking({
+        let hub = hub.clone();
+        move || look(&hub)
+    });
+    match tokio::time::timeout(limit, &mut looking).await {
+        Ok(looked) => looked,
+        Err(_) => {
+            give_up(hub);
+            looking.await
+        }
+    }
+}
+
+/// `None` if the directory has no name that can be a repo's.
+fn repo_in(dir: &Path) -> Result<Option<RepoName>, String> {
+    match repos::repo_of(dir) {
+        Ok(name) => Ok(Some(name)),
+        Err(NameError::NoName(_)) => Ok(None),
+        Err(error) => {
+            // The page shows one problem a line.
+            let error = error.to_string();
+            Err(error.lines().next().unwrap_or_default().to_owned())
         }
     }
 }
@@ -225,8 +286,13 @@ mod tests {
     use ipc::Client;
     use repos::{Bytes, Repo};
     use runner::{Conversation, Found, MemoryUnits, RunId, Units, UnitsError, Usage};
+    use sessions::MemorySessions;
     use std::sync::Mutex;
-    use std::sync::mpsc::{Receiver, channel};
+    use std::sync::mpsc::{self, Receiver, channel};
+
+    fn no_sessions() -> Watch {
+        Watch::new(MemorySessions::default(), |_| Ok(None))
+    }
 
     #[test]
     fn requests_reach_the_hub() {
@@ -237,6 +303,7 @@ mod tests {
             now,
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
             vec![],
         )
         .unwrap();
@@ -304,6 +371,7 @@ mod tests {
             now,
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
             vec![],
         )
         .unwrap();
@@ -393,6 +461,7 @@ mod tests {
             now,
             Utc,
             Runner::new(vec![repo], units.clone()),
+            no_sessions(),
             vec![],
         )
         .unwrap();
@@ -438,6 +507,78 @@ mod tests {
         assert_eq!(now(), refused("no systemd"));
     }
 
+    /// Its first list takes until the test lets it, and says when it is asked.
+    struct SlowOnce(Mutex<Option<(mpsc::Sender<()>, Receiver<()>)>>);
+
+    impl sessions::Sessions for SlowOnce {
+        fn list(&self) -> Result<sessions::Listed, sessions::SessionsError> {
+            if let Some((asked, go_on)) = self.0.lock().unwrap().take() {
+                asked.send(()).unwrap();
+                go_on.recv().unwrap();
+            }
+            Ok(sessions::Listed::default())
+        }
+    }
+
+    #[tokio::test]
+    async fn an_overdue_look_is_given_up_and_the_next_one_counts() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let ((asked, was_asked), (go_on, wait)) = (channel(), channel());
+        let slow = SlowOnce(Mutex::new(Some((asked, wait))));
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
+            Watch::new(slow, |_| Ok(None)),
+            vec![],
+        )
+        .unwrap();
+        let mut views = hub.subscribe().unwrap();
+        let give_up = Hub::give_up_refresh_sessions;
+        let looking = tokio::spawn({
+            let hub = hub.clone();
+            async move { look(&hub, Duration::ZERO, Hub::refresh_sessions, give_up).await }
+        });
+        views.changed().await.unwrap();
+        let problem = |hub: &Hub| hub.subscribe().unwrap().borrow().problem.clone();
+        assert!(problem(&hub).unwrap().contains("too long"));
+        was_asked.recv().unwrap();
+        go_on.send(()).unwrap();
+        looking.await.unwrap().unwrap();
+        assert!(problem(&hub).is_some(), "what it found is too old");
+        let long = Duration::from_secs(600);
+        look(&hub, long, Hub::refresh_sessions, give_up)
+            .await
+            .unwrap();
+        assert_eq!(problem(&hub), None);
+    }
+
+    #[tokio::test]
+    async fn the_sessions_wait_for_somebody_to_look() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
+            vec![],
+        )
+        .unwrap();
+        let is_watched = async || {
+            let watched = tokio::time::timeout(Duration::ZERO, hub.watched());
+            watched.await.is_ok()
+        };
+        assert!(!is_watched().await);
+        let page = hub.subscribe();
+        assert!(is_watched().await);
+        drop(page);
+        assert!(!is_watched().await);
+    }
+
     /// A start takes until the test lets it.
     struct SlowStart(MemoryUnits, Mutex<Receiver<()>>);
 
@@ -477,6 +618,7 @@ mod tests {
             now,
             Utc,
             Runner::new(vec![repo], units),
+            no_sessions(),
             vec![],
         )
         .unwrap();

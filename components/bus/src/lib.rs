@@ -556,6 +556,11 @@ impl Bus {
         self.sessions.iter().find(|s| s.id == *id)
     }
 
+    /// When a session was last heard from, if it ever was.
+    pub fn last_seen(&self, session: &SessionId) -> Option<DateTime<Utc>> {
+        self.session(session).map(|session| session.last_seen)
+    }
+
     /// What the page shows, with times in `zone`.
     pub fn view<Z: TimeZone>(&self, zone: &Z) -> View
     where

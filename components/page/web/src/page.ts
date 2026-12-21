@@ -1,6 +1,7 @@
 // The page as a view of its state. Everything from the daemon is shown as it came.
 
 import type {
+  Activity,
   FileLink,
   HistoryEntry,
   Item,
@@ -110,7 +111,7 @@ export function page(state: State): Screen {
           write(state.outgoing, state.view),
           ...repos(state, state.view),
           ...later(state, state.view),
-          sessions(state.view),
+          sessions(state, state.view),
           messages(state, state.view),
           history(state.view),
         ],
@@ -343,7 +344,7 @@ function runState(run: Run, limit: string): View<Action>[] {
         h(
           "p",
           { class: "join" },
-          "Join it in a terminal: ",
+          "Join it in any terminal: ",
           h("span", { class: "command" }, run.join),
         ),
       ];
@@ -558,24 +559,57 @@ function fileLink({ name, url, kind }: FileLink): View<Action> {
   );
 }
 
-function sessions({ sessions }: Data): View<Action> {
+function sessions({ unfolded }: State, { sessions }: Data): View<Action> {
+  const listed = sessions.filter(mayRun);
+  const folded = sessions.filter((session) => !mayRun(session));
+  const allEnded = folded.every(({ activity }) => activity.state === "ended");
   return h(
     "section",
     { key: "sessions", class: "sessions", "aria-labelledby": "sessions" },
     h("h2", { id: "sessions" }, "Sessions"),
-    sessions.length === 0
-      ? h("p", { class: "empty" }, "No sessions yet.")
-      : h("ul", {}, sessions.map(session)),
+    listed.length === 0
+      ? h(
+        "p",
+        { class: "empty" },
+        allEnded ? "No session runs." : "Not known which sessions run.",
+      )
+      : h("ul", {}, listed.map(session)),
+    folded.length === 0 ? null : h(
+      "details",
+      {
+        open: unfolded,
+        on: {
+          toggle: ({ currentTarget }) => ({
+            type: "unfolded",
+            open: currentTarget.open,
+          }),
+        },
+      },
+      h(
+        "summary",
+        {},
+        `${allEnded ? "Ended" : "Not known to run"}: ${folded.length}`,
+      ),
+      h("ul", {}, folded.map(session)),
+    ),
   );
 }
 
+/** It runs, or did when that was last known. */
+function mayRun({ activity }: Session): boolean {
+  return activity.state === "unknown"
+    ? activity.ran
+    : activity.state !== "ended";
+}
+
 function session(
-  { id, name, dir, lastSeen, status, waiting }: Session,
+  { id, name, dir, lastSeen, status, waiting, activity }: Session,
 ): View<Action> {
   return h(
     "li",
     { key: id },
-    byline(name, lastSeen),
+    byline(name, lastSeen ?? "Never wrote to Ludwig"),
+    doing(activity),
     status === null
       ? h("p", { class: "empty" }, "No status yet")
       : h("p", { class: "text" }, status),
@@ -584,6 +618,32 @@ function session(
       ? null
       : h("p", { class: "count" }, `Waiting for you: ${waiting}`),
   );
+}
+
+function doing(activity: Activity): View<Action> {
+  switch (activity.state) {
+    case "working":
+      return h("p", {}, "Working");
+    case "waiting":
+      return h(
+        "p",
+        { class: "stuck" },
+        "Stuck until you go to its terminal",
+        activity.for === null ? null : `: ${activity.for}`,
+      );
+    case "idle":
+      return h("p", {}, "Idle");
+    case "ended":
+      return h("p", {}, "Ended");
+    case "unknown":
+      return h(
+        "p",
+        { class: "doubt" },
+        activity.ran
+          ? "It ran at the last look. Not known what it does now"
+          : "Not known whether it runs",
+      );
+  }
 }
 
 function messages(state: State, { messages }: Data): View<Action> {

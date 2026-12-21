@@ -1,12 +1,16 @@
 //! Which repo a directory is in.
 
-use std::ffi::OsStr;
 use std::io;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use bus::RepoName;
+use program::{CallError, call};
+
+/// It takes milliseconds, unless the directory is on a disk that doesn't answer.
+const ANSWER_LIMIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, thiserror::Error)]
 pub enum NameError {
@@ -21,21 +25,16 @@ pub enum NameError {
 /// The repo's name, the same for all its worktrees and subdirectories. Outside git, the
 /// directory's own name.
 pub fn repo_of(dir: &Path) -> Result<RepoName, NameError> {
-    let output = git_in(dir)
-        .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    let mut git = git_in(dir);
+    git.args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         // Git's messages are matched below.
-        .env("LC_ALL", "C")
-        .output()
-        .map_err(NameError::NoGit)?;
-    let name = if output.status.success() {
-        let git_dir = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-        name_from(Path::new(OsStr::from_bytes(git_dir)))
-    } else {
-        let why = String::from_utf8_lossy(&output.stderr);
-        if !is_outside_git(&why) {
-            return Err(NameError::Git(why.trim().to_owned()));
-        }
-        last_part(dir)
+        .env("LC_ALL", "C");
+    let name = match call(&mut git, ANSWER_LIMIT) {
+        Ok(printed) => name_from(Path::new(printed.strip_suffix('\n').unwrap_or(&printed))),
+        Err(CallError::Failed { why, .. }) if is_outside_git(&why) => last_part(dir),
+        Err(CallError::Failed { why, .. }) => return Err(NameError::Git(why)),
+        Err(CallError::NotRun { cause, .. }) => return Err(NameError::NoGit(cause)),
+        Err(e @ CallError::TimedOut { .. }) => return Err(NameError::Git(e.to_string())),
     };
     name.parse().map_err(|_| NameError::NoName(dir.to_owned()))
 }
@@ -44,7 +43,8 @@ pub fn repo_of(dir: &Path) -> Result<RepoName, NameError> {
 /// repo to use, and that would go before the directory.
 fn git_in(dir: &Path) -> Command {
     let mut git = Command::new("git");
-    git.current_dir(dir);
+    // Git enters it, and not the process that starts git: that one could hang for good.
+    git.arg("-C").arg(dir);
     let inherited = std::env::vars_os().map(|(name, _)| name);
     for name in inherited.filter(|name| name.as_bytes().starts_with(b"GIT_")) {
         git.env_remove(name);
