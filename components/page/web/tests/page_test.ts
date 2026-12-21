@@ -78,7 +78,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Join it in any terminal: ludwig join old",
       "Not on the list of repos any more, so it can't be started.",
     ],
-    ["mdma 21 Dec 12:04", "Which port?"],
+    ["mdma (not verified) 21 Dec 12:04", "Which port?"],
     [
       "ludwig 21 Dec 12:11",
       "Working",
@@ -111,7 +111,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Start with the README",
     ],
     [
-      "repo mdma to repo ludwig 21 Dec 12:09",
+      "repo mdma (not verified) to repo ludwig 21 Dec 12:09",
       "Which version runs?",
       "repo ludwig 21 Dec 12:11",
       "0.1.0",
@@ -199,7 +199,7 @@ Deno.test("a lost connection shows, and nothing claims to be current", () => {
 
 Deno.test("a repo called You doesn't look like the operator", () => {
   const bylines = (party: string | null) => {
-    const reply = { from: party, at: "12:01", text: "Yes" };
+    const reply = { from: party, at: "12:01", text: "Yes", proven: true };
     const sent = sample.messages.slice(0, 1).map((message) => ({
       ...message,
       from: party,
@@ -217,6 +217,22 @@ Deno.test("a repo called You doesn't look like the operator", () => {
     "repo You to repo utsikt 12:00",
     "repo You 12:01",
   ]);
+});
+
+Deno.test("who it is from is marked where nothing proves it, and only there", () => {
+  const marks = (proven: boolean) => {
+    const item = (id: number) => ({ ...question(id), proven });
+    const [message] = sample.messages.filter(({ reply }) => reply);
+    assert.ok(message?.reply);
+    const reply = { ...message.reply, proven };
+    const { root } = open(arrived({
+      ...withItems([item(1)], [item(2)]),
+      messages: [{ ...message, proven, reply }],
+    }));
+    return root.text.split("(not verified)").length - 1;
+  };
+  assert.equal(marks(true), 0);
+  assert.equal(marks(false), 4);
 });
 
 /** The sample with sessions that do this, called "0", "1" and so on. */

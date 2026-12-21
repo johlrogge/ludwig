@@ -122,7 +122,13 @@ h2 {
   font-weight: 600;
 }
 
+/* Calm: it is so for every session that the operator opens himself. */
+.claimed {
+  font-weight: 400;
+}
+
 .at,
+.claimed,
 .dir,
 .empty,
 .hint,
@@ -132,6 +138,7 @@ h2 {
 }
 
 .at,
+.claimed,
 .dir,
 .hint,
 .note,

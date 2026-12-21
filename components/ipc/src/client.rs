@@ -1,13 +1,13 @@
 use std::time::Duration;
 
 use attachment::File;
-use bus::{Answer, MessageId, RepoName, Sender};
+use bus::{Answer, Incoming, MessageId, RepoName, Sender};
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
 use nng::{Error, Protocol, Socket};
 use runner::{Conversation, RunId};
 
-use crate::{Inbox, MAX_MESSAGE, Reply, Request, RunNow, Sent};
+use crate::{Call, Command, MAX_MESSAGE, Reply, Request, RunNow, Sent, UNREADABLE};
 
 /// Most replies are immediate, so this only bounds a daemon that hangs.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,6 +33,11 @@ pub enum ClientError {
     TooLarge,
     #[error("{0}")]
     Refused(String),
+    #[error(
+        "the ludwig daemon is another version than this command, so nothing was done; the \
+         operator restarts it to put the new version to use. It said: {0}"
+    )]
+    OtherVersion(String),
     #[error("the ludwig daemon sent an unexpected reply: {0}")]
     Unexpected(String),
 }
@@ -57,7 +62,7 @@ impl Client {
         text: String,
     ) -> Result<Sent, ClientError> {
         let to_repo = to.is_some();
-        sent(to_repo, self.request(&Request::Say { sender, to, text })?)
+        sent(to_repo, self.request(sender, Request::Say { to, text })?)
     }
 
     /// To the operator, unless `to` names a repo.
@@ -69,13 +74,8 @@ impl Client {
         files: Vec<File>,
     ) -> Result<Sent, ClientError> {
         let to_repo = to.is_some();
-        let request = Request::Ask {
-            sender,
-            to,
-            text,
-            files,
-        };
-        sent(to_repo, self.request(&request)?)
+        let request = Request::Ask { to, text, files };
+        sent(to_repo, self.request(sender, request)?)
     }
 
     pub fn show(
@@ -84,12 +84,7 @@ impl Client {
         text: String,
         files: Vec<File>,
     ) -> Result<MessageId, ClientError> {
-        let request = Request::Show {
-            sender,
-            text,
-            files,
-        };
-        match self.request(&request)? {
+        match self.request(sender, Request::Show { text, files })? {
             Reply::Posted(id) => Ok(id),
             other => Err(unexpected(other)),
         }
@@ -97,32 +92,41 @@ impl Client {
 
     /// Say that the session is there.
     pub fn arrive(&self, sender: Sender) -> Result<(), ClientError> {
-        done(self.request(&Request::Arrive(sender))?)
+        done(self.request(sender, Request::Arrive)?)
     }
 
-    /// The next message to the repo, if there is one. The session that got it
+    /// The next message to the sender's repo, if there is one. The session that got it
     /// [takes](Self::take) it once it has printed it.
-    pub fn next_message(&self, repo: RepoName) -> Result<Inbox, ClientError> {
-        inbox(self.request(&Request::NextMessage(repo))?)
+    pub fn next_message(&self, sender: Sender) -> Result<Option<Incoming>, ClientError> {
+        let messages = inbox(self.request(sender, Request::NextMessage)?)?;
+        Ok(messages.into_iter().next())
     }
 
     pub fn take(&self, sender: Sender, message: MessageId) -> Result<(), ClientError> {
-        done(self.request(&Request::Take { sender, message })?)
+        done(self.request(sender, Request::Take(message))?)
     }
 
-    /// What the repo took but still has to answer.
-    pub fn unanswered(&self, repo: RepoName) -> Result<Inbox, ClientError> {
-        inbox(self.request(&Request::Unanswered(repo))?)
+    /// What the sender's repo took but still has to answer.
+    pub fn unanswered(&self, sender: Sender) -> Result<Vec<Incoming>, ClientError> {
+        inbox(self.request(sender, Request::Unanswered)?)
     }
 
     /// Reply to a message to the sender's repo.
     pub fn reply(&self, sender: Sender, item: MessageId, text: String) -> Result<(), ClientError> {
-        done(self.request(&Request::Reply { sender, item, text })?)
+        done(self.request(sender, Request::Reply { item, text })?)
     }
 
-    /// Where a question or a document stands.
-    pub fn answer_to(&self, item: MessageId) -> Result<Answer, ClientError> {
-        match self.request(&Request::AnswerTo(item))? {
+    /// The files of a message to or from the sender's repo.
+    pub fn files(&self, sender: Sender, item: MessageId) -> Result<Vec<File>, ClientError> {
+        match self.request(sender, Request::Files(item))? {
+            Reply::Files(files) => Ok(files),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Where a question or a document of the sender's repo stands.
+    pub fn answer_to(&self, sender: Sender, item: MessageId) -> Result<Answer, ClientError> {
+        match self.request(sender, Request::AnswerTo(item))? {
             Reply::Answer(answer) => Ok(answer),
             other => Err(unexpected(other)),
         }
@@ -130,32 +134,34 @@ impl Client {
 
     /// Start the session of a repo on the operator's list.
     pub fn start(&self, repo: RepoName, conversation: Conversation) -> Result<(), ClientError> {
-        let request = Request::Start { repo, conversation };
-        done(self.request_within(SYSTEMD_TIMEOUT, &request)?)
+        done(self.command(Command::Start { repo, conversation })?)
     }
 
     /// Begin to end this run, and never a newer one. It is gone once [`run`](Self::run) says
     /// so.
     pub fn stop(&self, repo: RepoName, run: RunId) -> Result<(), ClientError> {
-        let request = Request::Stop { repo, run };
-        done(self.request_within(SYSTEMD_TIMEOUT, &request)?)
+        done(self.command(Command::Stop { repo, run })?)
     }
 
     /// What Ludwig runs for the repo now.
     pub fn run(&self, repo: RepoName) -> Result<RunNow, ClientError> {
-        match self.request_within(SYSTEMD_TIMEOUT, &Request::Run(repo))? {
+        match self.command(Command::Run(repo))? {
             Reply::Run(run) => Ok(run),
             other => Err(unexpected(other)),
         }
     }
 
-    fn request(&self, request: &Request) -> Result<Reply, ClientError> {
-        self.request_within(TIMEOUT, request)
+    fn request(&self, from: Sender, what: Request) -> Result<Reply, ClientError> {
+        self.call(TIMEOUT, &Call::Session { from, what })
     }
 
-    fn request_within(&self, limit: Duration, request: &Request) -> Result<Reply, ClientError> {
-        let request = serde_json::to_vec(request).expect("a request is plain data");
-        self.exchange(limit, &request)
+    fn command(&self, command: Command) -> Result<Reply, ClientError> {
+        self.call(SYSTEMD_TIMEOUT, &Call::Operator(command))
+    }
+
+    fn call(&self, limit: Duration, call: &Call) -> Result<Reply, ClientError> {
+        let call = serde_json::to_vec(call).expect("a call is plain data");
+        self.exchange(limit, &call)
     }
 
     pub(crate) fn exchange(&self, limit: Duration, request: &[u8]) -> Result<Reply, ClientError> {
@@ -204,7 +210,7 @@ fn done(reply: Reply) -> Result<(), ClientError> {
     }
 }
 
-fn inbox(reply: Reply) -> Result<Inbox, ClientError> {
+fn inbox(reply: Reply) -> Result<Vec<Incoming>, ClientError> {
     match reply {
         Reply::Inbox(inbox) => Ok(inbox),
         other => Err(unexpected(other)),
@@ -213,6 +219,7 @@ fn inbox(reply: Reply) -> Result<Inbox, ClientError> {
 
 fn unexpected(reply: Reply) -> ClientError {
     match reply {
+        Reply::Refused(why) if why.starts_with(UNREADABLE) => ClientError::OtherVersion(why),
         Reply::Refused(why) => ClientError::Refused(why),
         other => ClientError::Unexpected(format!("{other:?}")),
     }

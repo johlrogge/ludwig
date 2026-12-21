@@ -99,7 +99,7 @@ mod tests {
         assert!(app().parse(cli! { issues }).is_ok());
         assert!(app().parse(cli! { issues --all }).is_ok());
         assert!(app().parse(cli! { serve --port 6000 }).is_ok());
-        assert!(app().parse(cli! { answer 3 --no-wait }).is_ok());
+        assert!(app().parse(cli! { answer --session a 3 --no-wait }).is_ok());
         assert!(
             app()
                 .parse(cli! { say --session a "Building the page" })
@@ -122,6 +122,7 @@ mod tests {
         );
         assert!(app().parse(cli! { inbox --session a --no-wait }).is_ok());
         assert!(app().parse(cli! { inbox --session a --open }).is_ok());
+        assert!(app().parse(cli! { inbox --session a --save 7 }).is_ok());
         assert!(app().parse(cli! { reply --session a 3 "5839" }).is_ok());
         assert!(app().parse(cli! { start utsikt }).is_ok());
         assert!(app().parse(cli! { start utsikt --resume }).is_ok());

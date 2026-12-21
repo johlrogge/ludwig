@@ -5,13 +5,13 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use bus::{MessageId, RepoName};
+use bus::{Door, MessageId, RepoName, Speaker};
 use chrono::{Local, Utc};
 use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
-use ipc::{Inbox, Reply, Request, Responder, RunNow, Sent, Server};
+use ipc::{Call, Command, Reply, Request, Responder, RunNow, Sent, Server};
 use repos::NameError;
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
 use sessions::{ClaudeCode, Watch};
@@ -78,7 +78,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         let hub = hub.clone();
         move || {
             let _alive = ipc_alive;
-            ipc.run(|request, responder| respond(&hub, port, request, responder))
+            ipc.run(|call, responder| respond(&hub, &Door::Shared, call, responder))
         }
     });
 
@@ -193,59 +193,63 @@ fn repo_in(dir: &Path) -> Result<Option<RepoName>, String> {
     }
 }
 
-/// Every session's requests come through here, so what waits for systemd does that on a
+/// All calls through one door come through here, so what waits for systemd does that on a
 /// thread of its own.
-fn respond(hub: &Hub, port: u16, request: Request, responder: Responder) {
-    match request {
-        Request::Start { .. } | Request::Stop { .. } | Request::Run(_) => {
-            let hub = hub.clone();
-            thread::spawn(move || responder.reply(&reply(&hub, port, request)));
+fn respond(hub: &Hub, door: &Door, call: Call, responder: Responder) {
+    match call {
+        Call::Operator(_) => {
+            let (hub, door) = (hub.clone(), door.clone());
+            thread::spawn(move || responder.reply(&reply(&hub, &door, call)));
         }
-        _ => responder.reply(&reply(hub, port, request)),
+        Call::Session { .. } => responder.reply(&reply(hub, door, call)),
     }
 }
 
-/// `port` is where the page and the files are.
-fn reply(hub: &Hub, port: u16, request: Request) -> Reply {
-    let inbox = |messages| Reply::Inbox(Inbox { port, messages });
-    let reply = match request {
-        Request::Say { sender, to, text } => {
-            let to_repo = to.is_some();
-            hub.say(&sender, to, text).map(|id| sent(hub, to_repo, id))
-        }
-        Request::Ask {
-            sender,
-            to,
-            text,
-            files,
-        } => {
-            let to_repo = to.is_some();
-            let id = hub.ask(&sender, to, text, files);
-            id.map(|id| sent(hub, to_repo, id))
-        }
-        Request::Show {
-            sender,
-            text,
-            files,
-        } => hub.show(&sender, text, files).map(Reply::Posted),
-        Request::AnswerTo(item) => hub
-            .answer_to(item)
-            .map(Reply::Answer)
-            .map_err(HubError::from),
-        Request::Arrive(sender) => hub.arrive(&sender).map(|()| Reply::Done),
-        Request::NextMessage(repo) => Ok(inbox(hub.next_message(&repo).into_iter().collect())),
-        Request::Take { sender, message } => hub.take(&sender, message).map(|()| Reply::Done),
-        Request::Unanswered(repo) => Ok(inbox(hub.unanswered(&repo))),
-        Request::Reply { sender, item, text } => {
-            hub.reply_from(&sender, item, text).map(|()| Reply::Done)
-        }
-        Request::Start { repo, conversation } => {
-            hub.start(&repo, conversation).map(|()| Reply::Done)
-        }
-        Request::Stop { repo, run } => hub.stop(&repo, &run).map(|()| Reply::Done),
-        Request::Run(repo) => run_now(hub.run_of(&repo)).map(Reply::Run),
+/// The door decides first who speaks, whatever is asked.
+fn reply(hub: &Hub, door: &Door, call: Call) -> Reply {
+    let reply = match call {
+        Call::Session { from, what } => hub
+            .admit(door, from)
+            .and_then(|speaker| answer(hub, &speaker, what)),
+        Call::Operator(command) => door
+            .admit_operator()
+            .map_err(HubError::from)
+            .and_then(|()| obey(hub, command)),
     };
     reply.unwrap_or_else(refused)
+}
+
+fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubError> {
+    Ok(match request {
+        Request::Say { to, text } => {
+            let to_repo = to.is_some();
+            sent(hub, to_repo, hub.say(speaker, to, text)?)
+        }
+        Request::Ask { to, text, files } => {
+            let to_repo = to.is_some();
+            sent(hub, to_repo, hub.ask(speaker, to, text, files)?)
+        }
+        Request::Show { text, files } => Reply::Posted(hub.show(speaker, text, files)?),
+        Request::AnswerTo(item) => Reply::Answer(hub.answer_to(speaker, item)?),
+        Request::Arrive => done(hub.arrive(speaker)?),
+        Request::NextMessage => Reply::Inbox(hub.next_message(speaker).into_iter().collect()),
+        Request::Take(message) => done(hub.take(speaker, message)?),
+        Request::Unanswered => Reply::Inbox(hub.unanswered(speaker)),
+        Request::Reply { item, text } => done(hub.reply_from(speaker, item, text)?),
+        Request::Files(item) => Reply::Files(hub.files(speaker, item)?),
+    })
+}
+
+fn obey(hub: &Hub, command: Command) -> Result<Reply, HubError> {
+    Ok(match command {
+        Command::Start { repo, conversation } => done(hub.start(&repo, conversation)?),
+        Command::Stop { repo, run } => done(hub.stop(&repo, &run)?),
+        Command::Run(repo) => Reply::Run(run_now(hub.run_of(&repo))?),
+    })
+}
+
+fn done((): ()) -> Reply {
+    Reply::Done
 }
 
 fn run_now(run: Result<Run, HubError>) -> Result<RunNow, HubError> {
@@ -290,6 +294,11 @@ mod tests {
     use std::sync::Mutex;
     use std::sync::mpsc::{self, Receiver, channel};
 
+    fn call(from: &Sender, what: Request) -> Call {
+        let from = from.clone();
+        Call::Session { from, what }
+    }
+
     fn no_sessions() -> Watch {
         Watch::new(MemorySessions::default(), |_| Ok(None))
     }
@@ -313,51 +322,46 @@ mod tests {
             repo: "ludwig".parse().unwrap(),
         };
         let say = |text: &str| Request::Say {
-            sender: sender.clone(),
             to: None,
             text: text.into(),
         };
         let ask = Request::Ask {
-            sender: sender.clone(),
             to: None,
             text: "Merge?".into(),
             files: vec![],
         };
         let show = |contents: Vec<u8>| Request::Show {
-            sender: sender.clone(),
             text: String::new(),
             files: vec![File {
                 name: "a.md".into(),
                 contents,
             }],
         };
+        let send = |request| reply(&hub, &Door::Shared, call(&sender, request));
         let [first, second, third] = ["1", "2", "3"].map(|id| id.parse().unwrap());
 
-        assert_eq!(reply(&hub, 6000, say("Building")), Reply::Posted(first));
-        assert_eq!(reply(&hub, 6000, say("")), refused("the text is empty"));
-        assert_eq!(reply(&hub, 6000, ask), Reply::Posted(second));
+        assert_eq!(send(say("Building")), Reply::Posted(first));
+        assert_eq!(send(say("")), refused("the text is empty"));
+        assert_eq!(send(ask), Reply::Posted(second));
         assert_eq!(
-            reply(&hub, 6000, Request::AnswerTo(second)),
+            send(Request::AnswerTo(second)),
             Reply::Answer(Answer::Open { later: false })
         );
         hub.reply(second, "Yes".into()).unwrap();
         assert_eq!(
-            reply(&hub, 6000, Request::AnswerTo(second)),
+            send(Request::AnswerTo(second)),
             Reply::Answer(Answer::Closed {
                 reply: Some("Yes".into())
             })
         );
         assert_eq!(
-            reply(&hub, 6000, Request::AnswerTo(first)),
+            send(Request::AnswerTo(first)),
             refused("there is no question or document 1")
         );
 
+        assert_eq!(send(show(b"text".into())), Reply::Posted(third));
         assert_eq!(
-            reply(&hub, 6000, show(b"text".into())),
-            Reply::Posted(third)
-        );
-        assert_eq!(
-            reply(&hub, 6000, show(vec![b'a'; LIMIT + 1])),
+            send(show(vec![b'a'; LIMIT + 1])),
             refused("the files of one message may be at most 5 MB together")
         );
     }
@@ -381,65 +385,54 @@ mod tests {
             repo: name.parse().unwrap(),
         });
         let [one, two] = ["1", "2"].map(|id| id.parse().unwrap());
-        let send = |request| reply(&hub, 6000, request);
-        let inbox = |request| match send(request) {
-            Reply::Inbox(Inbox { port, messages }) => {
-                assert_eq!(port, 6000);
-                messages.iter().map(|m| m.id).collect::<Vec<_>>()
-            }
+        let send = |from: &Sender, request| reply(&hub, &Door::Shared, call(from, request));
+        let inbox = |request| match send(&b, request) {
+            Reply::Inbox(messages) => messages.iter().map(|m| m.id).collect::<Vec<_>>(),
             other => panic!("{other:?}"),
         };
 
-        let ask = send(Request::Ask {
-            sender: a.clone(),
+        let ask = Request::Ask {
             to: Some(b.repo.clone()),
             text: "Which port?".into(),
             files: vec![],
-        });
+        };
         let known_repos = vec![a.repo.clone()];
         assert_eq!(
-            ask,
+            send(&a, ask),
             Reply::Sent(Sent {
                 id: one,
                 known_repos
             })
         );
-        assert_eq!(send(Request::Arrive(b.clone())), Reply::Done);
-        let say = send(Request::Say {
-            sender: a.clone(),
+        assert_eq!(send(&b, Request::Arrive), Reply::Done);
+        let say = Request::Say {
             to: Some(b.repo.clone()),
             text: "Hi".into(),
-        });
+        };
         let known_repos = vec![a.repo.clone(), b.repo.clone()];
         assert_eq!(
-            say,
+            send(&a, say),
             Reply::Sent(Sent {
                 id: two,
                 known_repos
             })
         );
 
-        assert_eq!(inbox(Request::NextMessage(b.repo.clone())), [one]);
-        let take = Request::Take {
-            sender: b.clone(),
-            message: one,
-        };
-        assert_eq!(send(take), Reply::Done);
-        assert_eq!(inbox(Request::Unanswered(b.repo.clone())), [one]);
+        assert_eq!(inbox(Request::NextMessage), [one]);
+        assert_eq!(send(&b, Request::Take(one)), Reply::Done);
+        assert_eq!(inbox(Request::Unanswered), [one]);
         let answer = |sender: &Sender| {
-            send(Request::Reply {
-                sender: sender.clone(),
-                item: one,
-                text: "5839".into(),
-            })
+            let text = "5839".into();
+            send(sender, Request::Reply { item: one, text })
         };
         assert_eq!(answer(&a), refused("1 is not for a"));
         assert_eq!(answer(&b), Reply::Done);
-        assert_eq!(inbox(Request::Unanswered(b.repo.clone())), []);
+        assert_eq!(inbox(Request::Unanswered), []);
         assert_eq!(
-            send(Request::AnswerTo(one)),
+            send(&a, Request::AnswerTo(one)),
             Reply::Answer(Answer::Answered {
                 by: b.repo.clone(),
+                proven: false,
                 reply: "5839".into()
             })
         );
@@ -465,9 +458,9 @@ mod tests {
             vec![],
         )
         .unwrap();
-        let send = |request| reply(&hub, 6000, request);
+        let send = |command| reply(&hub, &Door::Shared, Call::Operator(command));
         let start = || {
-            send(Request::Start {
+            send(Command::Start {
                 repo: name.clone(),
                 conversation: Conversation::Latest,
             })
@@ -480,7 +473,7 @@ mod tests {
             processes: 14,
         };
         units.uses(&name, usage);
-        let now = || send(Request::Run(name.clone()));
+        let now = || send(Command::Run(name.clone()));
         let run = RunId("run-1".into());
         let running = RunNow::Running {
             run: run.clone(),
@@ -489,7 +482,7 @@ mod tests {
         };
         assert_eq!(now(), Reply::Run(running));
         let stop = |run: &RunId| {
-            send(Request::Stop {
+            send(Command::Stop {
                 repo: name.clone(),
                 run: run.clone(),
             })
@@ -501,7 +494,7 @@ mod tests {
         assert_eq!(stop(&run), refused("nothing runs for utsikt"));
         units.becomes(&name, Run::LeftBehind { processes: 2 });
         assert_eq!(now(), Reply::Run(RunNow::LeftBehind { processes: 2 }));
-        let unknown = send(Request::Run("mdma".parse().unwrap()));
+        let unknown = send(Command::Run("mdma".parse().unwrap()));
         assert_eq!(unknown, Reply::Run(RunNow::Nothing));
         units.fail(Some(UnitsError("no systemd".into())));
         assert_eq!(now(), refused("no systemd"));
@@ -626,18 +619,16 @@ mod tests {
         let stop = server.stopper();
         let client = || Client::new("inproc://slow-start");
         thread::scope(|scope| {
-            let serving = scope
-                .spawn(|| server.run(|request, responder| respond(&hub, 6000, request, responder)));
+            let serving = scope.spawn(|| {
+                server.run(|call, responder| respond(&hub, &Door::Shared, call, responder))
+            });
             let start = || client().start(sender.repo.clone(), Conversation::New);
             let (one, two) = (scope.spawn(start), scope.spawn(start));
             let ask = client().ask(sender.clone(), None, "Merge?".into(), vec![]);
             let question = ask.unwrap().id;
             let open = Answer::Open { later: false };
-            assert_eq!(client().answer_to(question).unwrap(), open);
-            assert_eq!(
-                client().next_message(sender.repo.clone()).unwrap().port,
-                6000
-            );
+            assert_eq!(client().answer_to(sender.clone(), question).unwrap(), open);
+            assert_eq!(client().next_message(sender.clone()).unwrap(), None);
             assert!(!one.is_finished() && !two.is_finished());
             go_on.send(()).unwrap();
             let started = [one, two].map(|start| start.join().unwrap().is_ok());

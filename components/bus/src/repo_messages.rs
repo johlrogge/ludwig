@@ -7,9 +7,8 @@ use attachment::Attachment;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::view::{FileLink, links};
 use crate::{
-    Answer, Bus, Fact, MessageId, Refusal, RepoName, Sender, SessionId, Source, Subject, Value,
+    Answer, Bus, Fact, MessageId, Refusal, RepoName, SessionId, Source, Speaker, Subject, Value,
     not_empty,
 };
 
@@ -29,18 +28,32 @@ pub(crate) enum Author {
     Operator,
     Session {
         id: SessionId,
-        /// Where the session worked when it sent the message.
-        repo: RepoName,
+        from: Origin,
         question: bool,
     },
+}
+
+/// Where a session worked when it sent something.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Origin {
+    pub repo: RepoName,
+    /// Whether that is proven, and not only what the session says.
+    pub proven: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct RepoReply {
     /// `None` for the operator.
-    pub from: Option<RepoName>,
+    pub from: Option<Origin>,
     pub at: DateTime<Utc>,
     pub text: String,
+}
+
+impl RepoReply {
+    /// The operator's own always is.
+    pub fn is_proven(&self) -> bool {
+        self.from.as_ref().is_none_or(|from| from.proven)
+    }
 }
 
 impl RepoMessage {
@@ -60,7 +73,15 @@ impl RepoMessage {
     pub fn sender(&self) -> Option<&RepoName> {
         match &self.from {
             Author::Operator => None,
-            Author::Session { repo, .. } => Some(repo),
+            Author::Session { from, .. } => Some(&from.repo),
+        }
+    }
+
+    /// Whether it is proven who sent it. The operator's own always is.
+    pub fn is_proven(&self) -> bool {
+        match &self.from {
+            Author::Operator => true,
+            Author::Session { from, .. } => from.proven,
         }
     }
 
@@ -81,8 +102,9 @@ impl RepoMessage {
                 None => Answer::Closed {
                     reply: Some(reply.text.clone()),
                 },
-                Some(by) => Answer::Answered {
-                    by,
+                Some(Origin { repo, proven }) => Answer::Answered {
+                    by: repo,
+                    proven,
                     reply: reply.text.clone(),
                 },
             },
@@ -106,8 +128,9 @@ impl RepoMessage {
         Incoming {
             id,
             from: self.sender().cloned(),
+            proven: self.is_proven(),
             text: self.text.clone(),
-            files: links(id, &self.files),
+            files: self.files.iter().map(|file| file.name.clone()).collect(),
             wants,
         }
     }
@@ -119,8 +142,11 @@ pub struct Incoming {
     pub id: MessageId,
     /// `None` for the operator.
     pub from: Option<RepoName>,
+    /// Whether that is proven, and not only what the sender says.
+    pub proven: bool,
     pub text: String,
-    pub files: Vec<FileLink>,
+    /// The names of its files, as they were given.
+    pub files: Vec<String>,
     pub wants: Wants,
 }
 
@@ -156,14 +182,14 @@ impl Bus {
     /// The facts that record that a session has got a message to its repo.
     pub fn take(
         &self,
-        sender: &Sender,
+        speaker: &Speaker,
         message: MessageId,
         now: DateTime<Utc>,
     ) -> Result<Vec<Fact>, Refusal> {
-        if self.message_for(&sender.repo, message)?.taken {
+        if self.message_for(speaker.repo(), message)?.taken {
             return Err(Refusal::AlreadyTaken(message));
         }
-        Ok(self.by_session(sender, [Value::Taken { message }], now))
+        Ok(self.by_session(speaker, [Value::Taken { message }], now))
     }
 
     /// The facts that record a session's reply to a message to its repo: an answer to a
@@ -171,13 +197,13 @@ impl Bus {
     /// it takes it too if nobody has.
     pub fn reply_from(
         &self,
-        sender: &Sender,
+        speaker: &Speaker,
         item: MessageId,
         text: String,
         now: DateTime<Utc>,
     ) -> Result<Vec<Fact>, Refusal> {
         let text = not_empty(text)?;
-        let message = self.message_for(&sender.repo, item)?;
+        let message = self.message_for(speaker.repo(), item)?;
         if matches!(
             message.from,
             Author::Session {
@@ -192,7 +218,7 @@ impl Bus {
         }
         let taken = (!message.taken).then_some(Value::Taken { message: item });
         let values = taken.into_iter().chain([Value::Reply { item, text }]);
-        Ok(self.by_session(sender, values, now))
+        Ok(self.by_session(speaker, values, now))
     }
 
     fn message_for(&self, repo: &RepoName, id: MessageId) -> Result<&RepoMessage, Refusal> {
@@ -208,15 +234,19 @@ impl Bus {
         }
     }
 
-    /// The messages to a repo that no session has taken, oldest first.
-    pub fn untaken(&self, repo: &RepoName) -> impl Iterator<Item = Incoming> {
-        incoming(&self.repo_messages, repo, |message| !message.taken)
+    /// The messages to the speaker's repo that no session has taken, oldest first.
+    pub fn untaken(&self, speaker: &Speaker) -> impl Iterator<Item = Incoming> {
+        incoming(&self.repo_messages, speaker.repo(), |message| {
+            !message.taken
+        })
     }
 
-    /// What a repo took but still has to answer, oldest first: questions, and messages
-    /// from the operator.
-    pub fn unanswered(&self, repo: &RepoName) -> impl Iterator<Item = Incoming> {
-        incoming(&self.repo_messages, repo, |m| m.taken && m.awaits_repo())
+    /// What the speaker's repo took but still has to answer, oldest first: questions, and
+    /// messages from the operator.
+    pub fn unanswered(&self, speaker: &Speaker) -> impl Iterator<Item = Incoming> {
+        incoming(&self.repo_messages, speaker.repo(), |m| {
+            m.taken && m.awaits_repo()
+        })
     }
 
     /// The repos that were ever heard from, most recent first.
@@ -239,6 +269,8 @@ fn incoming(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Door, Sender};
+    use attachment::{ContentHash, FileKind};
     use chrono::TimeZone;
 
     fn at(minute: u32) -> DateTime<Utc> {
@@ -250,12 +282,22 @@ mod tests {
     }
 
     /// A session of the repo with the same name.
-    fn of(name: &str) -> Sender {
-        Sender {
-            id: format!("session-{name}").parse().unwrap(),
-            dir: format!("/projects/{name}"),
-            repo: repo(name),
-        }
+    fn of(name: &str) -> Speaker {
+        through(&Door::Shared, name, name)
+    }
+
+    /// The same, through the repo's own door.
+    fn started(name: &str) -> Speaker {
+        through(&Door::Of(repo(name)), name, name)
+    }
+
+    fn through(door: &Door, session: &str, of: &str) -> Speaker {
+        let claim = Sender {
+            id: format!("session-{session}").parse().unwrap(),
+            dir: format!("/projects/{of}"),
+            repo: repo(of),
+        };
+        door.admit(claim, &Bus::default()).unwrap()
     }
 
     impl Bus {
@@ -277,17 +319,18 @@ mod tests {
         }
 
         fn untaken_ids(&self, to: &str) -> Vec<MessageId> {
-            self.untaken(&repo(to)).map(|m| m.id).collect()
+            self.untaken(&of(to)).map(|m| m.id).collect()
         }
 
         fn unanswered_ids(&self, to: &str) -> Vec<MessageId> {
-            self.unanswered(&repo(to)).map(|m| m.id).collect()
+            self.unanswered(&of(to)).map(|m| m.id).collect()
         }
     }
 
     fn answered(by: &str, reply: &str) -> Result<Answer, Refusal> {
         Ok(Answer::Answered {
             by: repo(by),
+            proven: false,
             reply: reply.into(),
         })
     }
@@ -352,7 +395,10 @@ mod tests {
     fn a_question_is_answered_by_the_repo_it_is_for_or_by_the_operator() {
         let mut bus = Bus::default();
         let (one, two) = (bus.asks("a", "b"), bus.asks("a", "b"));
-        assert_eq!(bus.answer_to(one), Ok(Answer::Open { later: false }));
+        assert_eq!(
+            bus.answer_to(&of("a"), one),
+            Ok(Answer::Open { later: false })
+        );
         for other in ["a", "c"] {
             assert_eq!(
                 bus.reply_from(&of(other), one, "80".into(), at(1)),
@@ -364,11 +410,11 @@ mod tests {
         }
         bus.apply(bus.reply_from(&of("b"), one, "5839".into(), at(1)).unwrap());
         bus.apply(bus.reply(two, "Mine".into(), at(1)).unwrap());
-        assert_eq!(bus.answer_to(one), answered("b", "5839"));
+        assert_eq!(bus.answer_to(&of("a"), one), answered("b", "5839"));
         let by_operator = Answer::Closed {
             reply: Some("Mine".into()),
         };
-        assert_eq!(bus.answer_to(two), Ok(by_operator));
+        assert_eq!(bus.answer_to(&of("a"), two), Ok(by_operator));
     }
 
     #[test]
@@ -384,7 +430,7 @@ mod tests {
         assert_eq!(bus.reply(id, "Late".into(), at(2)), refused);
         assert_eq!(bus.reply_from(&of("b"), id, "Late".into(), at(2)), refused);
         bus.apply(late.concat());
-        assert_eq!(bus.answer_to(id), answered("b", "First"));
+        assert_eq!(bus.answer_to(&of("a"), id), answered("b", "First"));
     }
 
     #[test]
@@ -418,7 +464,7 @@ mod tests {
     fn a_question_the_operator_answered_first_still_reaches_the_repo() {
         let mut bus = Bus::default();
         let id = bus.asks("a", "b");
-        let wants = |bus: &Bus| bus.untaken(&repo("b")).next().unwrap().wants;
+        let wants = |bus: &Bus| bus.untaken(&of("b")).next().unwrap().wants;
         assert_eq!(wants(&bus), Wants::Answer);
         bus.apply(bus.reply(id, "80".into(), at(1)).unwrap());
         assert_eq!(wants(&bus), Wants::Answered("80".into()));
@@ -430,10 +476,7 @@ mod tests {
     fn a_message_keeps_the_repo_it_was_sent_from() {
         let mut bus = Bus::default();
         bus.asks("a", "b");
-        let moved = Sender {
-            repo: repo("c"),
-            ..of("a")
-        };
+        let moved = through(&Door::Shared, "a", "c");
         bus.apply(bus.arrive(&moved, at(1)));
         assert_eq!(bus.view(&Utc).messages[0].from, Some(repo("a")));
         assert_eq!(bus.arrive(&moved, at(1)), [], "nothing new");
@@ -451,7 +494,7 @@ mod tests {
             bus.sent(bus.say(&b, None, "Building".into(), at(0))),
         ];
         let unknown = to_operator[1].next();
-        let reply = |by: &Sender, id| bus.reply_from(by, id, "x".into(), at(1));
+        let reply = |by: &Speaker, id| bus.reply_from(by, id, "x".into(), at(1));
 
         assert_eq!(
             bus.write_to(repo("b"), " ".into(), at(1)),
@@ -488,12 +531,110 @@ mod tests {
             Err(Refusal::OwnMessage(message))
         );
         for id in [status, message] {
-            assert_eq!(bus.answer_to(id), Err(Refusal::NotAQuestion(id)));
+            assert_eq!(bus.answer_to(&of("a"), id), Err(Refusal::NotAQuestion(id)));
         }
         for id in [question, status, message] {
             assert_eq!(bus.read(id, at(1)), Err(Refusal::ForARepo(id)));
             assert_eq!(bus.later(id, true, at(1)), Err(Refusal::ForARepo(id)));
             assert_eq!(bus.file(id, 0), Err(Refusal::UnknownFile(id)));
+        }
+    }
+
+    #[test]
+    fn what_came_through_a_repos_own_door_is_proven() {
+        for (speaks, proven) in [(started as fn(&str) -> Speaker, true), (of, false)] {
+            let mut bus = Bus::default();
+            let ask = bus.ask(&speaks("a"), Some(repo("b")), "?".into(), vec![], at(0));
+            let to_repo = bus.sent(ask);
+            bus.sent(bus.ask(&speaks("a"), None, "?".into(), vec![], at(0)));
+            assert_eq!(bus.untaken(&of("b")).next().unwrap().proven, proven);
+            bus.apply(
+                bus.reply_from(&speaks("b"), to_repo, "80".into(), at(1))
+                    .unwrap(),
+            );
+            let view = bus.view(&Utc);
+            assert_eq!(view.waiting[0].proven, proven);
+            assert_eq!(view.messages[0].proven, proven);
+            assert_eq!(view.messages[0].reply.as_ref().unwrap().proven, proven);
+            let answered = Answer::Answered {
+                by: repo("b"),
+                proven,
+                reply: "80".into(),
+            };
+            assert_eq!(bus.answer_to(&of("a"), to_repo), Ok(answered));
+        }
+    }
+
+    #[test]
+    fn what_the_operator_sends_is_never_in_doubt() {
+        let mut bus = Bus::default();
+        let question = bus.asks("a", "b");
+        bus.writes("b");
+        bus.apply(bus.reply(question, "80".into(), at(1)).unwrap());
+        let messages = bus.view(&Utc).messages;
+        assert!(messages[0].proven && !messages[1].proven);
+        assert!(messages[1].reply.as_ref().unwrap().proven);
+    }
+
+    #[test]
+    fn a_claim_does_not_rename_what_is_proven() {
+        let mut bus = Bus::default();
+        let question = bus.sent(bus.ask(&started("a"), None, "?".into(), vec![], at(0)));
+        let posing = through(&Door::Shared, "a", "c");
+        bus.apply(bus.arrive(&posing, at(1)));
+        let item = &bus.view(&Utc).waiting[0];
+        assert_eq!((&*item.item.session, item.proven), ("a", true));
+        assert!(bus.answer_to(&of("a"), question).is_ok());
+        assert!(bus.answer_to(&of("c"), question).is_err());
+    }
+
+    #[test]
+    fn an_answer_is_for_the_repo_that_asked() {
+        let mut bus = Bus::default();
+        let to_operator = bus.sent(bus.ask(&of("a"), None, "?".into(), vec![], at(0)));
+        for item in [bus.asks("a", "b"), to_operator] {
+            for other in ["b", "c"] {
+                let refused = Refusal::NotFrom {
+                    item,
+                    repo: repo(other),
+                };
+                assert_eq!(bus.answer_to(&of(other), item), Err(refused));
+            }
+            let another_session = through(&Door::Shared, "x", "a");
+            assert!(bus.answer_to(&another_session, item).is_ok());
+        }
+    }
+
+    #[test]
+    fn files_are_for_the_repos_that_a_message_is_from_and_to() {
+        let mut bus = Bus::default();
+        let file = Attachment {
+            name: "a.md".into(),
+            kind: FileKind::Text,
+            hash: ContentHash::of(b"a"),
+        };
+        let mut ask = |to| {
+            let files = vec![file.clone()];
+            bus.sent(bus.ask(&of("a"), to, "?".into(), files, at(0)))
+        };
+        let (to_repo, to_operator) = (ask(Some(repo("b"))), ask(None));
+        for (by, item, allowed) in [
+            ("a", to_repo, true),
+            ("b", to_repo, true),
+            ("c", to_repo, false),
+            ("a", to_operator, true),
+            ("b", to_operator, false),
+        ] {
+            let not_a_party = Refusal::NotAParty {
+                item,
+                repo: repo(by),
+            };
+            let expected = if allowed {
+                Ok(std::slice::from_ref(&file))
+            } else {
+                Err(not_a_party)
+            };
+            assert_eq!(bus.files(&of(by), item), expected, "{by} {item}");
         }
     }
 }

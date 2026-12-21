@@ -97,7 +97,10 @@ impl From<Files> for Vec<Attachment> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Source {
+    /// A session, by its own word: nothing proves which repo it is of.
     Session,
+    /// A session that Ludwig started, through the door that only its repo has.
+    Started,
     Operator,
 }
 
@@ -135,7 +138,8 @@ impl From<SessionId> for String {
     }
 }
 
-/// The session a message comes from, and where it is working.
+/// The session that a request says it comes from, and where it is working. A
+/// [`Door`](crate::Door) decides whether to believe it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sender {
     pub id: SessionId,
