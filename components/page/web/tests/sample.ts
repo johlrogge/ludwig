@@ -1,4 +1,4 @@
-import type { Item, Managed, Run, View } from "../src/api.ts";
+import type { Deck, Item, Managed, Run, Stage, View } from "../src/api.ts";
 import { type Action, init, type State, update } from "../src/state.ts";
 import json from "./view.json" with { type: "json" };
 
@@ -16,11 +16,18 @@ export const question = (id: number): Item => ({
   issue: null,
 });
 
-/** The sample with these items, and no messages or managed repos. */
+/** The sample with these items, and no messages, managed repos or decks. */
 export const withItems = (
   waiting: readonly Item[],
   later: readonly Item[] = [],
-): View => ({ ...sample, waiting, later, messages: [], managed: [] });
+): View => ({
+  ...sample,
+  waiting,
+  later,
+  messages: [],
+  managed: [],
+  decks: [],
+});
 
 export const running = (
   since: string,
@@ -56,3 +63,29 @@ export const withRuns = (
 /** The state after the actions, from the start. */
 export const after = (...actions: Action[]): State =>
   actions.reduce((state, action) => update(state, action).state, init.state);
+
+/** The sample where beacon's card for this issue is at this stage. */
+export const withStage = (issue: number, stage: Stage): View => ({
+  ...sample,
+  decks: sample.decks.map((deck) =>
+    deck.repo === "beacon" && deck.issues.state === "read"
+      ? {
+        ...deck,
+        issues: {
+          ...deck.issues,
+          cards: deck.issues.cards.map((card) =>
+            card.number === issue ? { ...card, stage } : card
+          ),
+        },
+      }
+      : deck
+  ),
+});
+
+/** The sample with only this deck, made from beacon's. */
+export const withDeck = (change: Partial<Deck>): View => ({
+  ...sample,
+  decks: sample.decks
+    .filter(({ repo }) => repo === "beacon")
+    .map((deck) => ({ ...deck, ...change })),
+});
