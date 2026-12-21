@@ -141,6 +141,12 @@ label {
   border-radius: 0.25rem;
 }
 
+.closed {
+  margin-bottom: 0.75rem;
+  padding: 0.75rem;
+  border: 1px solid var(--ask-line);
+  border-radius: 0.25rem;
+}
 [data-connection="lost"] .question {
   border-style: dashed;
 }

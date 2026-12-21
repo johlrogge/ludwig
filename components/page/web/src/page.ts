@@ -6,6 +6,7 @@ import {
   type Answer,
   answerTo,
   canSend,
+  type ClosedAnswer,
   type State,
 } from "./state.js";
 import { type EventOn, type View, viewsOf } from "./view.js";
@@ -77,6 +78,25 @@ function questions(state: State, { questions }: Data): View<Action> {
     questions.length === 0
       ? h("p", { class: "empty" }, NOTHING_WAITING[state.connection])
       : questions.map((q) => question(q, answerTo(state, q.id))),
+    state.closed.filter((c) => c.phase === "unsent").map(closedAnswer),
+  );
+}
+
+function closedAnswer({ question, asked, text }: ClosedAnswer): View<Action> {
+  return h(
+    "article",
+    { key: `closed-${question}`, class: "closed" },
+    h(
+      "p",
+      { class: "error", role: "alert" },
+      "This question has closed, and your text may not be the recorded answer. The history shows what was recorded.",
+    ),
+    h("p", { class: "text" }, asked),
+    h("p", { class: "text answer" }, text),
+    h("button", {
+      type: "button",
+      on: { click: { type: "dismiss", question } },
+    }, "Dismiss"),
   );
 }
 

@@ -10,6 +10,17 @@ export interface State {
   readonly connection: "connecting" | "live" | "lost";
   /** What is typed for each open question, by question id. */
   readonly answers: Readonly<Record<number, Answer>>;
+  /** Text typed for questions that closed before it was known to be recorded. */
+  readonly closed: readonly ClosedAnswer[];
+}
+
+export interface ClosedAnswer {
+  readonly question: number;
+  /** The question's text. */
+  readonly asked: string;
+  readonly text: string;
+  /** While "sending", the reply can still say that it was recorded. */
+  readonly phase: "sending" | "unsent";
 }
 
 export interface Answer {
@@ -33,7 +44,8 @@ export type Action =
     readonly type: "failed";
     readonly question: number;
     readonly error: string;
-  };
+  }
+  | { readonly type: "dismiss"; readonly question: number };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
@@ -42,7 +54,7 @@ export type Effect =
 const RECONNECT_MS = 3000;
 
 export const init: Step<State, Effect> = {
-  state: { view: null, connection: "connecting", answers: {} },
+  state: { view: null, connection: "connecting", answers: {}, closed: [] },
   effects: [{ type: "connect", delayMs: 0 }],
 };
 
@@ -65,6 +77,7 @@ export function update(state: State, action: Action): Step<State, Effect> {
         answers: Object.fromEntries(
           action.view.questions.map(({ id }) => [id, answerTo(state, id)]),
         ),
+        closed: [...state.closed, ...closedBy(state, action.view)],
       });
     case "disconnected":
       return {
@@ -85,19 +98,48 @@ export function update(state: State, action: Action): Step<State, Effect> {
       };
     }
     case "sent":
-      return still(withAnswer(state, action.question, { phase: "sent" }));
+      return still(withoutClosed(
+        withAnswer(state, action.question, { phase: "sent" }),
+        action.question,
+      ));
     case "failed":
-      return still(
-        withAnswer(state, action.question, {
+      return still({
+        ...withAnswer(state, action.question, {
           phase: "editing",
           error: action.error,
         }),
-      );
+        closed: state.closed.map((c) =>
+          c.question === action.question ? { ...c, phase: "unsent" } : c
+        ),
+      });
+    case "dismiss":
+      return still(withoutClosed(state, action.question));
   }
 }
 
 function still(state: State): Step<State, Effect> {
   return { state, effects: [] };
+}
+
+/** What was typed, but isn't known to be recorded, for questions the new view closes. */
+function closedBy({ view, answers }: State, next: View): ClosedAnswer[] {
+  const open = new Set(next.questions.map(({ id }) => id));
+  return (view?.questions ?? []).flatMap(({ id, text: asked }) => {
+    const { text, phase } = answers[id] ?? UNTOUCHED;
+    return open.has(id) || phase === "sent" || text.trim() === "" ? [] : [{
+      question: id,
+      asked,
+      text,
+      phase: phase === "sending" ? "sending" : "unsent",
+    }];
+  });
+}
+
+function withoutClosed(state: State, question: number): State {
+  return {
+    ...state,
+    closed: state.closed.filter((c) => c.question !== question),
+  };
 }
 
 /** Changes the answer to an open question; a closed question has none to change. */

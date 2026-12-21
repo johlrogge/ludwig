@@ -15,11 +15,13 @@ Joakim's tool for coordinating Claude Code work across his repos: a bus (agents 
 ## Layout
 
 - `components/`: libraries, one concept each.
-- `projects/`: binaries. `ludwig` is the CLI, and later the daemon.
+- `projects/`: binaries. `ludwig` is the daemon and the CLI.
 
 ## Commands
 
-Work goes through `just` recipes, the same for humans and agents: `just check`, `just test`, `just lint`, `just issues`. Outside the devenv shell: `devenv shell -- just check`. A new recurring task gets a recipe.
+Work goes through `just` recipes, the same for humans and agents: `just check`, `just test`, `just lint`, `just issues`, `just serve`. Outside the devenv shell: `devenv shell -- just check`. A new recurring task gets a recipe.
+
+`just serve` runs the daemon and its page; Joakim starts it. A session then uses `ludwig say "…"` for a status and `ludwig ask "…"` for a question he answers on the page. If the wait is cut off, `ludwig answer <id>` resumes it.
 
 Tools are added to `devenv.nix`, never installed imperatively.
 

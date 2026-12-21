@@ -4,7 +4,10 @@
 // GET  /events   server-sent events: `event: view`, `data: <View as JSON>`.
 //                One on connect, then one after every change.
 // POST /answers  body: AnswerRequest as JSON. 204 when recorded; otherwise
-//                400, 403, 404 or 409 with ErrorResponse as JSON.
+//                400, 403, 404, 409 or 500 (the log could not be written) with
+//                ErrorResponse as JSON.
+//
+// While the daemon shuts down, /events answers 503.
 //
 // tests/view.json is a sample View that both sides test against.
 

@@ -76,12 +76,50 @@ Deno.test("a failure keeps the text and can be retried", () => {
   assert.equal(answerTo(retry.state, 3).error, null);
 });
 
-Deno.test("a reply for a question that is gone changes nothing", () => {
+Deno.test("a draft for a question that closes is kept until dismissed", () => {
+  const state = after(
+    arrived,
+    draft(3, "yes"),
+    { type: "view", view: withQuestions() },
+  );
+  assert.deepEqual(
+    state.closed.map(({ question, text, phase }) => [
+      question,
+      text,
+      phase,
+    ]),
+    [[3, "yes", "unsent"]],
+  );
+  assert.deepEqual(
+    update(state, { type: "dismiss", question: 3 }).state.closed,
+    [],
+  );
+});
+
+Deno.test("when a question closes during sending, the reply decides", () => {
   const state = after(
     arrived,
     draft(3, "yes"),
     send,
     { type: "view", view: withQuestions() },
   );
-  assert.equal(update(state, { type: "sent", question: 3 }).state, state);
+  assert.equal(state.closed[0]?.phase, "sending");
+  const sent = update(state, { type: "sent", question: 3 }).state;
+  assert.deepEqual(sent.closed, []);
+  const failed = update(state, {
+    type: "failed",
+    question: 3,
+    error: "Already answered",
+  }).state;
+  assert.equal(failed.closed[0]?.phase, "unsent");
+});
+
+Deno.test("nothing is kept for an untouched or recorded answer", () => {
+  const gone: Action = { type: "view", view: withQuestions() };
+  assert.deepEqual(after(arrived, gone).closed, []);
+  assert.deepEqual(
+    after(arrived, draft(3, "yes"), send, { type: "sent", question: 3 }, gone)
+      .closed,
+    [],
+  );
 });

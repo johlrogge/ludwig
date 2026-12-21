@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 ---
 
 # Kick bike bus with a web page

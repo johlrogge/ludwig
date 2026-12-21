@@ -136,3 +136,13 @@ Deno.test("Ctrl+Enter sends, Enter alone doesn't", () => {
   box!.fire("keydown", { key: "Enter", ctrlKey: true });
   assert.equal(sends(), 1);
 });
+
+Deno.test("text for a question that closed elsewhere is shown until dismissed", () => {
+  const { root, dispatch } = open(arrived());
+  root.all("textarea")[0]!.type("half an ans");
+  dispatch({ type: "view", view: { ...sample, questions: [] } });
+  const texts = root.all("article")[0]!.all("p").map((p) => p.text);
+  assert.deepEqual(texts.slice(1), ["Merge the page branch?", "half an ans"]);
+  root.all("button")[0]!.fire("click");
+  assert.equal(root.all("article").length, 0);
+});

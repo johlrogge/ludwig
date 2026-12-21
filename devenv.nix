@@ -14,6 +14,11 @@
     pkgs.deno # type check and tests for the web page
   ];
 
+  # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.
+  scripts.ludwig.exec = ''
+    exec cargo run --quiet --manifest-path "$DEVENV_ROOT/Cargo.toml" -p ludwig -- "$@"
+  '';
+
   # The stable channel comes from rust-overlay: hicli 0.9 needs Rust 1.99.
   # Components are listed to leave out rust-analyzer, which devenv adds by default.
   languages.rust = {
