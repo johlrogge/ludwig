@@ -1,8 +1,9 @@
-// Performs the page's effects: the event stream and posting answers.
+// Performs the page's effects: the event stream and posting what is done with
+// an item.
 
-import type { AnswerRequest, ErrorResponse, View } from "./api.js";
+import type { ErrorResponse, View } from "./api.js";
 import type { Dispatch } from "./app.js";
-import type { Action, Effect } from "./state.js";
+import type { Action, Effect, Request } from "./state.js";
 
 /** The part of EventSource in use. */
 export interface EventStream {
@@ -53,21 +54,21 @@ function connect(browser: Browser, dispatch: Dispatch<Action>): void {
 /** Always resolves, with the action that tells how it went. */
 async function post(
   browser: Browser,
-  request: AnswerRequest,
+  { path, body }: Request,
 ): Promise<Action> {
-  const { question } = request;
+  const { item } = body;
   try {
-    const response = await browser.fetch("/answers", {
+    const response = await browser.fetch(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify(request),
+      body: JSON.stringify(body),
     });
-    if (response.status === 204) return { type: "sent", question };
-    return { type: "failed", question, error: await errorIn(response) };
+    if (response.status === 204) return { type: "sent", item };
+    return { type: "failed", item, error: await errorIn(response) };
   } catch {
     const error =
-      "No reply from the daemon, so the answer may not be recorded.";
-    return { type: "failed", question, error };
+      "No response from the daemon. This may or may not have been recorded. You can try again.";
+    return { type: "failed", item, error };
   }
 }
 

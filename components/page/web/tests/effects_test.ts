@@ -1,37 +1,55 @@
 import assert from "node:assert/strict";
 import { type Browser, type EventStream, runner } from "../src/effects.ts";
-import type { Action } from "../src/state.ts";
+import type { Action, Request } from "../src/state.ts";
 import { sample } from "./sample.ts";
 
 const unused = () => assert.fail("not expected");
 
-/** The action that sending an answer gives, when the daemon replies like this. */
-function sending(reply: () => Promise<Response>): Promise<Action> {
+const REPLY: Request = { path: "/replies", body: { item: 3, text: "yes" } };
+
+/** The action that a request gives, when the daemon responds like this. */
+function sending(
+  respond: () => Promise<Response>,
+  request = REPLY,
+): Promise<Action> {
   const browser: Browser = {
     fetch: (url, init) => {
-      assert.equal(url, "/answers");
+      assert.equal(url, request.path);
       assert.equal(init.method, "POST");
-      assert.equal(init.body, '{"question":3,"text":"yes"}');
-      return reply();
+      assert.equal(init.body, JSON.stringify(request.body));
+      return respond();
     },
     openEvents: unused,
     later: unused,
   };
-  const request = { question: 3, text: "yes" };
   return new Promise((resolve) =>
     runner(browser)({ type: "send", request }, resolve)
   );
 }
 
-const failed = (error: string) => ({ type: "failed", question: 3, error });
+const failed = (error: string) => ({ type: "failed", item: 3, error });
+const recorded = () => Promise.resolve(new Response(null, { status: 204 }));
+
+Deno.test("every request goes to its own path", async () => {
+  const requests: Request[] = [
+    REPLY,
+    { path: "/read", body: { item: 3 } },
+    { path: "/later", body: { item: 3, later: true } },
+  ];
+  for (const request of requests) {
+    assert.deepEqual(await sending(recorded, request), {
+      type: "sent",
+      item: 3,
+    });
+  }
+});
 
 Deno.test("only a 204 counts as sent", async () => {
   const reply = (body: string | null, status: number) =>
     sending(() => Promise.resolve(new Response(body, { status })));
-  assert.deepEqual(await reply(null, 204), { type: "sent", question: 3 });
   assert.deepEqual(
-    await reply('{"error":"Already answered"}', 409),
-    failed("Already answered"),
+    await reply('{"error":"Already closed"}', 409),
+    failed("Already closed"),
   );
   for (const [body, status] of [["", 200], ["oops", 500], ["{}", 400]]) {
     assert.deepEqual(
@@ -41,7 +59,7 @@ Deno.test("only a 204 counts as sent", async () => {
   }
 });
 
-Deno.test("no reply is a failure", async () => {
+Deno.test("no response is a failure", async () => {
   const action = await sending(() => Promise.reject(new TypeError("refused")));
   assert.equal(action.type, "failed");
 });

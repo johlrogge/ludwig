@@ -34,6 +34,11 @@ interface Tags {
   ul: Plain;
   li: Plain;
   label: { attrs: { for: string }; events: never };
+  a: { attrs: { href: string; target?: "_blank" }; events: never };
+  img: {
+    attrs: { src: string; alt: string; loading?: "lazy" };
+    events: never;
+  };
   textarea: {
     attrs: { name: string; value: string; rows?: number; readonly?: boolean };
     events: "input" | "keydown";

@@ -20,6 +20,6 @@ start({ init, update, view: page }, {
     later: (run, delayMs) => setTimeout(run, delayMs),
   }),
   // Not requestAnimationFrame: it stops in a background tab, where the title has to
-  // keep showing how many questions are open.
+  // keep showing how much is waiting.
   schedule: (draw) => queueMicrotask(draw),
 });
