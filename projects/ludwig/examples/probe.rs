@@ -259,7 +259,8 @@ fn posing(checks: &mut Checks, daemon: &Daemon) -> Result<(), Failure> {
         )
     };
     // Outside a sandbox a repo is the directory that one is in.
-    let other = "mkdir -p /tmp/ludwig-probe/other && cd /tmp/ludwig-probe/other";
+    let other = checks.repo.with_file_name("other").display().to_string();
+    let other = format!("mkdir -p {other} && cd {other}");
     let write = "ludwig ask --session outside --to other --no-wait 'For you' 2>.git/for-other";
     if !checks.outside(write) {
         return Err("the daemon takes no messages".into());

@@ -22,7 +22,7 @@ The list is read when the daemon starts, so restart that after a change. An entr
 
 A session that Ludwig starts sees its repo, what `read` gives it, `/nix`, `/usr` and a few files of `/etc`, and reaches the internet and the local network but no service on this computer. The repo must be the main checkout, and its `.git/hooks` is read-only.
 
-Each repo has a home of its own in `~/.local/share/ludwig/homes/<repo>`, which its sessions see in the place of yours. Logins, caches and Claude Code's memory of that repo stay there between sessions, so you log in to Claude Code once per repo, by joining its first session. Your name and address for commits are put in its `.gitconfig` when there is none; nothing else of yours is. Deleting the home withdraws the login.
+Each repo has a home of its own in `~/.local/share/ludwig/homes/<repo>`, which its sessions see in the place of yours. Logins, caches and Claude Code's memory of that repo stay there between sessions, so you log in to Claude Code once per repo, by joining its first session. Your name and address for commits are put in its `.gitconfig` when there is none; nothing else of yours is. Deleting the home removes that login from this computer; it doesn't revoke it.
 
 `just probe-sandbox` in Ludwig's repo tries to break out of such a sandbox, and says if anything is open.
 
