@@ -2,6 +2,7 @@
 
 use std::error::Error;
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use hicli::{Arg, Success, command};
 use ipc::{Client, ClientError};
 
 use crate::Ctx;
+use crate::files::read_files;
 
 /// The exit code of `answer --no-wait` for an item that is still open.
 const STILL_OPEN: u8 = 3;
@@ -36,6 +38,21 @@ pub struct NoWait(bool);
 #[arg(positional = "TEXT")]
 pub struct Text(String);
 
+/// A file to go with the question; repeat for more
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "file", metavar = "PATH")]
+pub struct Attached(Vec<PathBuf>);
+
+/// The files to show: text or pictures, at most 5 MB together
+#[derive(Debug, Clone, Arg)]
+#[arg(positional = "PATH")]
+pub struct Shown(Vec<PathBuf>);
+
+/// What to say about the files
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "note", metavar = "TEXT")]
+pub struct Note(Option<String>);
+
 /// The number of the question or document, as it was printed when it was sent
 #[derive(Debug, Clone, Arg)]
 #[arg(positional = "ID")]
@@ -51,17 +68,38 @@ pub fn say(session: Session, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>
 /// Ask the operator a question and print the answer
 ///
 /// The question's number goes to stderr first. If the wait is cut off, `ludwig answer`
-/// with that number resumes it.
+/// with that number resumes it. Attached files are text or pictures, at most 5 MB
+/// together.
 #[command]
-pub fn ask(session: Session, no_wait: NoWait, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+pub fn ask(
+    session: Session,
+    no_wait: NoWait,
+    attached: Attached,
+    text: Text,
+    ctx: &Ctx,
+) -> Result<(), Box<dyn Error>> {
+    let files = read_files(&attached.0)?;
     let client = client(ctx)?;
-    let question = client.ask(sender(session)?, text.0, vec![])?;
+    let question = client.ask(sender(session)?, text.0, files)?;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
     if no_wait.0 {
         return Ok(());
     }
     print_reply(question, wait_for_reply(&client, question)?)
+}
+
+/// Show the operator files, without a question
+///
+/// Returns at once, with the document's number on stderr. `ludwig answer` with that
+/// number waits until it is read or replied to.
+#[command]
+pub fn show(session: Session, note: Note, shown: Shown, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+    let files = read_files(&shown.0)?;
+    let note = note.0.unwrap_or_default();
+    let document = client(ctx)?.show(sender(session)?, note, files)?;
+    eprintln!("document {document}; wait for a reply with: ludwig answer {document}");
+    Ok(())
 }
 
 /// Print the answer to an earlier question or document, waiting for it if needed
