@@ -1,13 +1,18 @@
 //! The sessions that Ludwig runs: at most one for each repo on the operator's list.
 //!
 //! [`Runner`] decides, and [`Units`] is what keeps the processes. That is systemd, so they
-//! live on while Ludwig restarts, and what runs is asked of it and never remembered.
+//! live on while Ludwig restarts, and what runs is asked of it and never made up: what
+//! can't be told is an error.
 
+mod call;
+mod group;
 mod instance;
 mod memory;
 mod systemd;
+mod trace;
 
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard};
 
 use bus::RepoName;
@@ -17,7 +22,10 @@ use serde::{Deserialize, Serialize};
 
 pub use instance::Instance;
 pub use memory::MemoryUnits;
-pub use systemd::{MissingProgram, Programs, SystemdUnits};
+pub use systemd::{Programs, SystemdUnits};
+
+/// What all sessions of one Ludwig may use together.
+pub const TOTAL_MEMORY: Bytes = Bytes::gb(20);
 
 /// What Ludwig runs for a repo.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,10 +36,19 @@ pub enum Run {
         id: RunId,
         since: DateTime<Utc>,
         usage: Usage,
+        /// Where it runs. The list may have changed since it started.
+        dir: PathBuf,
+        /// The most memory that it may use.
+        limit: Bytes,
     },
-    /// It ended by itself, and not well. That stays until the next start.
+    /// systemd has given up on it, and these processes are still there.
+    LeftBehind {
+        processes: usize,
+    },
+    /// It ended without being asked to, and not well. That stays until the next start.
     Failed {
-        at: DateTime<Utc>,
+        /// `None` if nobody knows.
+        at: Option<DateTime<Utc>>,
         why: Why,
     },
 }
@@ -48,12 +65,24 @@ pub struct Usage {
     pub processes: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
-    OutOfMemory,
+    OutOfMemory(Memory),
     ExitCode(u8),
-    /// What held the session is gone, and all that is known is systemd's word for it.
-    Lost(String),
+    /// It began, and is gone without a record of how it ended.
+    Lost,
+    NeverBegan,
+    /// There is a record of how it ended, but a broken one.
+    Unreadable,
+}
+
+/// Whose memory ran out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Memory {
+    Own,
+    Shared,
+    Computer,
+    Unsure,
 }
 
 impl fmt::Display for Why {
@@ -61,12 +90,26 @@ impl fmt::Display for Why {
         /// What a shell says when it can't find a program.
         const NOT_FOUND: u8 = 127;
         match self {
-            Self::OutOfMemory => write!(f, "it used more memory than its limit"),
+            Self::OutOfMemory(Memory::Own) => write!(f, "it used more memory than its limit"),
+            Self::OutOfMemory(Memory::Shared) => write!(
+                f,
+                "all sessions together used more memory than the {TOTAL_MEMORY} they share"
+            ),
+            Self::OutOfMemory(Memory::Computer) => {
+                write!(f, "the computer ran out of memory")
+            }
+            Self::OutOfMemory(Memory::Unsure) => write!(
+                f,
+                "memory ran out: it reached its own limit, or all sessions together \
+                 reached the {TOTAL_MEMORY} they share"
+            ),
             Self::ExitCode(NOT_FOUND) => {
                 write!(f, "a program was not found (exit code {NOT_FOUND})")
             }
             Self::ExitCode(code) => write!(f, "it ended with exit code {code}"),
-            Self::Lost(result) => write!(f, "its terminal was lost ({result})"),
+            Self::Lost => write!(f, "it was ended from outside, and left no word of why"),
+            Self::NeverBegan => write!(f, "its terminal or its login shell did not start"),
+            Self::Unreadable => write!(f, "it ended, but the record of how can't be read"),
         }
     }
 }
@@ -85,33 +128,25 @@ pub enum Conversation {
 #[error("{0}")]
 pub struct UnitsError(pub String);
 
+/// What was found for one repo.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub repo: RepoName,
+    pub run: Result<Run, UnitsError>,
+}
+
 /// What keeps the processes: one unit for each repo.
 pub trait Units: Send + Sync {
-    /// Start the repo's unit, which isn't running. An earlier failure is forgotten.
+    /// Start the repo's unit, which isn't running. What is left of an earlier run is
+    /// forgotten.
     fn start(&self, repo: &Repo, conversation: Conversation) -> Result<(), UnitsError>;
 
     /// Begin to end every process in the repo's unit. It is running until they are gone.
     fn stop(&self, repo: &RepoName) -> Result<(), UnitsError>;
 
-    /// What runs for each of the repos, in the same order.
-    fn list(&self, repos: &[Repo]) -> Result<Vec<Run>, UnitsError>;
-}
-
-/// In place of units that can't be had: everything fails, and says why.
-struct Unavailable(UnitsError);
-
-impl Units for Unavailable {
-    fn start(&self, _: &Repo, _: Conversation) -> Result<(), UnitsError> {
-        Err(self.0.clone())
-    }
-
-    fn stop(&self, _: &RepoName) -> Result<(), UnitsError> {
-        Err(self.0.clone())
-    }
-
-    fn list(&self, _: &[Repo]) -> Result<Vec<Run>, UnitsError> {
-        Err(self.0.clone())
-    }
+    /// What there is for each of the repos, in the same order. After those, the units of
+    /// other repos that have a process, or may have.
+    fn list(&self, repos: &[Repo]) -> Result<Vec<Found>, UnitsError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -120,6 +155,10 @@ pub enum RunnerError {
     NotManaged(RepoName),
     #[error("a session of {0} runs already")]
     RunsAlready(RepoName),
+    #[error("a session of {other} runs already in the directory of {repo}")]
+    DirectoryInUse { repo: RepoName, other: RepoName },
+    #[error("an earlier session of {repo} left {} behind", count(.processes))]
+    LeftBehind { repo: RepoName, processes: usize },
     #[error("nothing runs for {0}")]
     NothingRuns(RepoName),
     #[error("that session of {0} has ended; the one that runs now is another")]
@@ -128,109 +167,100 @@ pub enum RunnerError {
     Units(#[from] UnitsError),
 }
 
+/// In words for the operator.
+pub fn count(processes: &usize) -> String {
+    match processes {
+        1 => "1 process".to_owned(),
+        n => format!("{n} processes"),
+    }
+}
+
 pub struct Runner {
-    /// Or why it isn't known which they are.
-    repos: Result<Vec<Repo>, UnitsError>,
+    repos: Vec<Repo>,
     units: Box<dyn Units>,
     /// Held from looking at what runs until it is changed. Nothing else starts these
-    /// units, so a run can't be replaced by another in between.
+    /// units, so a run can't be replaced by another in between. systemd may take its time,
+    /// so whoever waits for this must have nothing else to do.
     changing: Mutex<()>,
 }
 
 impl Runner {
     pub fn new(repos: Vec<Repo>, units: impl Units + 'static) -> Self {
         Self {
-            repos: Ok(repos),
+            repos,
             units: Box::new(units),
             changing: Mutex::new(()),
         }
     }
 
-    /// For when the operator's list can't be read, and why.
-    pub fn without_list(why: impl ToString) -> Self {
-        let why = UnitsError(why.to_string());
-        Self {
-            repos: Err(why.clone()),
-            ..Self::new(Vec::new(), Unavailable(why))
-        }
-    }
-
-    /// For repos that can't be started now, and why.
-    pub fn unavailable(repos: Vec<Repo>, why: impl ToString) -> Self {
-        Self::new(repos, Unavailable(UnitsError(why.to_string())))
-    }
-
-    /// In the operator's order.
+    /// Those on the operator's list, in its order.
     pub fn repos(&self) -> &[Repo] {
-        self.repos.as_deref().unwrap_or_default()
+        &self.repos
     }
 
-    /// What runs for each of the [repos](Self::repos).
-    pub fn list(&self) -> Result<Vec<Run>, UnitsError> {
-        match &self.repos {
-            Err(why) => Err(why.clone()),
-            Ok(repos) if repos.is_empty() => Ok(Vec::new()),
-            Ok(repos) => self.units.list(repos),
-        }
+    /// What there is for each of the [repos](Self::repos), and then for others that still
+    /// have a process.
+    pub fn list(&self) -> Result<Vec<Found>, UnitsError> {
+        self.units.list(&self.repos)
     }
 
     pub fn start(&self, name: &RepoName, conversation: Conversation) -> Result<(), RunnerError> {
-        let repo = self.repo(name)?;
+        let repo = self.repos.iter().find(|repo| repo.name == *name);
+        let repo = repo.ok_or_else(|| RunnerError::NotManaged(name.clone()))?;
         let _changing = self.changing();
-        match self.run_of(repo)? {
+        let found = self.list()?;
+        // Where the directory is really, as it is for a process in it.
+        let dir = repo.dir.canonicalize().unwrap_or_else(|_| repo.dir.clone());
+        for Found { repo: other, run } in &found {
+            match run {
+                Ok(Run::Running { dir: used, .. }) if other != name && *used == dir => {
+                    return Err(RunnerError::DirectoryInUse {
+                        repo: name.clone(),
+                        other: other.clone(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        match run_of(found, name)? {
             Run::Running { .. } => Err(RunnerError::RunsAlready(name.clone())),
+            Run::LeftBehind { processes } => Err(RunnerError::LeftBehind {
+                repo: name.clone(),
+                processes,
+            }),
             Run::Stopped | Run::Failed { .. } => Ok(self.units.start(repo, conversation)?),
         }
     }
 
     /// Begin to end everything in this run, and never in a newer one.
     pub fn stop(&self, name: &RepoName, run: &RunId) -> Result<(), RunnerError> {
-        self.stop_if(name, |running| running == run).map(drop)
-    }
-
-    /// Begin to end whatever runs for the repo now. Returns what that is.
-    pub fn stop_current(&self, name: &RepoName) -> Result<(RunId, Usage), RunnerError> {
-        self.stop_if(name, |_| true)
-    }
-
-    fn stop_if(
-        &self,
-        name: &RepoName,
-        wanted: impl FnOnce(&RunId) -> bool,
-    ) -> Result<(RunId, Usage), RunnerError> {
-        let repo = self.repo(name)?;
         let _changing = self.changing();
-        match self.run_of(repo)? {
-            Run::Running { id, usage, .. } if wanted(&id) => {
-                self.units.stop(name)?;
-                Ok((id, usage))
-            }
+        match self.look(name)? {
+            Run::Running { id, .. } if id == *run => Ok(self.units.stop(name)?),
             Run::Running { .. } => Err(RunnerError::AnotherRuns(name.clone())),
+            Run::LeftBehind { processes } => Err(RunnerError::LeftBehind {
+                repo: name.clone(),
+                processes,
+            }),
             Run::Stopped | Run::Failed { .. } => Err(RunnerError::NothingRuns(name.clone())),
         }
     }
 
-    /// Whether this run still has a process.
-    pub fn runs(&self, name: &RepoName, run: &RunId) -> Result<bool, RunnerError> {
-        let now = self.run_of(self.repo(name)?)?;
-        Ok(matches!(now, Run::Running { id, .. } if id == *run))
-    }
-
-    fn repo(&self, name: &RepoName) -> Result<&Repo, RunnerError> {
-        let repos = self.repos.as_ref().map_err(Clone::clone)?;
-        let repo = repos.iter().find(|repo| repo.name == *name);
-        repo.ok_or_else(|| RunnerError::NotManaged(name.clone()))
-    }
-
-    fn run_of(&self, repo: &Repo) -> Result<Run, UnitsError> {
-        let runs = self.units.list(std::slice::from_ref(repo))?;
-        let run = runs.into_iter().next();
-        run.ok_or_else(|| UnitsError(format!("cannot tell what runs for {}", repo.name)))
+    /// What there is for a repo now, on the list or not.
+    pub fn look(&self, name: &RepoName) -> Result<Run, RunnerError> {
+        run_of(self.list()?, name)
     }
 
     fn changing(&self) -> MutexGuard<'_, ()> {
         self.changing.lock().expect("a start or a stop panicked")
     }
+}
+
+/// A repo that isn't among them is neither on the list nor has a process.
+fn run_of(found: Vec<Found>, name: &RepoName) -> Result<Run, RunnerError> {
+    let found = found.into_iter().find(|found| found.repo == *name);
+    let found = found.ok_or_else(|| RunnerError::NotManaged(name.clone()))?;
+    Ok(found.run?)
 }
 
 #[cfg(test)]
@@ -242,27 +272,27 @@ mod tests {
         name.parse().unwrap()
     }
 
-    fn repos() -> Vec<Repo> {
-        ["ludwig", "utsikt"]
-            .map(|n| Repo {
-                name: name(n),
-                dir: format!("/projects/{n}").into(),
-                memory: Bytes::gb(8),
-            })
-            .into()
+    fn repo(n: &str) -> Repo {
+        Repo {
+            name: name(n),
+            dir: format!("/projects/{n}").into(),
+            memory: Bytes::gb(8),
+        }
     }
 
     fn now() -> DateTime<Utc> {
         "2026-12-21T11:03:00Z".parse().unwrap()
     }
 
+    /// Ludwig and utsikt are on the list.
     fn runner() -> (Runner, MemoryUnits) {
         let units = MemoryUnits::new(now);
-        (Runner::new(repos(), units.clone()), units)
+        let repos = ["ludwig", "utsikt"].map(repo).into();
+        (Runner::new(repos, units.clone()), units)
     }
 
-    fn id_of(runner: &Runner, repo: usize) -> RunId {
-        match runner.list().unwrap().swap_remove(repo) {
+    fn id_of(runner: &Runner, repo: &RepoName) -> RunId {
+        match runner.look(repo).unwrap() {
             Run::Running { id, .. } => id,
             other => panic!("{other:?}"),
         }
@@ -272,26 +302,33 @@ mod tests {
     fn a_session_starts_and_stops() {
         let (runner, units) = runner();
         let repo = name("utsikt");
-        assert_eq!(runner.list().unwrap(), [Run::Stopped, Run::Stopped]);
+        let stopped = |n| Found {
+            repo: name(n),
+            run: Ok(Run::Stopped),
+        };
+        assert_eq!(
+            runner.list().unwrap(),
+            [stopped("ludwig"), stopped("utsikt")]
+        );
         runner.start(&repo, Conversation::Latest).unwrap();
         let usage = Usage {
             memory: Bytes::gb(1),
             processes: 14,
         };
         units.uses(&repo, usage);
-        let id = id_of(&runner, 1);
+        let id = id_of(&runner, &repo);
         let running = Run::Running {
             id: id.clone(),
             since: now(),
             usage,
+            dir: "/projects/utsikt".into(),
+            limit: Bytes::gb(8),
         };
-        assert_eq!(runner.list().unwrap(), [Run::Stopped, running]);
+        assert_eq!(runner.look(&repo), Ok(running));
         assert_eq!(units.started(), [(repo.clone(), Conversation::Latest)]);
-        assert_eq!(runner.runs(&repo, &id), Ok(true));
 
-        assert_eq!(runner.stop_current(&repo), Ok((id.clone(), usage)));
-        assert_eq!(runner.runs(&repo, &id), Ok(false));
-        assert_eq!(runner.list().unwrap(), [Run::Stopped, Run::Stopped]);
+        runner.stop(&repo, &id).unwrap();
+        assert_eq!(runner.look(&repo), Ok(Run::Stopped));
     }
 
     #[test]
@@ -299,23 +336,18 @@ mod tests {
         let (runner, units) = runner();
         let repo = name("ludwig");
         runner.start(&repo, Conversation::New).unwrap();
-        let old = id_of(&runner, 0);
-        units.end(&repo, None);
-        assert_eq!(
-            runner.stop(&repo, &old),
-            Err(RunnerError::NothingRuns(repo.clone()))
-        );
+        let old = id_of(&runner, &repo);
+        units.becomes(&repo, Run::Stopped);
+        let nothing_runs = RunnerError::NothingRuns(repo.clone());
+        assert_eq!(runner.stop(&repo, &old), Err(nothing_runs));
         runner.start(&repo, Conversation::New).unwrap();
-        let new = id_of(&runner, 0);
+        let new = id_of(&runner, &repo);
         assert_ne!(old, new);
-        assert_eq!(
-            runner.stop(&repo, &old),
-            Err(RunnerError::AnotherRuns(repo.clone()))
-        );
-        assert_eq!(runner.runs(&repo, &old), Ok(false));
-        assert_eq!(runner.runs(&repo, &new), Ok(true));
+        let another = RunnerError::AnotherRuns(repo.clone());
+        assert_eq!(runner.stop(&repo, &old), Err(another));
+        assert_eq!(id_of(&runner, &repo), new);
         runner.stop(&repo, &new).unwrap();
-        assert_eq!(runner.list().unwrap()[0], Run::Stopped);
+        assert_eq!(runner.look(&repo), Ok(Run::Stopped));
     }
 
     #[test]
@@ -325,11 +357,10 @@ mod tests {
         let start = |repo| runner.start(repo, Conversation::New);
         let not_managed = RunnerError::NotManaged(unknown.clone());
         assert_eq!(start(&unknown), Err(not_managed.clone()));
-        assert_eq!(runner.stop_current(&unknown), Err(not_managed.clone()));
         let id = RunId("run-1".into());
         assert_eq!(runner.stop(&unknown, &id), Err(not_managed));
         let nothing_runs = RunnerError::NothingRuns(known.clone());
-        assert_eq!(runner.stop_current(&known), Err(nothing_runs));
+        assert_eq!(runner.stop(&known, &id), Err(nothing_runs));
         start(&known).unwrap();
         assert_eq!(start(&known), Err(RunnerError::RunsAlready(known.clone())));
         assert_eq!(units.started().len(), 1);
@@ -354,55 +385,102 @@ mod tests {
         let repo = name("ludwig");
         let start = || runner.start(&repo, Conversation::New);
         start().unwrap();
-        units.end(&repo, Some(Why::ExitCode(7)));
+        let id = id_of(&runner, &repo);
         let failed = Run::Failed {
-            at: now(),
+            at: Some(now()),
             why: Why::ExitCode(7),
         };
-        assert_eq!(runner.list().unwrap()[0], failed);
-        assert_eq!(
-            runner.stop_current(&repo),
-            Err(RunnerError::NothingRuns(repo.clone()))
-        );
-        assert_eq!(runner.list().unwrap()[0], failed);
+        units.becomes(&repo, failed.clone());
+        let nothing_runs = RunnerError::NothingRuns(repo.clone());
+        assert_eq!(runner.stop(&repo, &id), Err(nothing_runs));
+        assert_eq!(runner.look(&repo), Ok(failed));
         start().unwrap();
-        assert!(matches!(runner.list().unwrap()[0], Run::Running { .. }));
-
-        units.end(&repo, None);
-        assert_eq!(runner.list().unwrap()[0], Run::Stopped);
+        assert!(matches!(runner.look(&repo), Ok(Run::Running { .. })));
     }
 
     #[test]
-    fn without_units_everything_says_why() {
-        let why = UnitsError("dtach is missing".into());
-        let runner = Runner::unavailable(repos(), &why);
-        let repo = name("utsikt");
+    fn a_repo_with_processes_left_behind_does_not_start() {
+        let (runner, units) = runner();
+        let repo = name("ludwig");
+        units.becomes(&repo, Run::LeftBehind { processes: 2 });
+        let started = runner.start(&repo, Conversation::New).unwrap_err();
+        assert_eq!(
+            started.to_string(),
+            "an earlier session of ludwig left 2 processes behind"
+        );
+        assert_eq!(runner.stop(&repo, &RunId("run-1".into())), Err(started));
+    }
+
+    #[test]
+    fn a_session_outlives_its_place_on_the_list() {
+        let units = MemoryUnits::new(now);
+        let before = Runner::new(vec![repo("mdma")], units.clone());
+        let mdma = name("mdma");
+        before.start(&mdma, Conversation::New).unwrap();
+
+        // The repo has another name now, in the same directory.
+        let renamed = Repo {
+            name: name("beacon"),
+            ..repo("mdma")
+        };
+        let runner = Runner::new(vec![renamed, repo("utsikt")], units.clone());
+        let found: Vec<_> = runner.list().unwrap();
+        let names: Vec<_> = found.iter().map(|f| f.repo.to_string()).collect();
+        assert_eq!(names, ["beacon", "utsikt", "mdma"]);
+        let second = runner.start(&name("beacon"), Conversation::New);
+        assert_eq!(
+            second.unwrap_err().to_string(),
+            "a session of mdma runs already in the directory of beacon"
+        );
+        assert!(matches!(
+            runner.start(&mdma, Conversation::New),
+            Err(RunnerError::NotManaged(_))
+        ));
+        runner.start(&name("utsikt"), Conversation::New).unwrap();
+
+        runner.stop(&mdma, &id_of(&runner, &mdma)).unwrap();
+        assert_eq!(runner.look(&mdma), Err(RunnerError::NotManaged(mdma)));
+        runner.start(&name("beacon"), Conversation::New).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_told_is_an_error_for_that_repo_alone() {
+        let (runner, units) = runner();
+        let [ludwig, utsikt] = ["ludwig", "utsikt"].map(name);
+        let why = UnitsError("no idea".into());
+        units.hide(&utsikt, Some(why.clone()));
+        assert_eq!(runner.look(&utsikt), Err(why.clone().into()));
+        let start = |repo| runner.start(repo, Conversation::New);
+        assert_eq!(start(&utsikt), Err(why.clone().into()));
+        start(&ludwig).unwrap();
+
+        units.fail(Some(why.clone()));
         assert_eq!(runner.list(), Err(why.clone()));
-        let failed = RunnerError::Units(why.clone());
-        let started = runner.start(&repo, Conversation::New);
-        assert_eq!(started, Err(failed.clone()));
-        assert_eq!(runner.stop_current(&repo), Err(failed));
-
-        let nothing_managed = Runner::unavailable(Vec::new(), &why);
-        assert_eq!(nothing_managed.list(), Ok(Vec::new()));
-
-        let no_list = Runner::without_list(&why);
-        assert_eq!(no_list.repos(), []);
-        assert_eq!(no_list.list(), Err(why.clone()));
-        let started = no_list.start(&repo, Conversation::New);
-        assert_eq!(started, Err(RunnerError::Units(why)));
+        assert_eq!(start(&utsikt), Err(why.into()));
+        assert_eq!(units.started().len(), 1);
     }
 
     #[test]
     fn a_reason_is_a_sentence() {
         for (why, text) in [
-            (Why::OutOfMemory, "it used more memory than its limit"),
+            (
+                Why::OutOfMemory(Memory::Own),
+                "it used more memory than its limit",
+            ),
+            (
+                Why::OutOfMemory(Memory::Shared),
+                "all sessions together used more memory than the 20 GB they share",
+            ),
+            (
+                Why::OutOfMemory(Memory::Unsure),
+                "memory ran out: it reached its own limit, or all sessions together \
+                 reached the 20 GB they share",
+            ),
             (Why::ExitCode(7), "it ended with exit code 7"),
             (
                 Why::ExitCode(127),
                 "a program was not found (exit code 127)",
             ),
-            (Why::Lost("signal".into()), "its terminal was lost (signal)"),
         ] {
             assert_eq!(why.to_string(), text);
         }

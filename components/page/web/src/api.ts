@@ -19,11 +19,12 @@
 // POST /messages MessageRequest: a message from the operator to a repo. 400 for a blank
 //                text or repo name.
 // POST /start    StartRequest: starts the session of a managed repo. 404 for a repo that
-//                isn't managed, 409 if it runs already, 500 if it could not be started.
-// POST /stop     StopRequest: ends everything that runs for a managed repo. 404 for a
-//                repo that isn't managed, 409 if that run doesn't
-//                run any more; another one is left alone. Answers once the stop is under
-//                way; the view shows when it is done.
+//                isn't listed, 409 if it runs already, something else runs in its
+//                directory or processes were left behind, 500 if it could not be started
+//                or that isn't known.
+// POST /stop     StopRequest: ends everything in a run. 404 for a repo that isn't managed,
+//                409 if that run doesn't run any more; another one is left alone. Answers
+//                once the stop is under way; the view shows when it is done.
 //
 // tests/view.json is a sample View that both sides test against.
 
@@ -40,23 +41,38 @@ export interface View {
   readonly messages: readonly Message[];
   /** The names of the repos heard from, most recent first. */
   readonly repos: readonly string[];
-  /** The repos Ludwig starts sessions for, in the order the operator listed them. */
+  /**
+   * The repos Ludwig starts sessions for, in the order the operator listed them, and then
+   * others whose session still runs.
+   */
   readonly managed: readonly Managed[];
-  /** What is wrong with that list or with reading what runs, or null. */
+  /** What is wrong with that list or with reading what runs, one thing a line, or null. */
   readonly problem: string | null;
+  /** The most memory all sessions may use together, ready to show. */
+  readonly sharedLimit: string;
 }
 
-/** A repo that Ludwig can start a session for. */
+/** A repo with what Ludwig runs for it. */
 export interface Managed {
   readonly name: string;
+  /** Where its session runs, or would. Empty if that isn't known. */
   readonly dir: string;
-  /** The most memory its session may use, ready to show. */
+  /** The most memory its session may use, ready to show. Empty if that isn't known. */
   readonly limit: string;
+  /**
+   * False if the repo is not on the operator's list any more. Its session can be joined
+   * and stopped, but not started.
+   */
+  readonly listed: boolean;
+  /** Whether the run is the last one known, because the latest look at it failed. */
+  readonly stale: boolean;
   readonly run: Run;
 }
 
 /** What Ludwig runs for a repo. Sessions the operator opened are not in it. */
 export type Run =
+  /** It was never read. Something may run, so it can't be started. */
+  | { readonly state: "unknown" }
   | { readonly state: "stopped" }
   | {
     readonly state: "running";
@@ -70,10 +86,12 @@ export type Run =
     /** What to run in a terminal to join it. */
     readonly join: string;
   }
+  /** It was ended, but these are still there. It can't be started or stopped. */
+  | { readonly state: "leftBehind"; readonly processes: number }
   | {
     readonly state: "failed";
-    /** When it ended, ready to show. */
-    readonly at: string;
+    /** When it ended, ready to show, or null if nobody knows. */
+    readonly at: string | null;
     readonly why: string;
   };
 

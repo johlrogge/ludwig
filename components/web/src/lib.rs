@@ -258,6 +258,8 @@ fn status_of(error: &HubError) -> StatusCode {
         HubError::Runner(error) => match error {
             RunnerError::NotManaged(_) => StatusCode::NOT_FOUND,
             RunnerError::RunsAlready(_)
+            | RunnerError::DirectoryInUse { .. }
+            | RunnerError::LeftBehind { .. }
             | RunnerError::NothingRuns(_)
             | RunnerError::AnotherRuns(_) => StatusCode::CONFLICT,
             RunnerError::Units(_) => StatusCode::INTERNAL_SERVER_ERROR,

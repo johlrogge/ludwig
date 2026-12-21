@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use bus::RepoName;
 use sha2::{Digest, Sha256};
 
+use crate::trace::with_ending;
+
 /// One Ludwig, told apart from others by where its files are. The names of its units and
 /// its directory for terminals contain a key made from those places, so a daemon on
 /// temporary directories and the real one can't reach each other's sessions.
@@ -36,6 +38,17 @@ impl Instance {
         format!("ludwig-{}-{}.service", self.key, escape(repo))
     }
 
+    /// The repo that a unit is for, if it is one of this Ludwig's.
+    pub(crate) fn repo(&self, unit: &str) -> Option<RepoName> {
+        let name = unit.strip_prefix(&format!("ludwig-{}-", self.key))?;
+        unescape(name.strip_suffix(".service")?)
+    }
+
+    /// Matches every unit of this Ludwig that systemd still knows.
+    pub(crate) fn units(&self) -> String {
+        format!("ludwig-{}-*.service", self.key)
+    }
+
     /// systemd puts this slice inside `ludwig.slice`, because of its name.
     pub(crate) fn slice(&self) -> String {
         format!("ludwig-{}.slice", self.key)
@@ -48,12 +61,12 @@ impl Instance {
 
     /// The socket of the terminal that a repo's session is in.
     pub fn terminal(&self, repo: &RepoName) -> PathBuf {
-        self.terminals.join(format!("{}.sock", escape(repo)))
+        with_ending(&self.trace(repo), ".sock")
     }
 
-    /// How a repo's session ended by itself, if it did.
-    pub(crate) fn ending(&self, repo: &RepoName) -> PathBuf {
-        self.terminals.join(format!("{}.ended", escape(repo)))
+    /// Where the files of a repo's latest run are, up to their endings.
+    pub(crate) fn trace(&self, repo: &RepoName) -> PathBuf {
+        self.terminals.join(escape(repo))
     }
 
     /// A link to the `dtach` that holds the terminals, for joining one from a shell that
@@ -74,6 +87,17 @@ fn escape(repo: &RepoName) -> String {
         other => format!("\\x{other:02x}"),
     });
     escaped.collect()
+}
+
+fn unescape(name: &str) -> Option<RepoName> {
+    let mut parts = name.split("\\x");
+    let mut bytes = parts.next()?.as_bytes().to_vec();
+    for part in parts {
+        let (byte, rest) = part.split_at_checked(2)?;
+        bytes.push(u8::from_str_radix(byte, 16).ok()?);
+        bytes.extend(rest.as_bytes());
+    }
+    String::from_utf8(bytes).ok()?.parse().ok()
 }
 
 #[cfg(test)]
@@ -105,6 +129,8 @@ mod tests {
                 assert_ne!(a.unit(&repo), b.unit(&repo));
                 assert_ne!(a.slice(), b.slice());
                 assert_ne!(a.terminals(), b.terminals());
+                assert_eq!(b.repo(&a.unit(&repo)), None);
+                assert_ne!(a.units(), b.units());
             }
         }
     }
@@ -116,6 +142,10 @@ mod tests {
             "utsikt", "my repo", "my-repo", "a@b", "a\\x20b", "a b", "å%n",
         ];
         let mut units = names.map(|n| instance.unit(&name(n)));
+        assert_eq!(
+            units.each_ref().map(|u| instance.repo(u)),
+            names.map(|n| Some(name(n)))
+        );
         assert!(units[1].ends_with(r"-my\x20repo.service"));
         for unit in &units {
             let valid = |c: char| c.is_ascii_alphanumeric() || "-_.\\".contains(c);
@@ -128,7 +158,10 @@ mod tests {
     #[test]
     fn no_name_leads_out_of_the_directory() {
         let instance = instance("/data", "/run");
-        for path in [instance.terminal(&name("..")), instance.ending(&name(".."))] {
+        for path in [
+            instance.terminal(&name("..")),
+            with_ending(&instance.trace(&name("..")), ".ended"),
+        ] {
             assert_eq!(path.parent(), Some(instance.terminals()));
         }
     }

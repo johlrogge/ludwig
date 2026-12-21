@@ -146,6 +146,8 @@
       "name": "ludwig",
       "dir": "/projects/ludwig",
       "limit": "8 GB",
+      "listed": true,
+      "stale": false,
       "run": {
         "state": "running",
         "id": "run-1",
@@ -159,6 +161,8 @@
       "name": "utsikt",
       "dir": "/projects/utsikt",
       "limit": "8 GB",
+      "listed": true,
+      "stale": true,
       "run": {
         "state": "stopped"
       }
@@ -167,12 +171,51 @@
       "name": "mdma",
       "dir": "/projects/mdma",
       "limit": "16 GB",
+      "listed": true,
+      "stale": false,
       "run": {
         "state": "failed",
         "at": "21 Dec 12:10",
         "why": "it used more memory than its limit"
       }
+    },
+    {
+      "name": "beacon",
+      "dir": "/projects/beacon",
+      "limit": "8 GB",
+      "listed": true,
+      "stale": false,
+      "run": {
+        "state": "unknown"
+      }
+    },
+    {
+      "name": "kiosk",
+      "dir": "/projects/kiosk",
+      "limit": "8 GB",
+      "listed": true,
+      "stale": false,
+      "run": {
+        "state": "leftBehind",
+        "processes": 2
+      }
+    },
+    {
+      "name": "old",
+      "dir": "/projects/old",
+      "limit": "4 GB",
+      "listed": false,
+      "stale": false,
+      "run": {
+        "state": "running",
+        "id": "run-3",
+        "since": "21 Dec 12:01",
+        "memory": "320 MB",
+        "processes": 5,
+        "join": "ludwig join old"
+      }
     }
   ],
-  "problem": null
+  "problem": "line 9: there is no directory /projects/gone\nutsikt: no answer\nbeacon: systemctl gave MemoryMax as \"\"",
+  "sharedLimit": "20 GB"
 }

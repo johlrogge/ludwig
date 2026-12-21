@@ -1,6 +1,7 @@
 # The repos that Ludwig starts sessions for. Copy this to ~/.config/ludwig/repos.toml; it
-# is read when the daemon starts, so restart that after a change. Stop a repo's session
-# before you take the repo out: Ludwig neither shows nor stops one that isn't listed.
+# is read when the daemon starts, so restart that after a change. A session that still runs
+# for a repo you took out is shown until it ends, and can be joined and stopped. An entry
+# that Ludwig can't use is named on the page, and the others work.
 #
 # A repo is called what its main checkout's directory is called. Its devenv shell must
 # have `claude` and `ludwig`.

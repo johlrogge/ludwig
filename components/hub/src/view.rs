@@ -5,19 +5,23 @@ use std::fmt::Display;
 use bus::view::show_time;
 use bus::{Bus, RepoName};
 use chrono::TimeZone;
-use runner::{Run, RunId};
+use runner::{Run, RunId, TOTAL_MEMORY};
 use serde::Serialize;
 
-use crate::Runs;
+use crate::runs::{Known, Runs};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct View {
     #[serde(flatten)]
     pub bus: bus::view::View,
-    /// The repos Ludwig starts sessions for, in the operator's order.
+    /// The repos Ludwig starts sessions for, in the operator's order, and then others whose
+    /// session still runs.
     pub managed: Vec<Managed>,
-    /// What is wrong with that list or with reading what runs.
+    /// What is wrong with that list or with reading what runs, one thing a line.
     pub problem: Option<String>,
+    /// The most memory all sessions may use together.
+    pub shared_limit: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -25,12 +29,18 @@ pub struct Managed {
     pub name: RepoName,
     pub dir: String,
     pub limit: String,
+    /// Whether the repo is on the operator's list.
+    pub listed: bool,
+    /// Whether the run is the last one known, because the latest look at it failed.
+    pub stale: bool,
     pub run: RunView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "lowercase")]
+#[serde(tag = "state", rename_all = "camelCase")]
 pub enum RunView {
+    /// It was never read.
+    Unknown,
     Stopped,
     Running {
         id: RunId,
@@ -39,8 +49,11 @@ pub enum RunView {
         processes: usize,
         join: String,
     },
+    LeftBehind {
+        processes: usize,
+    },
     Failed {
-        at: String,
+        at: Option<String>,
         why: String,
     },
 }
@@ -50,17 +63,33 @@ impl View {
     where
         Z::Offset: Display,
     {
-        let managed = runs.managed.iter().map(|(repo, run)| Managed {
-            name: repo.name.clone(),
-            dir: repo.dir.display().to_string(),
-            limit: repo.memory.to_string(),
-            run: run_view(&repo.name, run, zone),
-        });
         Self {
             bus: bus.view(zone),
-            managed: managed.collect(),
-            problem: runs.problem.clone(),
+            managed: runs.known.iter().map(|k| managed(k, zone)).collect(),
+            problem: runs.problem(),
+            shared_limit: TOTAL_MEMORY.to_string(),
         }
+    }
+}
+
+fn managed<Z: TimeZone>(known: &Known, zone: &Z) -> Managed
+where
+    Z::Offset: Display,
+{
+    let listed = known.listed.as_ref();
+    // What runs may be from before the list was changed.
+    let (dir, limit) = match &known.run {
+        Some(Run::Running { dir, limit, .. }) => (Some(dir), Some(limit)),
+        _ => (listed.map(|r| &r.dir), listed.map(|r| &r.memory)),
+    };
+    let run = known.run.as_ref();
+    Managed {
+        name: known.name.clone(),
+        dir: dir.map_or_else(String::new, |dir| dir.display().to_string()),
+        limit: limit.map_or_else(String::new, ToString::to_string),
+        listed: listed.is_some(),
+        stale: known.stale,
+        run: run.map_or(RunView::Unknown, |run| run_view(&known.name, run, zone)),
     }
 }
 
@@ -70,15 +99,20 @@ where
 {
     match run {
         Run::Stopped => RunView::Stopped,
-        Run::Running { id, since, usage } => RunView::Running {
+        Run::Running {
+            id, since, usage, ..
+        } => RunView::Running {
             id: id.clone(),
             since: show_time(*since, zone),
             memory: usage.memory.rounded().to_string(),
             processes: usage.processes,
             join: format!("ludwig join {}", quoted(repo)),
         },
+        Run::LeftBehind { processes } => RunView::LeftBehind {
+            processes: *processes,
+        },
         Run::Failed { at, why } => RunView::Failed {
-            at: show_time(*at, zone),
+            at: at.map(|at| show_time(at, zone)),
             why: why.to_string(),
         },
     }

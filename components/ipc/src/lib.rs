@@ -1,5 +1,6 @@
-//! Requests from the CLI to the daemon, over an NNG request/reply socket. Every reply
-//! is immediate: a client that waits for an answer asks again.
+//! Requests from the CLI to the daemon, over an NNG request/reply socket. A reply doesn't
+//! wait for anybody's answer: a client that does asks again. Only what needs systemd takes
+//! time, and it holds up nothing else.
 
 mod client;
 mod server;
@@ -61,13 +62,13 @@ pub enum Request {
         repo: RepoName,
         conversation: Conversation,
     },
-    /// Begin to end what runs for the repo.
-    Stop(RepoName),
-    /// Whether this run still has a process.
-    Runs {
+    /// Begin to end this run, and never a newer one.
+    Stop {
         repo: RepoName,
         run: RunId,
     },
+    /// What Ludwig runs for the repo now.
+    Run(RepoName),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,9 +84,7 @@ pub enum Reply {
     Inbox(Inbox),
     /// Where a question or a document stands.
     Answer(Answer),
-    /// This is about to end.
-    Stopping(Stopping),
-    Runs(bool),
+    Run(RunNow),
     /// Nothing was done, and why.
     Refused(String),
 }
@@ -98,13 +97,21 @@ pub struct Sent {
     pub known_repos: Vec<RepoName>,
 }
 
-/// A session that is being stopped.
+/// What Ludwig runs for a repo now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Stopping {
-    pub run: RunId,
-    pub processes: usize,
-    /// What it used, ready to show.
-    pub memory: String,
+#[serde(rename_all = "snake_case")]
+pub enum RunNow {
+    Nothing,
+    Running {
+        run: RunId,
+        processes: usize,
+        /// What it uses, ready to show.
+        memory: String,
+    },
+    /// It was ended, but these are still there.
+    LeftBehind {
+        processes: usize,
+    },
 }
 
 /// Messages to a repo, oldest first.
@@ -120,6 +127,7 @@ mod tests {
     use super::*;
     use std::sync::mpsc;
     use std::thread;
+    use std::time::Duration;
 
     fn id(id: &str) -> MessageId {
         id.parse().unwrap()
@@ -133,8 +141,8 @@ mod tests {
         }
     }
 
-    fn stopping() -> Stopping {
-        Stopping {
+    fn running() -> RunNow {
+        RunNow::Running {
             run: RunId("run-1".into()),
             processes: 14,
             memory: "1.2 GB".into(),
@@ -172,8 +180,8 @@ mod tests {
                         Conversation::New => Reply::Done,
                         Conversation::Latest => Reply::Refused("no: it runs".into()),
                     },
-                    Request::Stop(_) => Reply::Stopping(stopping()),
-                    Request::Runs { run, .. } => Reply::Runs(run == stopping().run),
+                    Request::Stop { run, .. } => Reply::Refused(format!("no: {}", run.0)),
+                    Request::Run(_) => Reply::Run(running()),
                 })
             })
         });
@@ -219,9 +227,9 @@ mod tests {
             client.start(repo(), Conversation::New).unwrap();
             let refused = client.start(repo(), Conversation::Latest).unwrap_err();
             assert_eq!(refused.to_string(), "no: it runs");
-            assert_eq!(client.stop(repo()).unwrap(), stopping());
-            assert!(client.runs(repo(), stopping().run).unwrap());
-            assert!(!client.runs(repo(), RunId("run-2".into())).unwrap());
+            let refused = client.stop(repo(), RunId("run-1".into())).unwrap_err();
+            assert_eq!(refused.to_string(), "no: run-1");
+            assert_eq!(client.run(repo()).unwrap(), running());
         });
     }
 
@@ -248,7 +256,9 @@ mod tests {
     #[test]
     fn a_malformed_request_is_refused_and_the_server_goes_on() {
         with_server("inproc://malformed", |client| {
-            let reply = client.exchange(b"nonsense").unwrap();
+            let reply = client
+                .exchange(Duration::from_secs(5), b"nonsense")
+                .unwrap();
             assert!(matches!(reply, Reply::Refused(_)), "{reply:?}");
             assert!(client.ask(sender(), None, "?".into(), vec![]).is_ok());
         });

@@ -7,7 +7,7 @@ use chrono::{DateTime, Utc};
 use fact_log::{Log, LogError, MemoryLog};
 use file_store::{FileStore, MemoryStorage, Storage};
 use repos::{Bytes, Repo};
-use runner::{MemoryUnits, Runner, UnitsError};
+use runner::{MemoryUnits, Run, Runner, UnitsError};
 use tower::ServiceExt;
 
 const HOST_OK: &str = "127.0.0.1:5839";
@@ -27,7 +27,7 @@ fn sender() -> Sender {
 
 fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
     let runner = Runner::new(Vec::new(), MemoryUnits::new(now));
-    Hub::open(log, FileStore::new(files), now, Utc, runner).unwrap()
+    Hub::open(log, FileStore::new(files), now, Utc, runner, vec![]).unwrap()
 }
 
 /// A hub that manages utsikt, and its units.
@@ -40,7 +40,7 @@ fn managing() -> (Hub, MemoryUnits) {
     let units = MemoryUnits::new(now);
     let runner = Runner::new(vec![repo], units.clone());
     let files = FileStore::new(MemoryStorage::default());
-    let hub = Hub::open(MemoryLog::default(), files, now, Utc, runner);
+    let hub = Hub::open(MemoryLog::default(), files, now, Utc, runner, vec![]);
     (hub.unwrap(), units)
 }
 
@@ -404,6 +404,12 @@ async fn sessions_are_started_and_stopped() {
         let response = send(&hub, post(path), body).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path} {body}");
     }
+
+    units.becomes(&"utsikt".parse().unwrap(), Run::LeftBehind { processes: 1 });
+    let left = "an earlier session of utsikt left 1 process behind";
+    let response = send(&hub, post("/start"), r#"{"repo":"utsikt","resume":false}"#).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(error_of(response).await, left);
 
     units.fail(Some(UnitsError("no systemd".into())));
     let response = send(&hub, post("/start"), r#"{"repo":"utsikt","resume":false}"#).await;

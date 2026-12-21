@@ -1,0 +1,80 @@
+//! What is known of the sessions that Ludwig runs, from the looks so far.
+
+use bus::RepoName;
+use repos::Repo;
+use runner::{Found, Run, UnitsError};
+
+pub struct Runs {
+    pub known: Vec<Known>,
+    /// What is wrong for as long as the daemon runs.
+    lasting: Vec<String>,
+    /// What went wrong at the latest look.
+    latest: Vec<String>,
+}
+
+pub struct Known {
+    pub name: RepoName,
+    /// `None` if the repo isn't on the operator's list.
+    pub listed: Option<Repo>,
+    /// `None` if it was never read.
+    pub run: Option<Run>,
+    /// Whether the latest look failed, so that `run` is from an earlier one.
+    pub stale: bool,
+}
+
+impl Runs {
+    /// Before the first look.
+    pub fn new(listed: &[Repo], lasting: Vec<String>) -> Self {
+        let known = listed.iter().map(|repo| Known {
+            name: repo.name.clone(),
+            listed: Some(repo.clone()),
+            run: None,
+            stale: false,
+        });
+        Self {
+            known: known.collect(),
+            lasting,
+            latest: Vec::new(),
+        }
+    }
+
+    /// Take in a look. Where it failed, the last that was known stays, and is stale.
+    pub fn take_in(&mut self, look: Result<Vec<Found>, UnitsError>) {
+        self.latest.clear();
+        let found = match look {
+            Ok(found) => found,
+            Err(error) => {
+                self.latest.push(error.to_string());
+                for known in &mut self.known {
+                    known.stale = known.run.is_some();
+                }
+                return;
+            }
+        };
+        let mut before = std::mem::take(&mut self.known);
+        for Found { repo: name, run } in found {
+            let at = before.iter().position(|known| known.name == name);
+            let old = at.map(|at| before.remove(at));
+            let (listed, last) = old.map_or((None, None), |old| (old.listed, old.run));
+            let (run, stale) = match run {
+                Ok(run) => (Some(run), false),
+                Err(error) => {
+                    self.latest.push(format!("{name}: {error}"));
+                    let stale = last.is_some();
+                    (last, stale)
+                }
+            };
+            self.known.push(Known {
+                name,
+                listed,
+                run,
+                stale,
+            });
+        }
+    }
+
+    pub fn problem(&self) -> Option<String> {
+        let all: Vec<_> = self.lasting.iter().chain(&self.latest).cloned().collect();
+        (!all.is_empty()).then(|| all.join("\n"))
+    }
+}
