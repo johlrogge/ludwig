@@ -1,3 +1,4 @@
+// Copied from utsikt v0.1.0. Change it there, not here.
 // The app loop: actions go through a pure `update`, effects are data that `run` performs,
 // and drawing is batched by `schedule`.
 

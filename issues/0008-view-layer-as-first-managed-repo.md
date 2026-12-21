@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 ---
 
 # Make the view layer the first repo Ludwig manages
@@ -9,7 +9,7 @@ The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, 
 ## Done when
 
 - The repo exists, set up through #4 (bootstrap a repo), with a `VISION.md` drawn out of Joakim.
-- `view.ts`, `reconcile.ts`, `app.ts` and their tests have moved there. Ludwig uses them from there and keeps no copy.
+- `view.ts`, `reconcile.ts`, `app.ts` and their tests have moved there. Ludwig uses them from there. It has them as marked copies of a release, which nobody edits here: approved by Joakim on 2026-12-21.
 - A change that Ludwig needs is asked for over the bus, made by that repo's agents, and taken into use here.
 
 ## Notes
@@ -18,9 +18,11 @@ The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, 
 - Prior art and Joakim's earlier decisions: ADR-068 in MDMA. No JSX, views as data, typed.
 - MDMA's console is the likely second user.
 
-## To settle
+## Taking a new release into use
 
-- How a project takes it into use, when each one compiles its TypeScript file by file without a bundler.
+Files that start with `// Copied from utsikt` are changed in utsikt, never here: ask for the change with `ludwig ask --to utsikt`. A new release, from the repo root in the devenv shell:
+
+    just --justfile ~/projects/utsikt/justfile install <tag> components/page/web
 
 ## Vision, in Joakim's words
 
