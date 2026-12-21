@@ -44,7 +44,9 @@ Deno.test("every request goes to its own path, and the result to its subject", a
     [{ path: "/start", body: { repo: "utsikt", resume: true } }, {
       repo: "utsikt",
     }],
-    [{ path: "/stop", body: { repo: "utsikt" } }, { repo: "utsikt" }],
+    [{ path: "/stop", body: { repo: "utsikt", run: "run-1" } }, {
+      repo: "utsikt",
+    }],
   ];
   for (const [request, item] of requests) {
     assert.deepEqual(await sending(recorded, undefined, request), {

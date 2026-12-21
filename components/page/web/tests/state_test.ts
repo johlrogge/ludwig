@@ -358,7 +358,7 @@ Deno.test("a stop is sent only after its question", () => {
   const step = update(asked.state, run("stop"));
   assert.deepEqual(step.effects, [{
     type: "send",
-    request: { path: "/stop", body: { repo: "utsikt" } },
+    request: { path: "/stop", body: { repo: "utsikt", run: "run of 12:00" } },
   }]);
   // Neither the stop nor its question can be repeated meanwhile.
   const again = update(step.state, ask()).state;
@@ -447,16 +447,16 @@ for (const [name, before, begin] of BEGUN) {
     assert.equal(update(next, overdue).state, next);
   });
 
-  Deno.test(`a failed ${name} says why until it is retried or the run changes`, () => {
+  Deno.test(`a failed ${name} says why until it is retried or done after all`, () => {
     const state = after(...start, refused, shows(before));
     const { attempt } = runWorkOn(state, "utsikt");
     assert.ok(attempt?.phase === "failed");
     assert.equal(attempt.error, "No systemd");
     const retried = begin.reduce((s, a) => update(s, a).state, state);
     assert.equal(runWorkOn(retried, "utsikt").attempt?.phase, "sending");
-    const other = before === FAILED ? STOPPED : FAILED;
+    const done = name === "stop" ? STOPPED : running("12:09");
     assert.deepEqual(
-      runWorkOn(update(state, shows(other)).state, "utsikt"),
+      runWorkOn(update(state, shows(done)).state, "utsikt"),
       idle,
     );
   });
@@ -488,4 +488,32 @@ Deno.test("each repo has its own question and attempt", () => {
   );
   assert.deepEqual(runWorkOn(state, "mdma"), { asking: true, attempt: null });
   assert.equal(runWorkOn(state, "utsikt").attempt?.phase, "sending");
+});
+
+Deno.test("a run replaced within the same minute is another run", () => {
+  const first = running("12:00", "1.2 GB", "run-1");
+  const second = running("12:00", "1.2 GB", "run-2");
+  const state = after(shows(first), ask(), shows(second));
+  assert.deepEqual(runWorkOn(state, "utsikt"), idle);
+  assert.deepEqual(update(state, run("stop")).effects, []);
+  const step = update(update(state, ask()).state, run("stop"));
+  assert.deepEqual(step.effects, [{
+    type: "send",
+    request: { path: "/stop", body: { repo: "utsikt", run: "run-2" } },
+  }]);
+  assert.deepEqual(
+    utsikt(shows(first), ask(), run("stop"), accepted, shows(second)),
+    idle,
+  );
+});
+
+Deno.test("a stop refused because of another run says so, whichever comes first", () => {
+  const start = [shows(running("12:00")), ask(), run("stop")];
+  const replaced = shows(running("12:09"));
+  for (const end of [[refused, replaced], [replaced, refused]]) {
+    const { asking, attempt } = utsikt(...start, ...end);
+    assert.equal(asking, false);
+    assert.ok(attempt?.phase === "failed");
+    assert.equal(attempt.error, "No systemd");
+  }
 });

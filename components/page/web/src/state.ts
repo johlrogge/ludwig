@@ -205,28 +205,33 @@ export function outgoingRequest(outgoing: Outgoing): Request | null {
 }
 
 interface RunRules {
-  /** The repo's states in which it can be done. */
-  readonly from: readonly Run["state"][];
   /** The repo's states that are its result. */
   readonly lands: readonly Run["state"][];
-  readonly request: (repo: string) => Request;
+  /** Null when it can't be done with what runs now. */
+  readonly request: (repo: string, run: Run) => Request | null;
+}
+
+function startRequest(repo: string, run: Run, resume: boolean): Request | null {
+  return run.state === "running"
+    ? null
+    : { path: "/start", body: { repo, resume } };
 }
 
 const RUN_ACTS: Readonly<Record<RunAct, RunRules>> = {
   start: {
-    from: ["stopped", "failed"],
     lands: ["running"],
-    request: (repo) => ({ path: "/start", body: { repo, resume: false } }),
+    request: (repo, run) => startRequest(repo, run, false),
   },
   continue: {
-    from: ["stopped", "failed"],
     lands: ["running"],
-    request: (repo) => ({ path: "/start", body: { repo, resume: true } }),
+    request: (repo, run) => startRequest(repo, run, true),
   },
   stop: {
-    from: ["running"],
     lands: ["stopped", "failed"],
-    request: (repo) => ({ path: "/stop", body: { repo } }),
+    request: (repo, run) =>
+      run.state === "running"
+        ? { path: "/stop", body: { repo, run: run.id } }
+        : null,
   },
 };
 
@@ -238,7 +243,8 @@ export function runWorkOn(state: State, repo: string): RunWork {
 
 /**
  * The request for an act on a managed repo, or null when it can't be done now. A stop
- * takes a question on screen, about a run that is known to be the current one.
+ * takes a question on screen, which goes when the run does: so the run it names is the
+ * one that the question was about.
  */
 export function runRequest(
   state: State,
@@ -247,10 +253,9 @@ export function runRequest(
 ): Request | null {
   const work = runWorkOn(state, repo);
   const run = runOf(state.view, repo);
-  const { from, request } = RUN_ACTS[act];
-  if (run === null || isBusy(work) || !from.includes(run.state)) return null;
+  if (run === null || isBusy(work)) return null;
   const confirmed = work.asking && state.connection === "live";
-  return act === "stop" && !confirmed ? null : request(repo);
+  return act === "stop" && !confirmed ? null : RUN_ACTS[act].request(repo, run);
 }
 
 export function subjectOf({ body }: Request): Subject {
@@ -379,16 +384,15 @@ function withOutgoing(state: State, change: Partial<Outgoing>): State {
 }
 
 const NOT_SHOWN =
-  "The daemon accepted this, but no change has shown here since. You can try again.";
+  "The daemon accepted this, but it didn't show here in time. You can try again.";
 
 function runOf(view: View | null, repo: string): Run | null {
   return view?.managed.find(({ name }) => name === repo)?.run ?? null;
 }
 
-/** As far as the view tells: what a run uses changes, when it started doesn't. */
 function isSameRun(a: Run, b: Run): boolean {
   if (a.state === "running" && b.state === "running") {
-    return a.since === b.since;
+    return a.id === b.id;
   }
   if (a.state === "failed" && b.state === "failed") {
     return a.at === b.at && a.why === b.why;
@@ -403,20 +407,24 @@ function runsIn(state: State, next: View): State["runs"] {
     const before = runOf(state.view, name);
     return [
       name,
-      before === null || isSameRun(before, run) ? work : afterChange(work),
+      before === null || isSameRun(before, run) ? work : afterChange(work, run),
     ];
   }));
 }
 
 /**
- * Another run than before, whichever it is, takes back the question and ends the attempt.
- * One in flight stays until its response.
+ * Another run than before, whichever it is, takes back the question and ends an accepted
+ * attempt. One in flight stays until its response, and a failure stays to explain itself
+ * unless this is what the attempt was for.
  */
-function afterChange({ attempt }: RunWork): RunWork {
-  return {
-    asking: false,
-    attempt: attempt?.phase === "sending" ? { ...attempt, shown: true } : null,
-  };
+function afterChange({ attempt }: RunWork, run: Run): RunWork {
+  const over = attempt === null || attempt.phase === "sent" ||
+    (attempt.phase === "failed" && isResult(attempt.act, run));
+  return { asking: false, attempt: over ? null : { ...attempt, shown: true } };
+}
+
+function isResult(act: RunAct, run: Run): boolean {
+  return RUN_ACTS[act].lands.includes(run.state);
 }
 
 /** Accepted: over if the change has shown, else it waits for it, but not for good. */
@@ -436,9 +444,10 @@ function refused(state: State, repo: string, error: string): State {
   const { attempt } = runWorkOn(state, repo);
   const run = runOf(state.view, repo);
   if (attempt === null || run === null) return state;
-  const done = RUN_ACTS[attempt.act].lands.includes(run.state);
   return withRun(state, repo, {
-    attempt: done ? null : { ...attempt, phase: "failed", error },
+    attempt: isResult(attempt.act, run)
+      ? null
+      : { ...attempt, phase: "failed", error },
   });
 }
 

@@ -20,8 +20,13 @@ export const withItems = (
   later: readonly Item[] = [],
 ): View => ({ ...sample, waiting, later, messages: [], managed: [] });
 
-export const running = (since: string, memory = "1.2 GB"): Run => ({
+export const running = (
+  since: string,
+  memory = "1.2 GB",
+  id = `run of ${since}`,
+): Run => ({
   state: "running",
+  id,
   since,
   memory,
   processes: 14,
