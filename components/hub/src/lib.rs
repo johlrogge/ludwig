@@ -100,7 +100,7 @@ struct Shared {
     /// Outside the owner's lock too: a disk may take its time.
     issue_files: Box<dyn IssueFiles>,
     looking_at_issues: Mutex<()>,
-    /// Told of every new subscriber.
+    /// Tells every look that waits of a new subscriber.
     visits: Notify,
 }
 
@@ -545,14 +545,20 @@ impl Hub {
         owner.shelves.age(now);
         owner.publish();
         let views = owner.views.as_ref().map(watch::Sender::subscribe);
-        self.0.visits.notify_one();
+        self.0.visits.notify_waiters();
         views
     }
 
-    /// Until somebody is subscribed.
+    /// Until somebody is subscribed. Every look that waits goes on.
     pub async fn watched(&self) {
-        while !self.is_watched() {
-            self.0.visits.notified().await;
+        loop {
+            // Listening before the check, so that a visit in between isn't missed.
+            let mut visit = std::pin::pin!(self.0.visits.notified());
+            visit.as_mut().enable();
+            if self.is_watched() {
+                return;
+            }
+            visit.await;
         }
     }
 

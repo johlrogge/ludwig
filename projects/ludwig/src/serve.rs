@@ -635,6 +635,33 @@ mod tests {
         assert!(!is_watched().await);
     }
 
+    #[tokio::test]
+    async fn every_look_goes_on_when_somebody_looks() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
+            MemoryFiles::default(),
+            vec![],
+        )
+        .unwrap();
+        let waiting = [(); 3].map(|()| {
+            let hub = hub.clone();
+            tokio::spawn(async move { hub.watched().await })
+        });
+        tokio::task::yield_now().await;
+        assert!(waiting.iter().all(|look| !look.is_finished()));
+        let _page = hub.subscribe();
+        for look in waiting {
+            let went_on = tokio::time::timeout(Duration::from_secs(5), look).await;
+            went_on.expect("a look still waits").unwrap();
+        }
+    }
+
     /// A start takes until the test lets it.
     struct SlowStart(MemoryUnits, Mutex<Receiver<()>>);
 
