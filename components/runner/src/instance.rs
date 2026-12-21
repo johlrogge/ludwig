@@ -1,10 +1,17 @@
+use std::fs::{self, DirBuilder, Permissions};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use bus::RepoName;
 use sha2::{Digest, Sha256};
 
+use crate::UnitsError;
 use crate::trace::with_ending;
+
+/// The longest path that a socket can have.
+const MAX_SOCKET_PATH: usize = 107;
 
 /// One Ludwig, told apart from others by where its files are. The names of its units and
 /// its directory for terminals contain a key made from those places, so a daemon on
@@ -64,6 +71,28 @@ impl Instance {
         with_ending(&self.trace(repo), ".sock")
     }
 
+    /// The directory of the socket that only this repo's sandbox gets. The sandbox has the
+    /// directory mounted and not the socket, which is another one after a restart of Ludwig.
+    pub fn door(&self, repo: &RepoName) -> PathBuf {
+        // As a file name these two would lead elsewhere.
+        let name = match escape(repo) {
+            dots if dots == "." || dots == ".." => dots.replace('.', "\\x2e"),
+            name => name,
+        };
+        self.terminals.join("doors").join(name)
+    }
+
+    /// Make sure that the directory of a repo's own socket is there, for the operator alone,
+    /// and tell where the socket goes.
+    pub fn make_door(&self, repo: &RepoName) -> Result<PathBuf, UnitsError> {
+        let door = self.door(repo);
+        let socket = door.join("ludwig.sock");
+        check_socket_path(&socket)?;
+        make_private(&door)
+            .map_err(|e| UnitsError(format!("cannot prepare {}: {e}", door.display())))?;
+        Ok(socket)
+    }
+
     /// Where the files of a repo's latest run are, up to their endings.
     pub(crate) fn trace(&self, repo: &RepoName) -> PathBuf {
         self.terminals.join(escape(repo))
@@ -74,6 +103,20 @@ impl Instance {
     pub fn dtach(&self) -> PathBuf {
         self.terminals.join("dtach")
     }
+}
+
+pub(crate) fn check_socket_path(path: &Path) -> Result<(), UnitsError> {
+    if path.as_os_str().len() > MAX_SOCKET_PATH {
+        let path = path.display();
+        return Err(UnitsError(format!("{path} is too long for a socket")));
+    }
+    Ok(())
+}
+
+fn make_private(dir: &Path) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    // It may have been there already.
+    fs::set_permissions(dir, Permissions::from_mode(0o700))
 }
 
 /// The repo's name as a part of a unit's name, where systemd allows few characters. The
@@ -156,6 +199,19 @@ mod tests {
     }
 
     #[test]
+    fn a_door_that_was_there_is_made_private() {
+        let root = tempfile::tempdir().unwrap();
+        let instance = Instance::new(Path::new("/data"), root.path());
+        let door = instance.door(&name("utsikt"));
+        fs::create_dir_all(&door).unwrap();
+        fs::set_permissions(&door, Permissions::from_mode(0o755)).unwrap();
+        let socket = instance.make_door(&name("utsikt")).unwrap();
+        assert_eq!(socket, door.join("ludwig.sock"));
+        let mode = fs::metadata(&door).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
     fn no_name_leads_out_of_the_directory() {
         let instance = instance("/data", "/run");
         for path in [
@@ -163,6 +219,15 @@ mod tests {
             with_ending(&instance.trace(&name("..")), ".ended"),
         ] {
             assert_eq!(path.parent(), Some(instance.terminals()));
+        }
+        for (of, dir) in [
+            ("..", r"\x2e\x2e"),
+            (".", r"\x2e"),
+            (".x", ".x"),
+            ("a b", r"a\x20b"),
+        ] {
+            let doors = instance.terminals().join("doors");
+            assert_eq!(instance.door(&name(of)), doors.join(dir));
         }
     }
 }

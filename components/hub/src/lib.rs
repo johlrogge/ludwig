@@ -221,6 +221,20 @@ impl Hub {
         Ok(door.admit(claim, &self.owner().bus)?)
     }
 
+    /// The repos that need a door of their own: those on the operator's list, and others for
+    /// as long as their session runs.
+    pub fn need_doors(&self) -> Vec<RepoName> {
+        let owner = self.owner();
+        owner.runs.known.iter().map(|k| k.name.clone()).collect()
+    }
+
+    /// What is wrong with the doors now; it replaces what was wrong before.
+    pub fn doors_have(&self, problems: Vec<String>) {
+        let mut owner = self.owner();
+        owner.runs.doors = problems;
+        owner.publish();
+    }
+
     pub fn say(
         &self,
         speaker: &Speaker,
@@ -970,11 +984,23 @@ mod tests {
         let mdma = view(&hub).managed[2].clone();
         assert_eq!((mdma.listed, &*mdma.limit), (false, "16 GB"));
         assert_eq!(mdma.dir, "/projects/mdma");
+        let listed = ["ludwig", "utsikt"].map(name);
+        assert_eq!(hub.need_doors(), [&listed[..], &[name("mdma")]].concat());
+        units.fail(Some(UnitsError("no systemd".into())));
+        hub.refresh();
+        assert_eq!(hub.need_doors().len(), 3, "it may still run");
+        units.fail(None);
         let RunView::Running { id, .. } = mdma.run else {
             panic!("{:?}", mdma.run);
         };
         hub.stop(&name("mdma"), &id).unwrap();
         assert_eq!(view(&hub).managed.len(), 2);
+        assert_eq!(hub.need_doors(), listed);
+        hub.doors_have(vec!["the door of utsikt is stuck".into()]);
+        let problem = view(&hub).problem.clone();
+        assert_eq!(problem.as_deref(), Some("the door of utsikt is stuck"));
+        hub.doors_have(vec![]);
+        assert_eq!(view(&hub).problem, None);
     }
 
     #[test]

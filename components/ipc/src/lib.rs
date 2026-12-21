@@ -11,7 +11,7 @@ use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError};
-pub use server::{Responder, Server, ServerError};
+pub use server::{Responder, Server, ServerError, Stopper};
 
 /// The largest request or reply, in bytes. NNG drops the connection over a larger one.
 const MAX_MESSAGE: usize = 8 << 20;

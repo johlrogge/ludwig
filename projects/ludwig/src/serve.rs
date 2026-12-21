@@ -22,6 +22,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
+use crate::doors::Doors;
 
 const DEFAULT_PORT: u16 = 5839;
 
@@ -70,6 +71,10 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let mut interrupt = signal(SignalKind::interrupt())?;
     let mut terminate = signal(SignalKind::terminate())?;
     let ipc = Server::listen(&ctx.paths.socket_address()?)?;
+    // The doors of the listed repos are open before any session can be started. The others
+    // follow at the first look at what runs.
+    let mut doors = Doors::new(hub.clone(), ctx.paths.instance()?);
+    doors.keep();
 
     let stop_ipc = ipc.stopper();
     // Dropped when the IPC side ends, also by a panic: a daemon without it must not go on.
@@ -90,7 +95,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let web = tokio::spawn(web.into_future());
 
     let looks = [
-        tokio::spawn(look_at_runs(hub.clone())),
+        tokio::spawn(look_at_runs(hub.clone(), doors)),
         tokio::spawn(look_at_sessions(hub.clone())),
     ];
 
@@ -104,6 +109,10 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     // Closing the hub ends the event streams, which would otherwise never finish. A
     // connection that is still open after the grace period is dropped.
     looks.iter().for_each(JoinHandle::abort);
+    for look in looks {
+        // It was aborted, and with it the doors are closed.
+        let _ = look.await;
+    }
     stop_ipc.stop();
     hub.close();
     drop(stop_web);
@@ -133,7 +142,8 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
     Ok((runner, problems))
 }
 
-async fn look_at_runs(hub: Hub) {
+/// The doors go by what runs, and close when this ends.
+async fn look_at_runs(hub: Hub, mut doors: Doors) {
     let mut ticks = tokio::time::interval(LOOK_INTERVAL);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
@@ -142,6 +152,7 @@ async fn look_at_runs(hub: Hub) {
         if look(&hub, OVERDUE, Hub::refresh, given_up).await.is_err() {
             return;
         }
+        doors.keep();
     }
 }
 
@@ -195,7 +206,7 @@ fn repo_in(dir: &Path) -> Result<Option<RepoName>, String> {
 
 /// All calls through one door come through here, so what waits for systemd does that on a
 /// thread of its own.
-fn respond(hub: &Hub, door: &Door, call: Call, responder: Responder) {
+pub fn respond(hub: &Hub, door: &Door, call: Call, responder: Responder) {
     match call {
         Call::Operator(_) => {
             let (hub, door) = (hub.clone(), door.clone());

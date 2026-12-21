@@ -1,3 +1,4 @@
+mod doors;
 mod files;
 mod inbox;
 mod paths;
