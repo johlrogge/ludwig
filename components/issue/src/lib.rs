@@ -1,0 +1,197 @@
+//! Local issues: one Markdown file each, in `issues/`. The format is described in
+//! `issues/README.md`. This crate parses text; reading the files is the caller's job.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::str::FromStr;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct IssueNumber(u32);
+
+impl fmt::Display for IssueNumber {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "#{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Open,
+    Doing,
+    Done,
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.pad(match self {
+            Status::Open => "open",
+            Status::Doing => "doing",
+            Status::Done => "done",
+        })
+    }
+}
+
+impl FromStr for Status {
+    type Err = Problem;
+
+    fn from_str(s: &str) -> Result<Self, Problem> {
+        match s {
+            "open" => Ok(Status::Open),
+            "doing" => Ok(Status::Doing),
+            "done" => Ok(Status::Done),
+            other => Err(Problem::UnknownStatus(other.to_owned())),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issue {
+    pub number: IssueNumber,
+    pub status: Status,
+    pub title: String,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{file}: {problem}")]
+pub struct IssueError {
+    pub file: String,
+    pub problem: Problem,
+}
+
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Problem {
+    #[error("the file name must be NNNN-short-name.md")]
+    FileName,
+    #[error("missing front matter between `---` lines")]
+    NoFrontMatter,
+    #[error("missing `status:` in the front matter")]
+    NoStatus,
+    #[error("unknown status `{0}`: use open, doing or done")]
+    UnknownStatus(String),
+    #[error("missing a `# Title` line")]
+    NoTitle,
+    #[error("number {0} is already used by another issue")]
+    DuplicateNumber(IssueNumber),
+}
+
+/// Parse `(file name, text)` pairs into issues, ordered by number.
+pub fn parse_all<N, T>(files: impl IntoIterator<Item = (N, T)>) -> Result<Vec<Issue>, IssueError>
+where
+    N: AsRef<str>,
+    T: AsRef<str>,
+{
+    let mut issues = BTreeMap::new();
+    for (name, text) in files {
+        let at_file = |problem| IssueError {
+            file: name.as_ref().to_owned(),
+            problem,
+        };
+        let issue = parse(name.as_ref(), text.as_ref()).map_err(at_file)?;
+        let number = issue.number;
+        if issues.insert(number, issue).is_some() {
+            return Err(at_file(Problem::DuplicateNumber(number)));
+        }
+    }
+    Ok(issues.into_values().collect())
+}
+
+fn parse(file_name: &str, text: &str) -> Result<Issue, Problem> {
+    let number = number_in(file_name).ok_or(Problem::FileName)?;
+    let (front_matter, body) = text
+        .strip_prefix("---\n")
+        .and_then(|rest| rest.split_once("\n---\n"))
+        .ok_or(Problem::NoFrontMatter)?;
+    let status = first_with_prefix(front_matter, "status:")
+        .ok_or(Problem::NoStatus)?
+        .parse()?;
+    let title = first_with_prefix(body, "# ")
+        .ok_or(Problem::NoTitle)?
+        .to_owned();
+    Ok(Issue {
+        number,
+        status,
+        title,
+    })
+}
+
+fn number_in(file_name: &str) -> Option<IssueNumber> {
+    let (digits, name) = file_name.strip_suffix(".md")?.split_once('-')?;
+    let well_formed =
+        digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()) && !name.is_empty();
+    well_formed
+        .then(|| digits.parse().ok())
+        .flatten()
+        .map(IssueNumber)
+}
+
+fn first_with_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(prefix))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BUS: &str = "---\nstatus: doing\n---\n\n# Kick bike bus\n\nText.\n";
+    const HOOKS: &str = "---\nstatus: open\n---\n\n# Hooks\n";
+
+    fn problem(name: &str, text: &str) -> Problem {
+        parse_all([(name, text)]).unwrap_err().problem
+    }
+
+    #[test]
+    fn issues_come_back_ordered_by_number() {
+        let issues = parse_all([("0003-hooks.md", HOOKS), ("0001-bus.md", BUS)]).unwrap();
+        assert_eq!(
+            issues,
+            [
+                Issue {
+                    number: IssueNumber(1),
+                    status: Status::Doing,
+                    title: "Kick bike bus".into()
+                },
+                Issue {
+                    number: IssueNumber(3),
+                    status: Status::Open,
+                    title: "Hooks".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_malformed_issue_is_an_error_naming_the_file() {
+        let error = parse_all([("0001-bus.md", "# No front matter\n")]).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "0001-bus.md: missing front matter between `---` lines"
+        );
+    }
+
+    #[test]
+    fn each_missing_part_has_its_own_problem() {
+        assert_eq!(problem("bus.md", BUS), Problem::FileName);
+        assert_eq!(problem("1-bus.md", BUS), Problem::FileName);
+        assert_eq!(
+            problem("0001-a.md", "---\nx: y\n---\n# T\n"),
+            Problem::NoStatus
+        );
+        assert_eq!(
+            problem("0001-a.md", "---\nstatus: later\n---\n# T\n"),
+            Problem::UnknownStatus("later".into())
+        );
+        assert_eq!(
+            problem("0001-a.md", "---\nstatus: open\n---\ntext\n"),
+            Problem::NoTitle
+        );
+    }
+
+    #[test]
+    fn a_number_is_used_once() {
+        let error = parse_all([("0001-bus.md", BUS), ("0001-hooks.md", HOOKS)]).unwrap_err();
+        assert_eq!(error.problem, Problem::DuplicateNumber(IssueNumber(1)));
+    }
+}
