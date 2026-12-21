@@ -2,9 +2,12 @@
 //! and parsed the same way, by [`read`].
 
 use std::collections::BTreeMap;
-use std::io;
+use std::io::{self, Read};
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+
+use rustix::fs::{self, Mode, OFlags};
 
 use crate::{Issue, parse_all};
 
@@ -53,29 +56,70 @@ fn short(dir: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// The files on disk.
+/// The files on disk. A session controls its repo, so nothing is followed: `issues` must
+/// be a directory of its own, and each issue file a regular file in it, of at most
+/// [`MOST`] bytes. Anything else refuses the whole directory, naming the file.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DirFiles;
+
+/// The most bytes that an issue file may have.
+pub const MOST: u64 = 64 * 1024;
 
 impl IssueFiles for DirFiles {
     fn files(&self, dir: &Path) -> io::Result<Option<Vec<Named>>> {
         let dir_name = short(dir);
-        let entries = match std::fs::read_dir(dir) {
+        match std::fs::symlink_metadata(dir) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            entries => entries.map_err(at(&dir_name))?,
-        };
+            Err(e) => return Err(at(&dir_name)(e)),
+            Ok(meta) if !meta.is_dir() => return Err(refused(&dir_name, "not a directory")),
+            Ok(_) => {}
+        }
+        // Each file is opened in this directory, even if `dir` is replaced meanwhile.
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let opened = fs::openat(fs::CWD, dir, flags, Mode::empty());
+        let held = opened.map_err(|e| at(&dir_name)(e.into()))?;
+        let entries = std::fs::read_dir(dir).map_err(at(&dir_name))?;
         let mut files = Vec::new();
         for entry in entries {
             let entry = entry.map_err(at(&dir_name))?;
             let name = entry.file_name().to_string_lossy().into_owned();
             if is_issue(&name) {
                 let path = format!("{dir_name}/{name}");
-                let text = std::fs::read_to_string(entry.path()).map_err(at(&path))?;
+                let kind = entry.file_type().map_err(at(&path))?;
+                if !kind.is_file() {
+                    return Err(refused(&path, "not a regular file"));
+                }
+                let text = read_small(&held, &entry.file_name()).map_err(at(&path))?;
                 files.push((name, text));
             }
         }
         Ok(Some(files))
     }
+}
+
+/// A regular file in the directory, never through a link, and never waiting for a writer.
+fn read_small(dir: &OwnedFd, name: &std::ffi::OsStr) -> io::Result<String> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = std::fs::File::from(fs::openat(dir, name, flags, Mode::empty())?);
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MOST + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MOST {
+        let most = MOST / 1024;
+        let error = format!("larger than {most} KiB");
+        return Err(io::Error::new(io::ErrorKind::InvalidData, error));
+    }
+    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// An error about what isn't read at all.
+fn refused(name: &str, why: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {why}"))
 }
 
 /// An error that names what it is about.
@@ -157,5 +201,56 @@ mod tests {
             panic!("read");
         };
         assert!(problem.starts_with("issues/0004-x.md: "), "{problem}");
+    }
+
+    /// A repo with an issues directory that has one good issue.
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path().join("issues");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("0003-hooks.md"), OPEN).unwrap();
+        (repo, dir)
+    }
+
+    #[test]
+    fn a_link_to_a_file_outside_is_named_and_not_followed() {
+        let (repo, dir) = repo();
+        let outside = repo.path().join("secret.md");
+        std::fs::write(&outside, OPEN).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("0004-x.md")).unwrap();
+        let problem = "issues/0004-x.md: not a regular file".to_owned();
+        assert_eq!(read(&DirFiles, &dir), Shelf::Bad(problem));
+    }
+
+    #[test]
+    fn issues_that_is_a_link_is_not_followed() {
+        let (repo, elsewhere) = repo();
+        let dir = repo.path().join("linked");
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        let problem = "linked: not a directory".to_owned();
+        assert_eq!(read(&DirFiles, &dir), Shelf::Bad(problem));
+    }
+
+    #[test]
+    fn a_fifo_is_named_and_never_waited_for() {
+        let (_repo, dir) = repo();
+        let mode = Mode::RUSR | Mode::WUSR;
+        fs::mknodat(fs::CWD, dir.join("0004-x.md"), fs::FileType::Fifo, mode, 0).unwrap();
+        let problem = "issues/0004-x.md: not a regular file".to_owned();
+        assert_eq!(read(&DirFiles, &dir), Shelf::Bad(problem));
+    }
+
+    #[test]
+    fn a_file_larger_than_64_kib_is_refused_by_name() {
+        let (_repo, dir) = repo();
+        let most = OPEN.to_owned() + &"x".repeat(usize::try_from(MOST).unwrap() - OPEN.len());
+        std::fs::write(dir.join("0004-x.md"), &most).unwrap();
+        let Shelf::Read(issues) = read(&DirFiles, &dir) else {
+            panic!("not read");
+        };
+        assert_eq!(issues.len(), 2, "64 KiB is not too large");
+        std::fs::write(dir.join("0004-x.md"), most + "x").unwrap();
+        let problem = "issues/0004-x.md: larger than 64 KiB".to_owned();
+        assert_eq!(read(&DirFiles, &dir), Shelf::Bad(problem));
     }
 }
