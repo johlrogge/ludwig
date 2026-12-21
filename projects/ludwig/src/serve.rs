@@ -8,7 +8,7 @@ use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
-use ipc::{Inbox, Reply, Request, Sent, Server};
+use ipc::{Inbox, Reply, Request, Sent, Server, Stopping};
 use repos::Repo;
 use runner::{Programs, Runner, SystemdUnits};
 use tokio::net::TcpListener;
@@ -166,6 +166,17 @@ fn reply(hub: &Hub, port: u16, request: Request) -> Reply {
         Request::Reply { sender, item, text } => {
             hub.reply_from(&sender, item, text).map(|()| Reply::Done)
         }
+        Request::Start { repo, conversation } => {
+            hub.start(&repo, conversation).map(|()| Reply::Done)
+        }
+        Request::Stop(repo) => hub.stop_current(&repo).map(|(run, usage)| {
+            Reply::Stopping(Stopping {
+                run,
+                processes: usage.processes,
+                memory: usage.memory.rounded().to_string(),
+            })
+        }),
+        Request::Runs { repo, run } => hub.runs(&repo, &run).map(Reply::Runs),
     };
     reply.unwrap_or_else(refused)
 }
@@ -190,7 +201,8 @@ mod tests {
     use bus::{Answer, Sender};
     use fact_log::MemoryLog;
     use file_store::MemoryStorage;
-    use runner::MemoryUnits;
+    use repos::Bytes;
+    use runner::{Conversation, MemoryUnits, Usage};
 
     #[test]
     fn requests_reach_the_hub() {
@@ -336,6 +348,54 @@ mod tests {
                 by: b.repo.clone(),
                 reply: "5839".into()
             })
+        );
+    }
+
+    #[test]
+    fn sessions_are_started_and_stopped_through_the_hub() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let units = MemoryUnits::new(now);
+        let name: bus::RepoName = "utsikt".parse().unwrap();
+        let repo = Repo {
+            name: name.clone(),
+            dir: "/projects/utsikt".into(),
+            memory: Bytes::gb(8),
+        };
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(vec![repo], units.clone()),
+        )
+        .unwrap();
+        let send = |request| reply(&hub, 6000, request);
+        let start = || {
+            send(Request::Start {
+                repo: name.clone(),
+                conversation: Conversation::Latest,
+            })
+        };
+        assert_eq!(start(), Reply::Done);
+        assert_eq!(start(), refused("a session of utsikt runs already"));
+        assert_eq!(units.started(), [(name.clone(), Conversation::Latest)]);
+        let usage = Usage {
+            memory: Bytes(323 << 20),
+            processes: 14,
+        };
+        units.uses(&name, usage);
+        let Reply::Stopping(stopping) = send(Request::Stop(name.clone())) else {
+            panic!("it didn't stop");
+        };
+        assert_eq!((stopping.processes, &*stopping.memory), (14, "320 MB"));
+        let runs = Request::Runs {
+            repo: name.clone(),
+            run: stopping.run,
+        };
+        assert_eq!(send(runs), Reply::Runs(false));
+        assert_eq!(
+            send(Request::Stop(name.clone())),
+            refused("nothing runs for utsikt")
         );
     }
 }

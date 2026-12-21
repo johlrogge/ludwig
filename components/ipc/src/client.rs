@@ -5,8 +5,9 @@ use bus::{Answer, MessageId, RepoName, Sender};
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
 use nng::{Error, Protocol, Socket};
+use runner::{Conversation, RunId};
 
-use crate::{Inbox, MAX_MESSAGE, Reply, Request, Sent};
+use crate::{Inbox, MAX_MESSAGE, Reply, Request, Sent, Stopping};
 
 /// Replies are immediate, so this only bounds a daemon that hangs.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -119,6 +120,28 @@ impl Client {
     pub fn answer_to(&self, item: MessageId) -> Result<Answer, ClientError> {
         match self.request(&Request::AnswerTo(item))? {
             Reply::Answer(answer) => Ok(answer),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Start the session of a repo on the operator's list.
+    pub fn start(&self, repo: RepoName, conversation: Conversation) -> Result<(), ClientError> {
+        done(self.request(&Request::Start { repo, conversation })?)
+    }
+
+    /// Begin to end what runs for the repo. It is gone once it no longer
+    /// [runs](Self::runs).
+    pub fn stop(&self, repo: RepoName) -> Result<Stopping, ClientError> {
+        match self.request(&Request::Stop(repo))? {
+            Reply::Stopping(stopping) => Ok(stopping),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Whether this run of the repo still has a process.
+    pub fn runs(&self, repo: RepoName, run: RunId) -> Result<bool, ClientError> {
+        match self.request(&Request::Runs { repo, run })? {
+            Reply::Runs(runs) => Ok(runs),
             other => Err(unexpected(other)),
         }
     }

@@ -6,6 +6,7 @@ mod server;
 
 use attachment::{File, LIMIT};
 use bus::{Answer, Incoming, MessageId, RepoName, Sender};
+use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError};
@@ -55,6 +56,18 @@ pub enum Request {
         item: MessageId,
         text: String,
     },
+    /// Start the session of a repo on the operator's list.
+    Start {
+        repo: RepoName,
+        conversation: Conversation,
+    },
+    /// Begin to end what runs for the repo.
+    Stop(RepoName),
+    /// Whether this run still has a process.
+    Runs {
+        repo: RepoName,
+        run: RunId,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +83,9 @@ pub enum Reply {
     Inbox(Inbox),
     /// Where a question or a document stands.
     Answer(Answer),
+    /// This is about to end.
+    Stopping(Stopping),
+    Runs(bool),
     /// Nothing was done, and why.
     Refused(String),
 }
@@ -80,6 +96,15 @@ pub struct Sent {
     pub id: MessageId,
     /// The repos that were ever heard from; empty for a message to the operator.
     pub known_repos: Vec<RepoName>,
+}
+
+/// A session that is being stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Stopping {
+    pub run: RunId,
+    pub processes: usize,
+    /// What it used, ready to show.
+    pub memory: String,
 }
 
 /// Messages to a repo, oldest first.
@@ -104,6 +129,14 @@ mod tests {
             id: "session-a".parse().unwrap(),
             dir: "/projects/ludwig".into(),
             repo: "ludwig".parse().unwrap(),
+        }
+    }
+
+    fn stopping() -> Stopping {
+        Stopping {
+            run: RunId("run-1".into()),
+            processes: 14,
+            memory: "1.2 GB".into(),
         }
     }
 
@@ -133,6 +166,12 @@ mod tests {
                 }),
                 Request::Arrive(_) | Request::Take { .. } => Reply::Done,
                 Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
+                Request::Start { conversation, .. } => match conversation {
+                    Conversation::New => Reply::Done,
+                    Conversation::Latest => Reply::Refused("no: it runs".into()),
+                },
+                Request::Stop(_) => Reply::Stopping(stopping()),
+                Request::Runs { run, .. } => Reply::Runs(run == stopping().run),
             })
         });
         test(&Client::new(address));
@@ -173,6 +212,13 @@ mod tests {
             }
             let refused = client.reply(sender(), id("7"), "80".into()).unwrap_err();
             assert_eq!(refused.to_string(), "no: 80");
+
+            client.start(repo(), Conversation::New).unwrap();
+            let refused = client.start(repo(), Conversation::Latest).unwrap_err();
+            assert_eq!(refused.to_string(), "no: it runs");
+            assert_eq!(client.stop(repo()).unwrap(), stopping());
+            assert!(client.runs(repo(), stopping().run).unwrap());
+            assert!(!client.runs(repo(), RunId("run-2".into())).unwrap());
         });
     }
 

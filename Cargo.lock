@@ -496,6 +496,7 @@ dependencies = [
  "attachment",
  "bus",
  "nng",
+ "runner",
  "serde",
  "serde_json",
  "tempfile",
