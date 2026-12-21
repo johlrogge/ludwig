@@ -1,3 +1,4 @@
+// Copied from utsikt v0.1.0. Change it there, not here.
 // Makes a node tree match a view. Nodes are matched by tag and key, or by tag and order
 // when there is no key. A matched node is kept, and moved if needed, never recreated.
 

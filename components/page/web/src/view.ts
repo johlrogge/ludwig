@@ -1,3 +1,4 @@
+// Copied from utsikt v0.1.0. Change it there, not here.
 // Views as data. A view is a tree of plain objects and strings; reconcile.ts turns it
 // into nodes. An event names an action, or a pure function from the event to an action.
 
@@ -23,7 +24,7 @@ export type View<A extends Tagged> = Element<A> | string;
 
 /** The tags in use, with the attributes and events each one takes. */
 interface Tags {
-  div: { attrs: { "data-connection"?: string }; events: never };
+  div: Plain;
   header: Plain;
   section: Plain;
   article: Plain;
@@ -78,6 +79,7 @@ interface CommonAttrs {
   role?: "alert" | "status";
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
+  [data: `data-${string}`]: string;
 }
 
 export type Tag = keyof Tags;
