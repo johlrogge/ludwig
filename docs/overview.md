@@ -65,6 +65,8 @@ export interface WorkRequest { readonly repo: string; readonly issue: number; }
 
 CLI: `--issue <N>` (`13` or `#13`) on `say`, `ask` and `show`, with or without `--to`. The number is an issue of the sender's repo; the daemon doesn't check it.
 
+Settled while writing the contract: `forYou`, on decks and cards, counts open items in `waiting` and in `later`. `asking` lists every question that a session of the repo waits on, to the operator or to a repo. The sample has message 10, "work on #2 (Read the sensors)" from the operator to beacon, behind the handed card; the server must produce it.
+
 ## Where each part lives
 
 - **`components/issue`:** `IssueNumber` gets serde. A seam `trait IssueFiles { fn files(&self, dir) -> io::Result<Option<Vec<(String, String)>>> }` with `DirFiles` and `MemoryFiles`. `issue::read(&dyn IssueFiles, dir) -> Shelf { NoDir | Bad(String) | Read(Vec<Issue>) }` parses for both. `read_issue_files` moves here from `projects/ludwig/src/main.rs`, so `just issues` and the daemon share one reader.
