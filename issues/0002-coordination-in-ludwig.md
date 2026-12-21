@@ -16,7 +16,16 @@ Why it matters, from Joakim on 2026-12-21: he could no longer find the open ques
 - An approval is a fact: what was approved, by whom and when. An agent can check it with the CLI instead of trusting prose.
 - The plan for #3 (Claude Code hooks) is proposed, discussed and approved in Ludwig.
 
-## To settle in the plan
+## Proposed plan
 
-- Which files the daemon may serve. A page that opens any path a session names could show secrets, so probably only files inside the session's repo, and never run as HTML or script.
-- Whether a link shows the file as it is now, or as it was when it was sent.
+Three steps, each usable on its own.
+
+1. **Todo list and files.**
+   - `ludwig ask "…" --file VISION.md` attaches files to a question. `ludwig show VISION.md "…"` asks Joakim to look at a file, without a question.
+   - The page starts with "Waiting for you": questions and documents from all sessions, oldest first. A question leaves the list when it is answered, a document when he marks it as read or replies. He can put an item off without losing it.
+   - The CLI reads the file and sends its contents, so the daemon never opens a path that a session names. The daemon keeps a copy under its hash, in its own directory. What Joakim read is then on record, even if the file changes later.
+   - Text is shown as text and pictures as pictures, never as HTML or script. There is a size limit, with a clear error.
+2. **Approvals as facts.** `ludwig ask --approve "Merge feature/x into develop"` gives him Approve and Decline, with room for a comment. `ludwig approved <id>` exits 0 only when he approved.
+3. **Threads.** A message can belong to a topic, and the page can show one topic from start to end.
+
+Files as readable Markdown come after step 1, if plain text turns out to be too little.
