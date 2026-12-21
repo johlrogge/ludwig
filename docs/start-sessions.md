@@ -1,6 +1,6 @@
 # Starting and isolating sessions
 
-The design for #10 (start sessions from Ludwig) and #14 (isolate the sessions Ludwig starts), by the architect on 2026-12-21. Joakim approved the direction and slice 1 on 2026-12-21, with decisions 1, 2 and 6 as recommended. On 5 he said that 8 GB "is probably too small for MDMA": the limit is set per repo, 8 GB when nothing is set. The decisions for slices 2 and 3 are still to be asked.
+The design for #10 (start sessions from Ludwig) and #14 (isolate the sessions Ludwig starts), by the architect on 2026-12-21. Joakim approved the direction and slice 1 on 2026-12-21, with decisions 1, 2 and 6 as recommended. On 5 he said that 8 GB "is probably too small for MDMA": the limit is set per repo, 8 GB when nothing is set. MDMA starts with 16 GB. The decisions for slices 2 and 3 are still to be asked.
 
 I changed nothing in the repo and started no logged-in session. My trial daemon ran on port 5941 with temporary directories. The trial units and processes are stopped.
 - **[tested]**: tried here.
@@ -164,6 +164,9 @@ A and B can run in parallel once the types are agreed, and so can C and D.
 7. **May sessions reach the whole internet and his home network?** Recommend yes for now; limiting it takes a list that he would have to maintain.
 
 ## Try by hand before building
+
+**Done on 2026-12-21, for slice 1:** real Claude Code in utsikt, in a unit with `dtach -N`. It started with nobody joined, waited at the trust question until Joakim joined and answered it, drew its screen on joining, went on after he left with Ctrl+\, woke for a message and answered it. Stopping the unit took half a second and left nothing. Not tried: waiting overnight.
+
 **Before slice 1**
 1. `dtach -N` in a unit with `devenv shell -- claude`: does it start with nobody joined, and redraw when he joins? If not, `screen -D -m` held a sandboxed terminal in a unit **[tested]**.
 2. Leave such a session with `ludwig inbox` waiting overnight, then write to it.
