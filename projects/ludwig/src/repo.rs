@@ -18,8 +18,7 @@ pub enum RepoError {
     NoName(PathBuf),
 }
 
-/// The name of the directory that holds the repo's common git directory, so that every
-/// worktree and subdirectory gives the main checkout's name. Outside git, the
+/// The repo's name, the same for all its worktrees and subdirectories. Outside git, the
 /// directory's own name.
 pub fn repo_of(dir: &Path) -> Result<RepoName, RepoError> {
     let output = Command::new("git")
@@ -29,19 +28,33 @@ pub fn repo_of(dir: &Path) -> Result<RepoName, RepoError> {
         .env("LC_ALL", "C")
         .output()
         .map_err(RepoError::NoGit)?;
-    let home = if output.status.success() {
+    let name = if output.status.success() {
         let git_dir = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-        let git_dir = Path::new(OsStr::from_bytes(git_dir));
-        git_dir.parent().unwrap_or(git_dir)
+        name_from(Path::new(OsStr::from_bytes(git_dir)))
     } else {
         let why = String::from_utf8_lossy(&output.stderr);
         if !is_outside_git(&why) {
             return Err(RepoError::Git(why.trim().to_owned()));
         }
-        dir
+        last_part(dir)
     };
-    let name = home.file_name().unwrap_or_default().to_string_lossy();
-    name.parse().map_err(|_| RepoError::NoName(home.to_owned()))
+    name.parse().map_err(|_| RepoError::NoName(dir.to_owned()))
+}
+
+/// A repo's name from its common git directory. `.git` and `.bare` are inside the
+/// directory that it is named after. A bare repo is that directory, and so is a
+/// submodule's git directory, `.git/modules/<name>` in the repo around it.
+fn name_from(git_dir: &Path) -> String {
+    let own = last_part(git_dir);
+    if own.starts_with('.') {
+        return git_dir.parent().map(last_part).unwrap_or_default();
+    }
+    own.strip_suffix(".git").unwrap_or(&own).to_owned()
+}
+
+fn last_part(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default();
+    name.to_string_lossy().into_owned()
 }
 
 /// A worktree whose main checkout is gone is "not a git repository" too, but then git
@@ -87,6 +100,46 @@ mod tests {
         std::fs::remove_dir_all(&main).unwrap();
         let orphan = repo_of(&worktree);
         assert!(matches!(orphan, Err(RepoError::Git(_))), "{orphan:?}");
+    }
+
+    #[test]
+    fn a_submodule_has_its_own_name() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["ludwig", "utsikt"] {
+            let dir = root.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            git(&dir, &["init", "--quiet"]);
+            git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "x"]);
+        }
+        let main = root.path().join("ludwig");
+        let allowed = ["-c", "protocol.file.allow=always"];
+        let add = ["submodule", "--quiet", "add", "../utsikt", "libs/view"];
+        git(&main, &[&allowed[..], &add].concat());
+        assert_eq!(name_of(&main.join("libs/view")), "view");
+        assert_eq!(name_of(&main), "ludwig");
+    }
+
+    #[test]
+    fn a_bare_repo_names_itself_and_its_worktrees() {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "--quiet"]);
+        git(&source, &["commit", "--quiet", "--allow-empty", "-m", "x"]);
+        for (bare, name) in [
+            ("ludwig.git", "ludwig"),
+            ("mdma", "mdma"),
+            ("beacon/.bare", "beacon"),
+        ] {
+            let bare = root.path().join(bare);
+            let worktree = root.path().join(format!("{name}-worktree"));
+            let [from, to] = [&source, &bare].map(|p| p.to_str().unwrap());
+            git(&source, &["clone", "--quiet", "--bare", from, to]);
+            let add = ["worktree", "add", "--quiet", "-b", "x"];
+            git(&bare, &[&add[..], &[worktree.to_str().unwrap()]].concat());
+            assert_eq!(name_of(&bare), name);
+            assert_eq!(name_of(&worktree), name);
+        }
     }
 
     #[test]
