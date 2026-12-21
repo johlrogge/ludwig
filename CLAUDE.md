@@ -2,8 +2,10 @@
 
 Joakim's tool for coordinating Claude Code work across his repos: a bus (agents ↔ agents ↔ Joakim) and a web page where he sees work and answers questions. Ludwig builds itself: as soon as a piece works, use it for Ludwig's own development.
 
-- `BRAINSTORM.md`: vision and decisions. Don't re-open a decision unless you find a blocker; then say so.
+- `VISION.md`: where Ludwig is going, and what it is not.
+- `BRAINSTORM.md`: working notes and decisions. Don't re-open a decision unless you find a blocker; then say so.
 - `KICKOFF.md`: the plan for slices 0–3.
+- `docs/metadev.md`: what metadev does, and what Ludwig keeps or drops.
 - `issues/`: local issues; the format is in `issues/README.md`.
 
 ## Decided
@@ -56,5 +58,5 @@ Be terse. Pair every issue number with a short description: "#1 (kick bike bus)"
 The main session is the coordinator: it talks to Joakim, plans, and dispatches subagents for heavy work. Subagents skip this section.
 
 - Get Joakim's OK on a slice's plan before building it.
-- `minion` builds, in its own worktree. `reviewer` reads the diff before a merge.
+- `product-owner` scopes and `architect` designs, both against `VISION.md`; use them when a slice is unclear or costly to undo. `minion` builds, in its own worktree. `reviewer` reads the diff before a merge.
 - Briefs are self-contained: goal, files to read, what is ruled out, how to verify. Standing rules are here; don't repeat them.

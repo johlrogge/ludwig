@@ -1,0 +1,24 @@
+---
+status: open
+---
+
+# Make the view layer the first repo Ludwig manages
+
+The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, with its own vision, kickoff, architect, product-owner, minion and reviewer, in its own devenv. Decided by Joakim on 2026-12-21. Its coordinator is the first agent that Ludwig's coordinator talks to, see #9 (sessions talk to each other).
+
+## Done when
+
+- The repo exists, set up through #4 (bootstrap a repo), with a `VISION.md` drawn out of Joakim.
+- `view.ts`, `reconcile.ts`, `app.ts` and their tests have moved there. Ludwig uses them from there and keeps no copy.
+- A change that Ludwig needs is asked for over the bus, made by that repo's agents, and taken into use here.
+
+## Notes
+
+- The three files import nothing from Ludwig's page. `state.ts`, `effects.ts` and `page.ts` stay here.
+- Prior art and Joakim's earlier decisions: ADR-068 in MDMA. No JSX, views as data, typed.
+- MDMA's console is the likely second user.
+
+## To settle
+
+- The name, and where it lives.
+- How a project takes it into use, when each one compiles its TypeScript file by file without a bundler.
