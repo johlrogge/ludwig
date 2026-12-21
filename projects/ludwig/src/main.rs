@@ -1,5 +1,7 @@
 mod files;
+mod inbox;
 mod paths;
+mod repo;
 mod serve;
 mod talk;
 
@@ -12,6 +14,7 @@ use hicli::{App, Arg, app, command};
 use issue::{Issue, Status};
 use paths::Paths;
 // Globs, because each command brings a hidden companion that `app!` needs.
+use inbox::*;
 use serve::*;
 use talk::*;
 
@@ -56,7 +59,7 @@ fn read_issue_files(dir: &Path) -> io::Result<Vec<(String, String)>> {
 }
 
 fn app() -> App<(), Ctx> {
-    app! { globals: pure(()), commands: [say, ask, show, answer, serve, issues] }
+    app! { globals: pure(()), commands: [say, ask, show, answer, inbox, reply, serve, issues] }
         .about("ludwig: coordinate Claude Code work across repos")
         .version(env!("CARGO_PKG_VERSION"))
 }
@@ -105,6 +108,19 @@ mod tests {
                 .parse(cli! { ask --session a --no-wait --file "a.md" --file "b.png" "Merge?" })
                 .is_ok()
         );
+        assert!(
+            app()
+                .parse(cli! { ask --session a --to utsikt "Which port?" })
+                .is_ok()
+        );
+        assert!(
+            app()
+                .parse(cli! { say --session a --to utsikt "Hi" })
+                .is_ok()
+        );
+        assert!(app().parse(cli! { inbox --session a --no-wait }).is_ok());
+        assert!(app().parse(cli! { inbox --session a --open }).is_ok());
+        assert!(app().parse(cli! { reply --session a 3 "5839" }).is_ok());
         assert!(
             app()
                 .parse(cli! { show --session a --note "Look" "a.md" "b.png" })

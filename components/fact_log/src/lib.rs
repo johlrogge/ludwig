@@ -69,9 +69,13 @@ mod tests {
         let sender = Sender {
             id: "session-a".parse().unwrap(),
             dir: "/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
         };
         let now = "2026-12-21T11:00:00Z".parse().unwrap();
-        Bus::default().say(&sender, text.into(), now).unwrap().1
+        Bus::default()
+            .say(&sender, None, text.into(), now)
+            .unwrap()
+            .1
     }
 
     /// What every log does; `open` opens the same one each time.

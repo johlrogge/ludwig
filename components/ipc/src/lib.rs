@@ -5,7 +5,7 @@ mod client;
 mod server;
 
 use attachment::{File, LIMIT};
-use bus::{Answer, MessageId, Sender};
+use bus::{Answer, Incoming, MessageId, RepoName, Sender};
 use serde::{Deserialize, Serialize};
 
 pub use client::{Client, ClientError};
@@ -22,10 +22,14 @@ const _: () = assert!(LIMIT.div_ceil(3) * 4 + 1_000_000 <= MAX_MESSAGE);
 pub enum Request {
     Say {
         sender: Sender,
+        /// The operator unless it names a repo.
+        to: Option<RepoName>,
         text: String,
     },
     Ask {
         sender: Sender,
+        /// The operator unless it names a repo.
+        to: Option<RepoName>,
         text: String,
         files: Vec<File>,
     },
@@ -35,17 +39,55 @@ pub enum Request {
         files: Vec<File>,
     },
     AnswerTo(MessageId),
+    /// The session is there, though it has nothing to say yet.
+    Arrive(Sender),
+    /// The oldest message to the repo that nobody has taken. The session that gets it
+    /// takes it once it has printed it.
+    NextMessage(RepoName),
+    Take {
+        sender: Sender,
+        message: MessageId,
+    },
+    /// The questions to the repo that were taken but not answered.
+    Unanswered(RepoName),
+    Reply {
+        sender: Sender,
+        item: MessageId,
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reply {
-    /// The message is recorded.
+    /// The message to the operator is recorded.
     Posted(MessageId),
+    /// The message to a repo is recorded. Told apart from the above, so that a daemon
+    /// from before repos, which ignores the address, doesn't pass for one that sent it.
+    Sent(Sent),
+    /// What was asked for is recorded.
+    Done,
+    Inbox(Inbox),
     /// Where a question or a document stands.
     Answer(Answer),
     /// Nothing was done, and why.
     Refused(String),
+}
+
+/// A message that was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sent {
+    pub id: MessageId,
+    /// The repos that were ever heard from; empty for a message to the operator.
+    pub known_repos: Vec<RepoName>,
+}
+
+/// Messages to a repo, oldest first.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inbox {
+    /// Where the daemon serves the messages' files, on 127.0.0.1.
+    pub port: u16,
+    pub messages: Vec<Incoming>,
 }
 
 #[cfg(test)]
@@ -61,6 +103,7 @@ mod tests {
         Sender {
             id: "session-a".parse().unwrap(),
             dir: "/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
         }
     }
 
@@ -71,7 +114,11 @@ mod tests {
         let serving = thread::spawn(move || {
             server.run(|request| match request {
                 Request::Say { text, .. } => Reply::Refused(format!("no: {text}")),
-                Request::Ask { .. } => Reply::Posted("7".parse().unwrap()),
+                Request::Ask { to: None, .. } => Reply::Posted("7".parse().unwrap()),
+                Request::Ask { to: Some(to), .. } => Reply::Sent(Sent {
+                    id: "8".parse().unwrap(),
+                    known_repos: vec![to],
+                }),
                 Request::Show { files, .. } => Reply::Refused(format!(
                     "no: {} of {} bytes",
                     files[0].name,
@@ -80,6 +127,12 @@ mod tests {
                 Request::AnswerTo(id) => Reply::Answer(Answer::Closed {
                     reply: Some(format!("answer {id}")),
                 }),
+                Request::NextMessage(_) | Request::Unanswered(_) => Reply::Inbox(Inbox {
+                    port: 6000,
+                    messages: vec![],
+                }),
+                Request::Arrive(_) | Request::Take { .. } => Reply::Done,
+                Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
             })
         });
         test(&Client::new(address));
@@ -90,15 +143,36 @@ mod tests {
     #[test]
     fn replies_come_back_typed() {
         with_server("inproc://typed", |client| {
-            assert_eq!(client.ask(sender(), "?".into(), vec![]).unwrap(), id("7"));
+            assert_eq!(
+                client.ask(sender(), None, "?".into(), vec![]).unwrap().id,
+                id("7")
+            );
             assert_eq!(
                 client.answer_to(id("7")).unwrap(),
                 Answer::Closed {
                     reply: Some("answer 7".to_owned())
                 }
             );
-            let refused = client.say(sender(), "hello".into()).unwrap_err();
+            let refused = client.say(sender(), None, "hello".into()).unwrap_err();
             assert_eq!(refused.to_string(), "no: hello");
+
+            let repo = || sender().repo;
+            let sent = client.ask(sender(), Some(repo()), "?".into(), vec![]);
+            let known_repos = vec![repo()];
+            assert_eq!(
+                sent.unwrap(),
+                Sent {
+                    id: id("8"),
+                    known_repos
+                }
+            );
+            client.arrive(sender()).unwrap();
+            client.take(sender(), id("7")).unwrap();
+            for inbox in [client.next_message(repo()), client.unanswered(repo())] {
+                assert_eq!(inbox.unwrap().port, 6000);
+            }
+            let refused = client.reply(sender(), id("7"), "80".into()).unwrap_err();
+            assert_eq!(refused.to_string(), "no: 80");
         });
     }
 
@@ -127,7 +201,7 @@ mod tests {
         with_server("inproc://malformed", |client| {
             let reply = client.exchange(b"nonsense").unwrap();
             assert!(matches!(reply, Reply::Refused(_)), "{reply:?}");
-            assert!(client.ask(sender(), "?".into(), vec![]).is_ok());
+            assert!(client.ask(sender(), None, "?".into(), vec![]).is_ok());
         });
     }
 
@@ -137,7 +211,19 @@ mod tests {
         let stop = server.stopper();
         let serving =
             thread::spawn(move || server.run(|_| Reply::Answer(Answer::Open { later: false })));
-        let result = Client::new("inproc://wrong-kind").ask(sender(), "?".into(), vec![]);
+        let result = Client::new("inproc://wrong-kind").ask(sender(), None, "?".into(), vec![]);
+        assert!(matches!(result, Err(ClientError::Unexpected(_))));
+        stop.stop();
+        serving.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn a_daemon_that_ignores_the_address_did_not_send_the_message() {
+        let server = Server::listen("inproc://no-repos").unwrap();
+        let stop = server.stopper();
+        let serving = thread::spawn(move || server.run(|_| Reply::Posted("7".parse().unwrap())));
+        let to = Some(sender().repo);
+        let result = Client::new("inproc://no-repos").say(sender(), to, "Hi".into());
         assert!(matches!(result, Err(ClientError::Unexpected(_))));
         stop.stop();
         serving.join().unwrap().unwrap();
@@ -166,7 +252,7 @@ mod tests {
             with_server(address, |client| {
                 let second = Server::listen(address);
                 assert!(matches!(second, Err(ServerError::InUse(_))));
-                assert!(client.ask(sender(), "?".into(), vec![]).is_ok());
+                assert!(client.ask(sender(), None, "?".into(), vec![]).is_ok());
             });
         }
     }
@@ -179,7 +265,7 @@ mod tests {
         assert!(path.exists());
 
         with_server(&format!("ipc://{}", path.display()), |client| {
-            assert!(client.ask(sender(), "?".into(), vec![]).is_ok());
+            assert!(client.ask(sender(), None, "?".into(), vec![]).is_ok());
         });
         assert!(!path.exists());
     }

@@ -1,4 +1,4 @@
-//! What a session says to the operator, and how it hears back.
+//! What a session says, to the operator or to a repo, and how it hears back.
 
 use std::error::Error;
 use std::io::{self, Write};
@@ -6,17 +6,18 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::Duration;
 
-use bus::{Answer, MessageId, Sender, SessionId};
+use bus::{Answer, MessageId, RepoName, Sender, SessionId};
 use hicli::{Arg, Success, command};
-use ipc::{Client, ClientError};
+use ipc::{Client, ClientError, Sent};
 
 use crate::Ctx;
 use crate::files::read_files;
+use crate::repo::repo_of;
 
-/// The exit code of `answer --no-wait` for an item that is still open.
-const STILL_OPEN: u8 = 3;
+/// The exit code of `--no-wait` when there is nothing yet.
+pub const STILL_OPEN: u8 = 3;
 
-const POLL_INTERVAL: Duration = Duration::from_secs(1);
+pub const POLL_INTERVAL: Duration = Duration::from_secs(1);
 
 /// The session that speaks; Claude Code sets the variable
 #[derive(Debug, Clone, Arg)]
@@ -28,15 +29,20 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 )]
 pub struct Session(SessionId);
 
-/// Return at once instead of waiting for the answer
+/// Return at once instead of waiting
 #[derive(Debug, Clone, Arg)]
 #[arg(long = "no-wait")]
-pub struct NoWait(bool);
+pub struct NoWait(pub bool);
 
-/// What to tell the operator, as one argument
+/// What to say, as one argument
 #[derive(Debug, Clone, Arg)]
 #[arg(positional = "TEXT")]
-pub struct Text(String);
+pub struct Text(pub String);
+
+/// The repo it is for, by the name of its directory; the operator unless given
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "to", metavar = "REPO")]
+pub struct To(Option<RepoName>);
 
 /// A file to go with the question; repeat for more
 #[derive(Debug, Clone, Arg)]
@@ -53,40 +59,45 @@ pub struct Shown(Vec<PathBuf>);
 #[arg(long = "note", metavar = "TEXT")]
 pub struct Note(Option<String>);
 
-/// The number of the question or document, as it was printed when it was sent
+/// The number of the question, document or message, as it was printed
 #[derive(Debug, Clone, Arg)]
 #[arg(positional = "ID")]
-pub struct Item(MessageId);
+pub struct Item(pub MessageId);
 
-/// Tell the operator how it's going
+/// Tell the operator how it's going, or tell a repo something
 #[command]
-pub fn say(session: Session, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    client(ctx)?.say(sender(session)?, text.0)?;
+pub fn say(session: Session, to: To, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+    let sender = sender(session)?;
+    let sent = client(ctx)?.say(sender, to.0.clone(), text.0)?;
+    warn_of_stranger(to.0.as_ref(), &sent);
     Ok(())
 }
 
-/// Ask the operator a question and print the answer
+/// Ask the operator or a repo a question and print the answer
 ///
 /// The question's number goes to stderr first. If the wait is cut off, `ludwig answer`
 /// with that number resumes it. Attached files are text or pictures, at most 5 MB
-/// together.
+/// together. The operator may answer a question to a repo too; stderr says who did.
 #[command]
 pub fn ask(
     session: Session,
+    to: To,
     no_wait: NoWait,
     attached: Attached,
     text: Text,
     ctx: &Ctx,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<Success, Box<dyn Error>> {
     let files = read_files(&attached.0)?;
     let client = client(ctx)?;
-    let question = client.ask(sender(session)?, text.0, files)?;
+    let sent = client.ask(sender(session)?, to.0.clone(), text.0, files)?;
+    let question = sent.id;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
+    warn_of_stranger(to.0.as_ref(), &sent);
     if no_wait.0 {
-        return Ok(());
+        return Ok(Success::code(0));
     }
-    print_reply(question, wait_for_reply(&client, question)?)
+    Ok(report(question, wait_for_answer(&client, question)?)?)
 }
 
 /// Show the operator files, without a question
@@ -109,10 +120,51 @@ pub fn show(session: Session, note: Note, shown: Shown, ctx: &Ctx) -> Result<(),
 #[command]
 pub fn answer(no_wait: NoWait, item: Item, ctx: &Ctx) -> Result<Success, Box<dyn Error>> {
     let client = client(ctx)?;
-    let item = item.0;
-    let reply = match client.answer_to(item)? {
-        Answer::Closed { reply } => reply,
-        Answer::Open { later } if no_wait.0 => {
+    let answer = if no_wait.0 {
+        client.answer_to(item.0)?
+    } else {
+        wait_for_answer(&client, item.0)?
+    };
+    Ok(report(item.0, answer)?)
+}
+
+/// A message to a repo that was never heard from waits there, but it may be a typo.
+fn warn_of_stranger(to: Option<&RepoName>, sent: &Sent) {
+    if let Some(warning) = to.and_then(|to| stranger(to, sent)) {
+        eprintln!("{warning}");
+    }
+}
+
+fn stranger(to: &RepoName, sent: &Sent) -> Option<String> {
+    let Sent { id, known_repos } = sent;
+    if known_repos.contains(to) {
+        return None;
+    }
+    let known: Vec<_> = known_repos.iter().map(RepoName::to_string).collect();
+    let known = known.join(", ");
+    Some(format!(
+        "nobody from the repo {to} has been heard from yet: {id} waits there; known repos: {known}"
+    ))
+}
+
+pub fn client(ctx: &Ctx) -> Result<Client, Box<dyn Error>> {
+    Ok(Client::new(ctx.paths.socket_address()?))
+}
+
+pub fn sender(session: Session) -> Result<Sender, Box<dyn Error>> {
+    let dir = std::env::current_dir()?;
+    Ok(Sender {
+        id: session.0,
+        repo: repo_of(&dir)?,
+        dir: dir.to_string_lossy().into_owned(),
+    })
+}
+
+/// Print where an item stands. Only a reply goes to stdout, so a session can tell it
+/// from a document that was read. Stderr says so when it isn't the operator's.
+fn report(item: MessageId, answer: Answer) -> io::Result<Success> {
+    let reply = match answer {
+        Answer::Open { later } => {
             let state = if later {
                 "is put off"
             } else {
@@ -121,31 +173,21 @@ pub fn answer(no_wait: NoWait, item: Item, ctx: &Ctx) -> Result<Success, Box<dyn
             eprintln!("{item} {state}");
             return Ok(Success::code(STILL_OPEN));
         }
-        Answer::Open { .. } => wait_for_reply(&client, item)?,
+        Answer::Closed { reply: None } => {
+            eprintln!("{item} was read, without a reply");
+            return Ok(Success::code(0));
+        }
+        Answer::Closed { reply: Some(reply) } => reply,
+        Answer::Answered { by, reply } => {
+            eprintln!("{item} was answered by the repo {by}, not by the operator");
+            reply
+        }
     };
-    print_reply(item, reply)?;
+    writeln!(io::stdout(), "{reply}")?;
     Ok(Success::code(0))
 }
 
-fn client(ctx: &Ctx) -> Result<Client, Box<dyn Error>> {
-    Ok(Client::new(ctx.paths.socket_address()?))
-}
-
-fn sender(session: Session) -> io::Result<Sender> {
-    let dir = std::env::current_dir()?.to_string_lossy().into_owned();
-    Ok(Sender { id: session.0, dir })
-}
-
-/// Only a reply goes to stdout, so a session can tell it from a document that was read.
-fn print_reply(item: MessageId, reply: Option<String>) -> Result<(), Box<dyn Error>> {
-    match reply {
-        Some(reply) => writeln!(io::stdout(), "{reply}")?,
-        None => eprintln!("{item} was read, without a reply"),
-    }
-    Ok(())
-}
-
-fn wait_for_reply(client: &Client, item: MessageId) -> Result<Option<String>, ClientError> {
+fn wait_for_answer(client: &Client, item: MessageId) -> Result<Answer, ClientError> {
     poll(
         || client.answer_to(item),
         || eprintln!("{item} is put off; still waiting"),
@@ -153,23 +195,23 @@ fn wait_for_reply(client: &Client, item: MessageId) -> Result<Option<String>, Cl
     )
 }
 
-/// What the item is closed with. `put_off` is called each time it is put off. Any error
-/// ends the wait, one from a daemon that went away included.
+/// The first answer that isn't open. `put_off` is called each time the item is put off.
+/// Any error ends the wait, one from a daemon that went away included.
 fn poll(
     mut answer: impl FnMut() -> Result<Answer, ClientError>,
     mut put_off: impl FnMut(),
     mut pause: impl FnMut(),
-) -> Result<Option<String>, ClientError> {
+) -> Result<Answer, ClientError> {
     let mut was_later = false;
     loop {
         match answer()? {
-            Answer::Closed { reply } => return Ok(reply),
             Answer::Open { later } => {
                 if later && !was_later {
                     put_off();
                 }
                 was_later = later;
             }
+            closed => return Ok(closed),
         }
         pause();
     }
@@ -183,16 +225,23 @@ mod tests {
 
     #[test]
     fn a_wait_ends_when_the_item_is_closed() {
-        for reply in [Some("Yes".to_owned()), None] {
+        let reply = Some("Yes".to_owned());
+        let by_repo = Answer::Answered {
+            by: "utsikt".parse().unwrap(),
+            reply: "Yes".into(),
+        };
+        for closed in [
+            Answer::Closed { reply },
+            Answer::Closed { reply: None },
+            by_repo,
+        ] {
             let open = |later| Ok(Answer::Open { later });
-            let closed = Ok(Answer::Closed {
-                reply: reply.clone(),
-            });
-            let answers = [open(false), open(true), open(true), open(false), closed];
+            let end = Ok(closed.clone());
+            let answers = [open(false), open(true), open(true), open(false), end];
             let mut answers = answers.into_iter();
             let (mut told, mut pauses) = (0, 0);
             let end = poll(|| answers.next().unwrap(), || told += 1, || pauses += 1);
-            assert_eq!(end.unwrap(), reply);
+            assert_eq!(end.unwrap(), closed);
             assert_eq!((told, pauses), (1, 4));
         }
     }
@@ -203,6 +252,26 @@ mod tests {
         let mut answers = [open, Err(ClientError::NotRunning)].into_iter();
         let error = poll(|| answers.next().unwrap(), || {}, || {}).unwrap_err();
         assert!(error.to_string().contains("isn't running"));
+    }
+
+    #[test]
+    fn a_repo_that_was_never_heard_from_is_noticed() {
+        let sent = Sent {
+            id: "7".parse().unwrap(),
+            known_repos: ["ludwig", "mdma"].map(|r| r.parse().unwrap()).into(),
+        };
+        assert_eq!(stranger(&"mdma".parse().unwrap(), &sent), None);
+        assert_eq!(
+            stranger(&"mdna".parse().unwrap(), &sent).unwrap(),
+            "nobody from the repo mdna has been heard from yet: 7 waits there; \
+             known repos: ludwig, mdma"
+        );
+    }
+
+    #[test]
+    fn a_repo_is_named_not_located() {
+        let parsed = app().parse(cli! { say --session a --to "../utsikt" hello });
+        assert!(matches!(parsed, Err(Stop::Usage(_))));
     }
 
     #[test]

@@ -19,6 +19,7 @@ fn sender() -> Sender {
     Sender {
         id: "session-a".parse().unwrap(),
         dir: "/projects/ludwig".into(),
+        repo: "ludwig".parse().unwrap(),
     }
 }
 
@@ -29,7 +30,7 @@ fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
 /// A hub with one open question, number 1.
 fn asked() -> Hub {
     let hub = open(MemoryLog::default(), MemoryStorage::default());
-    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
     hub
 }
 
@@ -37,7 +38,7 @@ fn asked() -> Hub {
 /// and a picture.
 fn shown(files: MemoryStorage) -> Hub {
     let hub = open(MemoryLog::default(), files);
-    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
     let files = [("a.html", HTML), ("b.png", PNG)].map(|(name, contents)| File {
         name: name.into(),
         contents: contents.into(),
@@ -214,6 +215,60 @@ async fn a_refusal_says_why() {
 }
 
 #[tokio::test]
+async fn the_operator_writes_to_a_repo() {
+    let hub = asked();
+    let response = send(&hub, post("/messages"), r#"{"to":"utsikt","text":"Hi"}"#).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let message = hub.next_message(&"utsikt".parse().unwrap()).unwrap();
+    assert_eq!((message.from, message.text.as_str()), (None, "Hi"));
+
+    let own = "2 is the operator's own message: only the repo that gets it can reply";
+    let bad_name = "a repo's name must not be blank";
+    for (path, body, error) in [
+        (
+            "/messages",
+            r#"{"to":"utsikt","text":" "}"#,
+            "the text is empty",
+        ),
+        ("/messages", r#"{"to":" ","text":"Hi"}"#, bad_name),
+        ("/messages", r#"{"to":"a/b","text":"Hi"}"#, bad_name),
+        ("/messages", r#"{"text":"Hi"}"#, "missing field `to`"),
+        ("/replies", r#"{"item":2,"text":"Hi"}"#, own),
+    ] {
+        let response = send(&hub, post(path), body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path} {body}");
+        let why = error_of(response).await;
+        assert!(why.starts_with(error), "{why}");
+    }
+    assert!(hub.next_message(&"utsikt".parse().unwrap()).is_none());
+}
+
+#[tokio::test]
+async fn the_operator_answers_a_repos_question_once() {
+    let hub = asked();
+    let to = Some("utsikt".parse().unwrap());
+    hub.ask(&sender(), to, "Which port?".into(), vec![])
+        .unwrap();
+    for status in [StatusCode::NO_CONTENT, StatusCode::CONFLICT] {
+        let response = send(&hub, post("/replies"), r#"{"item":2,"text":"80"}"#).await;
+        assert_eq!(response.status(), status);
+    }
+    for (path, body) in [
+        ("/read", r#"{"item":2}"#),
+        ("/later", r#"{"item":2,"later":true}"#),
+    ] {
+        let response = send(&hub, post(path), body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path}");
+    }
+    assert_eq!(
+        answer_to(&hub, "2"),
+        Answer::Closed {
+            reply: Some("80".into())
+        }
+    );
+}
+
+#[tokio::test]
 async fn a_file_is_served_so_that_nothing_in_it_runs() {
     let hub = shown(MemoryStorage::default());
     for (path, content_type, contents) in [
@@ -284,7 +339,7 @@ async fn a_failed_write_is_an_error() {
     }
     let log = MemoryLog::default();
     let hub = open(log.clone(), MemoryStorage::default());
-    hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
     let hub = open(FullLog(log), MemoryStorage::default());
     let response = send(&hub, post("/replies"), r#"{"item":1,"text":"Yes"}"#).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -294,6 +349,9 @@ async fn a_failed_write_is_an_error() {
 #[tokio::test]
 async fn other_sites_are_kept_out() {
     let hub = asked();
+    let write = Request::post("/messages")
+        .header(HOST, HOST_OK)
+        .header(CONTENT_TYPE, "application/json");
     let answer = |host: Option<&str>, origin: Option<&str>, content_type: Option<&str>| {
         [(HOST, host), (ORIGIN, origin), (CONTENT_TYPE, content_type)]
             .into_iter()
@@ -316,6 +374,7 @@ async fn other_sites_are_kept_out() {
         answer(Some(HOST_OK), None, json),
         answer(Some(HOST_OK), Some(ORIGIN_OK), Some("text/plain")),
         answer(Some(HOST_OK), Some(ORIGIN_OK), None),
+        write,
     ];
     for request in requests {
         let shown = format!("{request:?}");
