@@ -80,8 +80,9 @@ const RUN_ACTS: Readonly<Record<RunAct, { label: string; busy: string }>> = {
   stop: { label: "Stop", busy: "Stopping…" },
 };
 
-const NOT_ISOLATED = "Sessions started here are not isolated yet: " +
-  "they can do whatever a session you open in a terminal can.";
+const NOT_ISOLATED =
+  "Not isolated: it can reach your files, your keys and this page. " +
+  "To isolate it, stop it and start it again.";
 
 const STALE = "This is the last that was known: the latest look at it failed.";
 
@@ -253,7 +254,7 @@ function repos(
       h(
         "p",
         { class: "note" },
-        `${NOT_ISOLATED} Together they may use ${sharedLimit} of memory.`,
+        `Together the sessions may use ${sharedLimit} of memory.`,
       ),
       problem === null
         ? null
@@ -326,7 +327,7 @@ function startButtons(
 
 type Running = Extract<Run, { state: "running" }>;
 
-function runState(run: Run, limit: string): View<Action>[] {
+function runState(run: Run, limit: string): (View<Action> | null)[] {
   switch (run.state) {
     case "unknown":
       return [h("p", { class: "doubt" }, "Not known: this wasn't read yet.")];
@@ -347,6 +348,7 @@ function runState(run: Run, limit: string): View<Action>[] {
           "Join it in any terminal: ",
           h("span", { class: "command" }, run.join),
         ),
+        run.isolated ? null : h("p", { class: "doubt" }, NOT_ISOLATED),
       ];
     case "leftBehind":
       return [

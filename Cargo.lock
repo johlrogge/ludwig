@@ -555,6 +555,7 @@ dependencies = [
  "issue",
  "repos",
  "runner",
+ "sandbox",
  "sessions",
  "tempfile",
  "thiserror 2.0.21",
@@ -733,6 +734,7 @@ dependencies = [
  "chrono",
  "program",
  "repos",
+ "sandbox",
  "serde",
  "sha2",
  "tempfile",
@@ -757,6 +759,16 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "sandbox"
+version = "0.1.0"
+dependencies = [
+ "program",
+ "repos",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "scopeguard"

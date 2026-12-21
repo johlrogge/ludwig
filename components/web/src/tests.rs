@@ -49,6 +49,7 @@ fn managing() -> (Hub, MemoryUnits) {
     let repo = Repo {
         name: "utsikt".parse().unwrap(),
         dir: "/projects/utsikt".into(),
+        read: vec![],
         memory: Bytes::gb(8),
     };
     let units = MemoryUnits::new(now);

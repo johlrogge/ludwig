@@ -15,7 +15,8 @@
     pkgs.deno # type check and tests for the web page
     pkgs.dtach # holds the terminal of a session that Ludwig starts
     pkgs.bubblewrap # the sandbox of such a session
-    pkgs.passt # and its network
+    pkgs.passt # its network
+    pkgs.nftables # what closes that network to this computer's own services
   ];
 
   # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.

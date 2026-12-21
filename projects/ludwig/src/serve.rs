@@ -12,8 +12,9 @@ use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
 use ipc::{Inbox, Reply, Request, Responder, RunNow, Sent, Server};
-use repos::NameError;
+use repos::{NameError, Private};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
+use sandbox::{Sandboxes, Tools};
 use sessions::{ClaudeCode, Watch};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -117,19 +118,27 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
     let file = ctx.paths.repos_file()?;
     let in_file = |why: String| format!("{}: {why}", file.display());
-    let (repos, mut problems) = match repos::read(&file, ctx.paths.home()) {
+    let home = ctx.paths.home();
+    // What a session may never get: Ludwig's data, with the homes in it, and its settings.
+    let settings = file.parent().unwrap_or(&file).to_owned();
+    let own = [ctx.paths.data_dir()?, settings, ctx.paths.runtime_dir()?];
+    let private = Private::new(home, own);
+    let (repos, mut problems) = match repos::read(&file, home, &private) {
         Ok(list) => {
             let problems = list.problems.iter().map(|bad| in_file(bad.to_string()));
             (list.repos, problems.collect())
         }
         Err(e) => (Vec::new(), vec![in_file(e.to_string())]),
     };
-    let programs = Programs::find(path);
+    let ludwig = std::env::current_exe()?;
+    let beside = ludwig.parent().unwrap_or(Path::new("/")).to_owned();
+    let home = home.map(Path::to_owned);
+    let sandboxes = Sandboxes::new(Tools::find(path), private, home, beside);
+    let units = SystemdUnits::new(Programs::find(path), ctx.paths.instance()?, sandboxes)?;
     if !repos.is_empty() {
-        problems.extend(programs.problem());
+        problems.extend(units.problem());
     }
-    let units = SystemdUnits::new(programs, ctx.paths.instance()?)?;
-    let runner = Runner::new(repos, units).joined_with(std::env::current_exe()?);
+    let runner = Runner::new(repos, units).joined_with(ludwig);
     Ok((runner, problems))
 }
 
@@ -453,6 +462,7 @@ mod tests {
         let repo = Repo {
             name: name.clone(),
             dir: "/projects/utsikt".into(),
+            read: vec![],
             memory: Bytes::gb(8),
         };
         let hub = Hub::open(
@@ -608,6 +618,7 @@ mod tests {
         let repo = Repo {
             name: sender.repo.clone(),
             dir: "/projects/utsikt".into(),
+            read: vec![],
             memory: Bytes::gb(8),
         };
         let (go_on, wait) = channel();

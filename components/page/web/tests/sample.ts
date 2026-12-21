@@ -24,13 +24,14 @@ export const running = (
   since: string,
   memory = "1.2 GB",
   id = `run of ${since}`,
-): Run => ({
+): Extract<Run, { state: "running" }> => ({
   state: "running",
   id,
   since,
   memory,
   processes: 14,
   join: "ludwig join utsikt",
+  isolated: true,
 });
 
 /** The sample where these runs are all that is managed, of listed repos if not told. */

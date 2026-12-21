@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use bus::RepoName;
 use chrono::{DateTime, Utc};
-use program::{CallError, Program, call};
+use program::{CallError, Missing, Program, call};
 use repos::{Bytes, Repo};
+use sandbox::Sandboxes;
 
 use crate::group::{groups, processes, usage};
 use crate::trace::{FailedUnit, SESSION, Trace, UNIT, unless_missing};
@@ -28,11 +29,12 @@ const START_LIMIT: Duration = Duration::from_secs(30);
 /// The longest path that a socket can have.
 const MAX_SOCKET_PATH: usize = 107;
 
-/// The shells that understand [`SESSION`]. For another one, `/bin/sh` runs it.
-const POSIX_SHELLS: [&str; 5] = ["bash", "dash", "ksh", "sh", "zsh"];
+/// Set for the unit, and not in the sandbox. A session from before there were sandboxes
+/// may still run, and doesn't have it.
+const ISOLATED: &str = "LUDWIG_ISOLATED=1";
 
 const LISTED: &str = "--property=Id,ActiveState,Result,InvocationID,MainPID,WorkingDirectory,\
-                      MemoryMax,ActiveEnterTimestamp,StateChangeTimestamp";
+                      MemoryMax,ActiveEnterTimestamp,StateChangeTimestamp,Environment";
 
 /// The programs that the units need, by their full paths: what the daemon finds is not
 /// what a session would. Seeing and stopping sessions takes only `systemctl`.
@@ -41,7 +43,6 @@ pub struct Programs {
     systemctl: Program,
     systemd_run: Program,
     dtach: Program,
-    devenv: Program,
 }
 
 impl Programs {
@@ -52,20 +53,12 @@ impl Programs {
             systemctl: find("systemctl"),
             systemd_run: find("systemd-run"),
             dtach: find("dtach"),
-            devenv: find("devenv"),
         }
     }
 
-    /// Why no session can be started, if that is so.
-    pub fn problem(&self) -> Option<String> {
-        let all = [
-            &self.systemctl,
-            &self.systemd_run,
-            &self.dtach,
-            &self.devenv,
-        ];
-        let missing = all.into_iter().find_map(|program| program.path().err())?;
-        Some(format!("cannot start sessions: {missing}"))
+    fn missing(&self) -> Option<Missing> {
+        let all = [&self.systemctl, &self.systemd_run, &self.dtach];
+        all.into_iter().find_map(|program| program.path().err())
     }
 }
 
@@ -73,20 +66,29 @@ impl Programs {
 pub struct SystemdUnits {
     programs: Programs,
     instance: Instance,
+    sandboxes: Sandboxes,
     /// Where the operator's systemd listens. The daemon's `XDG_RUNTIME_DIR` may be another.
     bus_dir: PathBuf,
     groups: PathBuf,
 }
 
 impl SystemdUnits {
-    pub fn new(programs: Programs, instance: Instance) -> io::Result<Self> {
+    pub fn new(programs: Programs, instance: Instance, sandboxes: Sandboxes) -> io::Result<Self> {
         let uid = fs::metadata("/proc/self")?.uid();
         Ok(Self {
             programs,
             bus_dir: format!("/run/user/{uid}").into(),
             groups: groups(uid, &instance),
             instance,
+            sandboxes,
         })
+    }
+
+    /// Why no session can be started, if that is so.
+    pub fn problem(&self) -> Option<String> {
+        let tools = self.sandboxes.tools();
+        let missing = self.programs.missing().or_else(|| tools.missing())?;
+        Some(format!("cannot start sessions: {missing}"))
     }
 
     fn systemctl(&self, args: &[&str]) -> Result<String, UnitsError> {
@@ -107,13 +109,6 @@ impl SystemdUnits {
             .env("XDG_RUNTIME_DIR", &self.bus_dir)
             .env("LC_ALL", "C");
         Ok(call(&mut command, limit))
-    }
-
-    /// The operator's login shell, as his systemd knows it. The daemon's own `SHELL` is
-    /// the one of the devenv it runs in.
-    fn login_shell(&self) -> Result<PathBuf, UnitsError> {
-        let environment = self.systemctl(&["show-environment"])?;
-        Ok(posix_shell(&environment))
     }
 
     /// An empty place for the terminal and the trace, and a `dtach` to join it with.
@@ -168,6 +163,7 @@ impl SystemdUnits {
                 usage: usage(&group).map_err(cannot_tell)?.ok_or_else(gone)?,
                 dir: unit.dir(),
                 limit: unit.limit()?,
+                isolated: unit.is_isolated(),
             });
         }
         match processes(&group).map_err(cannot_tell)? {
@@ -209,21 +205,22 @@ impl Units for SystemdUnits {
             let dir = repo.dir.display();
             return Err(UnitsError(format!("there is no directory {dir}")));
         }
-        let (dtach, devenv) = (self.programs.dtach.path()?, self.programs.devenv.path()?);
+        let dtach = self.programs.dtach.path()?;
         self.programs.systemd_run.path()?;
-        let shell = self.login_shell()?;
         let kickoff = repo.dir.join("KICKOFF.md").exists();
-        let claude = claude(conversation, kickoff);
-        let mut session = vec![shell.into(), "-l".into()];
-        session.extend(["-c", SESSION].map(OsString::from));
-        session.push(self.instance.trace(&repo.name).into());
-        session.extend([devenv.into(), "shell".into(), "--".into()]);
-        session.extend(claude.into_iter().map(OsString::from));
-        let args = unit(&self.instance, dtach, repo, session);
-
         let terminals = self.instance.terminals().display();
         self.prepare(&repo.name, dtach)
             .map_err(|e| UnitsError(format!("cannot prepare {terminals}: {e}")))?;
+        let places = self.instance.places(&repo.name);
+        let sandbox = self.sandboxes.prepare(repo, places);
+        let sandbox = sandbox.map_err(|e| UnitsError(e.to_string()))?;
+        let claude = claude(conversation, kickoff, sandbox.told());
+        let mut session = ["/bin/sh", "-c", SESSION].map(OsString::from).to_vec();
+        session.push(self.instance.trace(&repo.name).into());
+        let enter = [sandbox.devenv(), "shell".as_ref(), "--".as_ref()].map(OsStr::to_owned);
+        let claude = claude.into_iter().map(OsString::from);
+        session.extend(sandbox.command(enter.into_iter().chain(claude)));
+        let args = unit(&self.instance, dtach, repo, session);
         // Only a unit that failed is still there to reset, and if this didn't help, the
         // start below fails and says so.
         let _ = self.systemctl(&["reset-failed", &self.instance.unit(&repo.name)]);
@@ -293,8 +290,7 @@ fn unit(instance: &Instance, dtach: &Path, repo: &Repo, session: Vec<OsString>) 
         "--property=OOMPolicy=continue".to_owned(),
         format!("--property=TimeoutStopSec={STOP_TIMEOUT}"),
         "--setenv=TERM=xterm-256color".to_owned(),
-        // Ludwig's own shell starts a daemon, but not for a session.
-        "--setenv=LUDWIG_STARTING=1".to_owned(),
+        format!("--setenv={ISOLATED}"),
     ]
     .map(OsString::from)
     .into();
@@ -310,8 +306,8 @@ fn unit(instance: &Instance, dtach: &Path, repo: &Repo, session: Vec<OsString>) 
     args
 }
 
-/// Claude Code's command line.
-fn claude(conversation: Conversation, kickoff: bool) -> Vec<String> {
+/// Claude Code's command line. `sandbox` is what a session must know about where it is.
+fn claude(conversation: Conversation, kickoff: bool, sandbox: &str) -> Vec<String> {
     let mut args = vec!["claude", "--permission-mode", "auto"];
     let prompt = match conversation {
         Conversation::New => first_prompt(kickoff),
@@ -321,7 +317,7 @@ fn claude(conversation: Conversation, kickoff: bool) -> Vec<String> {
         }
     };
     let args = args.into_iter().map(str::to_owned);
-    args.chain([prompt]).collect()
+    args.chain([format!("{prompt} {sandbox}")]).collect()
 }
 
 /// What ran in the background ended with the session before this one.
@@ -345,15 +341,6 @@ fn first_prompt(kickoff: bool) -> String {
     )
 }
 
-fn posix_shell(environment: &str) -> PathBuf {
-    let shell = environment.lines().find_map(|l| l.strip_prefix("SHELL="));
-    let shell = shell.map(Path::new).filter(|shell| {
-        let name = shell.file_name().and_then(OsStr::to_str);
-        shell.is_absolute() && name.is_some_and(|name| POSIX_SHELLS.contains(&name))
-    });
-    shell.unwrap_or(Path::new("/bin/sh")).to_owned()
-}
-
 /// A unit's properties, as `systemctl show` prints them.
 struct Shown<'a>(HashMap<&'a str, &'a str>);
 
@@ -372,6 +359,11 @@ impl Shown<'_> {
     /// Starting and stopping count: processes may be there.
     fn is_running(&self) -> bool {
         !matches!(self.get("ActiveState"), "inactive" | "failed" | "")
+    }
+
+    fn is_isolated(&self) -> bool {
+        let mut variables = self.get("Environment").split_whitespace();
+        variables.any(|variable| variable == ISOLATED)
     }
 
     fn started(&self) -> Result<DateTime<Utc>, UnitsError> {
@@ -403,15 +395,23 @@ impl Shown<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use repos::Private;
+    use sandbox::Tools;
 
     fn time(seconds: i64) -> DateTime<Utc> {
         DateTime::from_timestamp(seconds, 0).unwrap()
     }
 
     fn units(root: &Path) -> SystemdUnits {
-        let programs = Programs::find(OsStr::new("/no/such/directory"));
+        with_path(root, OsStr::new("/no/such/directory"))
+    }
+
+    fn with_path(root: &Path, path: &OsStr) -> SystemdUnits {
         let instance = Instance::new(Path::new("/data"), root);
-        let mut units = SystemdUnits::new(programs, instance).unwrap();
+        let private = Private::new(None, []);
+        let sandboxes = Sandboxes::new(Tools::find(path), private, None, "/".into());
+        let programs = Programs::find(path);
+        let mut units = SystemdUnits::new(programs, instance, sandboxes).unwrap();
         units.groups = root.join("groups");
         units
     }
@@ -425,6 +425,7 @@ mod tests {
         let repo = Repo {
             name: name.parse().unwrap(),
             dir: dir.into(),
+            read: vec![],
             memory: Bytes::gb(16),
         };
         let session = session.iter().map(OsString::from).collect();
@@ -446,7 +447,7 @@ mod tests {
         }
         let environment = args.iter().filter(|a| a.starts_with("--setenv"));
         let environment: Vec<_> = environment.map(String::as_str).collect();
-        let expected = ["--setenv=TERM=xterm-256color", "--setenv=LUDWIG_STARTING=1"];
+        let expected = ["--setenv=TERM=xterm-256color", "--setenv=LUDWIG_ISOLATED=1"];
         assert_eq!(environment, expected);
     }
 
@@ -469,31 +470,21 @@ mod tests {
     #[test]
     fn every_conversation_gets_a_prompt() {
         for kickoff in [false, true] {
-            let args = claude(Conversation::New, kickoff);
+            let args = claude(Conversation::New, kickoff, "In a box.");
             let [_, _, _, prompt] = &args[..] else {
                 panic!("{args:?}");
             };
             for part in ["CLAUDE.md", "ludwig inbox --open", "ludwig say"] {
                 assert!(prompt.contains(part), "{part}");
             }
+            assert!(prompt.ends_with(" In a box."));
             assert_eq!(prompt.contains("KICKOFF.md"), kickoff);
         }
-        let args = claude(Conversation::Latest, true);
+        let args = claude(Conversation::Latest, true, "In a box.");
         let start = ["claude", "--permission-mode", "auto", "--continue"];
         assert_eq!(args[..4], start);
         assert!(args[4].contains("ludwig inbox --open") && args.len() == 5);
-    }
-
-    #[test]
-    fn the_login_shell_runs_the_session_if_it_can() {
-        for (environment, shell) in [
-            ("HOME=/home/n\nSHELL=/bin/zsh\nUSER=n\n", "/bin/zsh"),
-            ("SHELL=/usr/bin/fish\n", "/bin/sh"),
-            ("SHELL=zsh\n", "/bin/sh"),
-            ("HOME=/home/n\n", "/bin/sh"),
-        ] {
-            assert_eq!(posix_shell(environment), Path::new(shell));
-        }
+        assert!(args[4].ends_with(" In a box."));
     }
 
     #[test]
@@ -506,19 +497,26 @@ mod tests {
             fs::write(dir.join(name), "").unwrap();
             fs::set_permissions(dir.join(name), fs::Permissions::from_mode(0o755)).unwrap();
         };
-        for name in ["devenv", "systemd-run", "systemctl"] {
+        for name in ["systemd-run", "systemctl"] {
             program(&second, name);
         }
         fs::create_dir_all(&first).unwrap();
         fs::write(first.join("dtach"), "not a program").unwrap();
         let path = std::env::join_paths([&first, &second]).unwrap();
         assert_eq!(
-            Programs::find(&path).problem().unwrap(),
+            with_path(root.path(), &path).problem().unwrap(),
             "cannot start sessions: dtach is not on the PATH of the ludwig daemon"
         );
         program(&second, "dtach");
+        assert_eq!(
+            with_path(root.path(), &path).problem().unwrap(),
+            "cannot start sessions: pasta is not on the PATH of the ludwig daemon"
+        );
+        for name in ["pasta", "nft", "bwrap", "socat", "nix", "devenv"] {
+            program(&second, name);
+        }
+        assert_eq!(with_path(root.path(), &path).problem(), None);
         let found = Programs::find(&path);
-        assert_eq!(found.problem(), None);
         assert_eq!(found.dtach.path().unwrap(), second.join("dtach"));
     }
 
@@ -531,12 +529,14 @@ Result=success
 MemoryMax=1073741824
 MainPID=0
 WorkingDirectory=/projects/a=b
+Environment=TERM=xterm-256color LUDWIG_ISOLATED=1
 
 Id=ludwig-1-b.service
 ActiveState=inactive
 ActiveEnterTimestamp=
 MemoryMax=infinity
 Result=success
+Environment=TERM=xterm-256color LUDWIG_STARTING=1
 ";
 
     #[test]
@@ -551,6 +551,7 @@ Result=success
         assert_eq!(a.started().unwrap(), time(1_797_861_326));
         assert!(a.is_running() && !b.is_running());
         assert!(b.started().is_err() && b.limit().is_err());
+        assert!(a.is_isolated() && !b.is_isolated());
         for state in ["activating", "deactivating"] {
             assert!(Shown([("ActiveState", state)].into()).is_running());
         }
@@ -606,6 +607,7 @@ Result=success
         let repo = |dir: &str| Repo {
             name: name("utsikt"),
             dir: dir.into(),
+            read: vec![],
             memory: Bytes::gb(8),
         };
         let start = |root: &Path, dir| {

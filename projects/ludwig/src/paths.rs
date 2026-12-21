@@ -61,6 +61,10 @@ impl Paths {
         Ok(Instance::new(&self.data_dir()?, self.runtime()?))
     }
 
+    pub fn runtime_dir(&self) -> Result<PathBuf, PathError> {
+        self.runtime().map(Path::to_owned)
+    }
+
     fn runtime(&self) -> Result<&Path, PathError> {
         self.runtime.as_deref().ok_or(PathError::Runtime)
     }

@@ -716,7 +716,12 @@ mod tests {
     fn repo(of: &str, memory: Bytes) -> Repo {
         let dir = format!("/projects/{of}").into();
         let name = name(of);
-        Repo { name, dir, memory }
+        Repo {
+            name,
+            dir,
+            read: vec![],
+            memory,
+        }
     }
 
     /// A hub that manages ludwig and utsikt, and their units. It has looked once.
@@ -795,6 +800,7 @@ mod tests {
             hub.0.runner.start(name, Conversation::New).unwrap();
         }
         before.start(&old, Conversation::New).unwrap();
+        units.is_not_isolated(&old);
         for (name, memory, processes) in [(&ludwig, 1_290_000_000, 14), (&old, 320 << 20, 5)] {
             let memory = Bytes(memory);
             units.uses(name, Usage { memory, processes });

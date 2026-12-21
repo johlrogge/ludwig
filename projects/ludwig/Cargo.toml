@@ -18,6 +18,7 @@ ipc.workspace = true
 issue.workspace = true
 repos.workspace = true
 runner.workspace = true
+sandbox.workspace = true
 sessions.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }

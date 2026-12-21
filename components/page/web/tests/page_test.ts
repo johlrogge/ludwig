@@ -76,6 +76,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "old /projects/old",
       "Running since 21 Dec 12:01, using 320 MB of 4 GB, 5 processes",
       "Join it in any terminal: ludwig join old",
+      "Not isolated: it can reach your files, your keys and this page. To isolate it, stop it and start it again.",
       "Not on the list of repos any more, so it can't be started.",
     ],
     ["mdma 21 Dec 12:04", "Which port?"],
@@ -517,16 +518,25 @@ Deno.test("without managed repos or a problem there is no section for them", () 
   assert.match(section(root, "repos").text, /Line 3 is no repo/);
 });
 
-Deno.test("a problem is shown with the repos, and so is the missing isolation", () => {
+Deno.test("a problem is shown with the repos, and so is the shared limit", () => {
   const { root } = open(arrived({ ...sample, problem: "Line 3 is no repo" }));
   const repos = section(root, "repos");
-  assert.match(repos.text, /not isolated yet/);
-  assert.match(repos.text, /Together they may use 20 GB of memory/);
+  assert.match(repos.text, /Together the sessions may use 20 GB of memory/);
   const alerts = repos.all("p").filter((p) =>
     p.getAttribute("role") === "alert"
   );
   assert.deepEqual(texts(alerts), ["Line 3 is no repo"]);
   assert.equal(repos.all("li").length, sample.managed.length);
+});
+
+Deno.test("only a session that is not isolated says so", () => {
+  const isolated = running("12:00");
+  const { root, dispatch } = open(arrived(withRuns({ utsikt: isolated })));
+  assert.doesNotMatch(section(root, "repos").text, /[Ii]solated/);
+  dispatch(
+    arrived(withRuns({ utsikt: { ...isolated, isolated: false } })),
+  );
+  assert.match(section(root, "repos").text, /Not isolated: .* start it again/);
 });
 
 Deno.test("the buttons follow the state, and each refers to its repo's name", () => {
