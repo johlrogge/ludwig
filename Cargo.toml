@@ -11,6 +11,7 @@ publish = false
 [workspace.dependencies]
 hicli = "0.9.0"
 issue = { path = "components/issue" }
+page = { path = "components/page" }
 thiserror = "2"
 
 [workspace.lints.rust]

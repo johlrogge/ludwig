@@ -1,3 +1,5 @@
+web := "components/page/web"
+
 # List the recipes
 default:
     @just --list
@@ -5,19 +7,26 @@ default:
 # Fast compile check of everything, tests included
 check:
     cargo check --workspace --all-targets
+    cd {{web}} && deno check src tests
 
-# Run the tests
-test *args:
+# Run the tests; arguments go to cargo test
+test *args: test-web
     cargo test --workspace {{args}}
+
+# Run the web page's tests
+test-web:
+    cd {{web}} && deno test --quiet
 
 # Formatting and clippy; warnings are errors
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
+    cd {{web}} && deno fmt --check && deno lint
 
 # Format the code
 fmt:
     cargo fmt --all
+    cd {{web}} && deno fmt
 
 # List local issues; `just issues --all` includes done ones
 issues *args:
