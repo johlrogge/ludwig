@@ -21,3 +21,7 @@ The TypeScript view layer from #1 (kick bike bus) becomes a project of its own, 
 ## To settle
 
 - How a project takes it into use, when each one compiles its TypeScript file by file without a bundler.
+
+## Vision, in Joakim's words
+
+- **Who it is for** (2026-12-21): "It is for me first and foremost. I would like it to be usable by others but first scratch my own itch."

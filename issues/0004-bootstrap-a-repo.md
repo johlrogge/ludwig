@@ -6,6 +6,8 @@ status: open
 
 Any of Joakim's repos can get what its agents need, as plain files, without Nix generating them. Replaces metadev's `/init` and `/migrate`; see `docs/metadev.md`.
 
+The goal beyond this issue, from Joakim on 2026-12-21: every metadev project under `~/projects` becomes a Ludwig project in time, and metadev is retired.
+
 ## Done when
 
 - One command, run in a repo, shows what is missing or has drifted from the templates: `VISION.md`, `CLAUDE.md`, the agents, settings. It writes only what Joakim accepts.
