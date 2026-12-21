@@ -14,6 +14,8 @@
     pkgs.esbuild # TypeScript to JS for the web page, per file
     pkgs.deno # type check and tests for the web page
     pkgs.dtach # holds the terminal of a session that Ludwig starts
+    pkgs.bubblewrap # the sandbox of such a session
+    pkgs.passt # and its network
   ];
 
   # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.

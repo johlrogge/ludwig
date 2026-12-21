@@ -1,6 +1,6 @@
 # Starting and isolating sessions
 
-The design for #10 (start sessions from Ludwig) and #14 (isolate the sessions Ludwig starts), by the architect on 2026-12-21. Joakim approved the direction and slice 1 on 2026-12-21, with decisions 1, 2 and 6 as recommended. On 5 he said that 8 GB "is probably too small for MDMA": the limit is set per repo, 8 GB when nothing is set. MDMA starts with 16 GB. The list is JSON, which he prefers over TOML. The decisions for slices 2 and 3 are still to be asked.
+The design for #10 (start sessions from Ludwig) and #14 (isolate the sessions Ludwig starts), by the architect on 2026-12-21. Joakim approved the direction and slice 1 on 2026-12-21, with decisions 1, 2 and 6 as recommended. On 5 he said that 8 GB "is probably too small for MDMA": the limit is set per repo, 8 GB when nothing is set. MDMA starts with 16 GB. The list is JSON, which he prefers over TOML. Slice 2 was approved on the same day: one login per repo, "if it is only once", and the whole network for now. The decisions for slice 3 are still to be asked.
 
 I changed nothing in the repo and started no logged-in session. My trial daemon ran on port 5941 with temporary directories. The trial units and processes are stopped.
 - **[tested]**: tried here.
@@ -175,6 +175,13 @@ A and B can run in parallel once the types are agreed, and so can C and D.
 **Before slice 1**
 1. `dtach -N` in a unit with `devenv shell -- claude`: does it start with nobody joined, and redraw when he joins? If not, `screen -D -m` held a sandboxed terminal in a unit **[tested]**.
 2. Leave such a session with `ludwig inbox` waiting overnight, then write to it.
+
+**Done on 2026-12-21, for slice 2,** with `pasta` around bubblewrap, on a clone of utsikt:
+
+- The internet works. The page on 5839 and the X server's abstract sockets are out of reach. Files keep their owner.
+- `devenv shell` from an empty home through the Nix guard took about 6 s, with everything in the store already. Nix says `trusted: false`. `just check` and `just test`, a commit and `git worktree add` work.
+- `socat` splits the command it runs by its own rules: the guard has to be a script or a program of its own.
+- Claude Code starts and shows its welcome screen. The login is still to be tried, in utsikt's lasting home.
 
 **Before slice 2** (add `passt` to `devenv.nix`)
 

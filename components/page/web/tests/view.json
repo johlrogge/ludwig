@@ -12,7 +12,8 @@
           "url": "/files/3/0",
           "kind": "text"
         }
-      ]
+      ],
+      "proven": true
     },
     {
       "kind": "document",
@@ -26,7 +27,8 @@
           "url": "/files/5/0",
           "kind": "picture"
         }
-      ]
+      ],
+      "proven": true
     }
   ],
   "later": [
@@ -36,7 +38,8 @@
       "session": "mdma",
       "at": "21 Dec 12:04",
       "text": "Which port?",
-      "files": []
+      "files": [],
+      "proven": false
     }
   ],
   "sessions": [
@@ -143,7 +146,8 @@
       "files": [],
       "taken": false,
       "open": false,
-      "reply": null
+      "reply": null,
+      "proven": true
     },
     {
       "id": 8,
@@ -157,8 +161,10 @@
       "reply": {
         "from": "ludwig",
         "at": "21 Dec 12:11",
-        "text": "0.1.0"
-      }
+        "text": "0.1.0",
+        "proven": true
+      },
+      "proven": false
     },
     {
       "id": 7,
@@ -175,7 +181,8 @@
       ],
       "taken": true,
       "open": true,
-      "reply": null
+      "reply": null,
+      "proven": true
     }
   ],
   "repos": [
@@ -195,7 +202,8 @@
         "since": "21 Dec 12:01",
         "memory": "1.2 GB",
         "processes": 14,
-        "join": "ludwig join ludwig"
+        "join": "ludwig join ludwig",
+        "isolated": true
       }
     },
     {
@@ -253,7 +261,8 @@
         "since": "21 Dec 12:01",
         "memory": "320 MB",
         "processes": 5,
-        "join": "ludwig join old"
+        "join": "ludwig join old",
+        "isolated": false
       }
     }
   ],

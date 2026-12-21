@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # Isolate the sessions Ludwig starts
