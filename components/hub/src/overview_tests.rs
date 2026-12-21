@@ -316,6 +316,26 @@ fn a_failed_start_is_an_error_and_the_message_waits() {
 }
 
 #[test]
+fn a_start_that_finds_the_session_running_already_is_no_failure() {
+    let overview = Overview::new();
+    overview.listed(&[]);
+    assert_eq!(overview.deck().session, Presence::None);
+    // Another click started it since the last look.
+    let running = Run::Running {
+        id: RunId("run-0".into()),
+        since: start(),
+        usage: runner::Usage::default(),
+        dir: "/projects/ludwig".into(),
+        limit: Bytes::gb(8),
+        isolated: true,
+    };
+    overview.units.becomes(&name("ludwig"), running);
+    overview.work_on("10").unwrap();
+    assert_eq!(overview.messages().len(), 1);
+    assert_eq!(overview.units.started(), []);
+}
+
+#[test]
 fn a_bad_file_hides_the_cards_and_is_named() {
     let overview = Overview::new();
     overview.issues.put(
@@ -387,6 +407,22 @@ fn an_isolated_session_that_claude_code_cant_see_has_not_ended() {
     let view = overview.hub.subscribe().unwrap().borrow().clone();
     assert_eq!(view.bus.sessions[0].activity, Activity::Ended);
     assert_eq!(view.decks[0].session, Presence::None);
+}
+
+#[test]
+fn a_session_heard_from_before_the_isolated_run_started_has_ended() {
+    let overview = Overview::new();
+    overview.hub.arrive(&overview.door("a")).unwrap();
+    overview.tick(1);
+    overview
+        .hub
+        .start(&name("ludwig"), Conversation::New)
+        .unwrap();
+    overview.tick(1);
+    overview.listed(&[]);
+    let view = overview.hub.subscribe().unwrap().borrow().clone();
+    assert_eq!(view.bus.sessions[0].activity, Activity::Ended);
+    assert_eq!(view.decks[0].session, Presence::Runs, "by the unit");
 }
 
 #[test]

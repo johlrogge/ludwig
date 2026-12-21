@@ -267,7 +267,8 @@ impl Hub {
 
     /// Hand an open issue to its repo: a message from the operator, and a start of its
     /// session unless one runs. Only one message waits for a reply per issue. If the start
-    /// fails, the message waits for the next session, and the start's error comes back.
+    /// fails, the message waits for the next session, and the start's error comes back; if
+    /// the session runs by then, that is what was wanted.
     pub fn work_on(&self, repo: &RepoName, issue: IssueNumber) -> Result<(), HubError> {
         let start = {
             let mut owner = self.owner();
@@ -313,7 +314,11 @@ impl Hub {
             session == Presence::None
         };
         if start {
-            self.start(repo, Conversation::New)?;
+            // Started since the look, as by another click: the message waits for it.
+            match self.start(repo, Conversation::New) {
+                Err(HubError::Runner(RunnerError::RunsAlready(_))) => {}
+                started => started?,
+            }
         }
         Ok(())
     }

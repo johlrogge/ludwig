@@ -181,8 +181,8 @@ impl Activities {
         ended.then_some(false)
     }
 
-    /// A session that came through its repo's own door, while that repo's run runs in a
-    /// sandbox, may well run: Claude Code can't see into a sandbox. While what runs for the
+    /// A session that came through its repo's own door since that repo's run started in a
+    /// sandbox may well run: Claude Code can't see into a sandbox. While what runs for the
     /// repo can't be told, neither can whether the session ended.
     fn activity(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> Activity {
         let running = self.running(id);
@@ -202,7 +202,11 @@ impl Activities {
             None if bus.last_seen(id).is_some_and(|seen| seen >= at) => unknown,
             None => match bus.proven_repo(id).map(|repo| runs.run_of(repo)) {
                 Some(Err(Stale)) => unknown,
-                Some(Ok(Some(Run::Running { isolated: true, .. }))) => {
+                Some(Ok(Some(Run::Running {
+                    isolated: true,
+                    since,
+                    ..
+                }))) if bus.last_seen(id).is_some_and(|seen| seen >= *since) => {
                     Activity::Unknown { ran: true }
                 }
                 _ => Activity::Ended,
