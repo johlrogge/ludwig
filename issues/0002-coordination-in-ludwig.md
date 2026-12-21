@@ -25,7 +25,9 @@ Three steps, each usable on its own. Step 1 was approved by Joakim on 2026-12-21
    - The page starts with "Waiting for you": questions and documents from all sessions, oldest first. A question leaves the list when it is answered, a document when he marks it as read or replies. He can put an item off without losing it.
    - The CLI reads the file and sends its contents, so the daemon never opens a path that a session names. The daemon keeps a copy under its hash, in its own directory. What Joakim read is then on record, even if the file changes later.
    - Text is shown as text and pictures as pictures, never as HTML or script. There is a size limit, with a clear error.
-2. **Approvals as facts.** `ludwig ask --approve "Merge feature/x into develop"` gives him Approve and Decline, with room for a comment. `ludwig approved <id>` exits 0 only when he approved.
+2. **Approvals as facts.** `ludwig ask --approve "Merge feature/x into develop"` gives him Approve and Decline, with room for a comment. `ludwig approved <id>` exits 0 only when he approved. To settle: any program running as him, an agent included, can post to the daemon, so an approval on record is only as trustworthy as the agents are.
 3. **Threads.** A message can belong to a topic, and the page can show one topic from start to end.
 
 Files as readable Markdown come after step 1, if plain text turns out to be too little.
+
+Until sessions have an inbox, the coordinator keeps an open question "What next?" on the page, so that Joakim can start something from the browser.
