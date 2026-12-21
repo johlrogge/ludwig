@@ -43,8 +43,10 @@ Deno.test("the sample view is shown in full, what waits first", () => {
   assert.equal(shown.title, "(2) Ludwig");
   assert.deepEqual(texts(root.all("h2")), [
     "Waiting for you",
+    "Write to a repo",
     "Later",
     "Sessions",
+    "Messages",
     "History",
   ]);
   assert.deepEqual(root.all("article").map((item) => texts(item.all("p"))), [
@@ -60,6 +62,14 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Waiting for you: 2",
     ],
     ["mdma 21 Dec 12:09", "No status yet", "/home/nannette/projects/mdma"],
+    ["You to utsikt 21 Dec 12:10", "Not taken yet", "Start with the README"],
+    [
+      "mdma to ludwig 21 Dec 12:09",
+      "Which version runs?",
+      "ludwig 21 Dec 12:11",
+      "0.1.0",
+    ],
+    ["ludwig to mdma 21 Dec 12:08", "Can you use this view?", "view.ts"],
     ["mdma 21 Dec 12:07", "The release notes", "NOTES.md", "Read"],
     ["ludwig 21 Dec 12:06", "Merge the page branch?", "You: Yes"],
     ["ludwig 21 Dec 12:02", "Building the page"],
@@ -94,6 +104,7 @@ Deno.test("files open in a new tab, and a picture is shown in its link", () => {
       ["shots/dark.png", "/files/5/0", "_blank", [
         ["/files/5/0", "shots/dark.png"],
       ]],
+      ["view.ts", "/files/7/0", "_blank", []],
       ["NOTES.md", "/files/6/0", "_blank", []],
     ],
   );
@@ -101,10 +112,18 @@ Deno.test("files open in a new tab, and a picture is shown in its link", () => {
 
 Deno.test("the boxes are labelled", () => {
   const { root } = open(arrived());
-  assert.deepEqual(texts(root.all("label")), ["Your answer", "Your reply"]);
+  const labels = root.all("label");
+  assert.deepEqual(texts(labels), [
+    "Your answer",
+    "Your reply",
+    "Repo",
+    "Message",
+    "Answer it yourself (optional)",
+  ]);
+  const boxes = [...root.all("input"), ...root.all("textarea")];
   assert.deepEqual(
-    root.all("label").map((label) => label.getAttribute("for")),
-    root.all("textarea").map((box) => box.getAttribute("id")),
+    labels.map((label) => label.getAttribute("for")).sort(),
+    boxes.map((box) => box.getAttribute("id")).sort(),
   );
 });
 
@@ -216,6 +235,118 @@ Deno.test("text for an item that closed elsewhere is shown until dismissed", () 
   assert.deepEqual(texts.slice(1), [
     "Is this the right vision?",
     "VISION.md",
+    "half an ans",
+  ]);
+  button(root, "Dismiss").fire("click");
+  assert.equal(root.all("article").length, 0);
+});
+
+const boxNamed = (root: FakeElement, name: string) =>
+  [...root.all("input"), ...root.all("textarea")]
+    .find((box) => box.name === name)!;
+const section = (root: FakeElement, name: string) =>
+  root.all("section").find((s) => s.getAttribute("class") === name)!;
+
+Deno.test("the repos are suggested in the order they came", () => {
+  const { root, dispatch } = open(arrived());
+  const suggested = () => root.all("option").map((option) => option.value);
+  assert.equal(
+    boxNamed(root, "to").getAttribute("list"),
+    root.all("datalist")[0]!.getAttribute("id"),
+  );
+  assert.deepEqual(suggested(), ["ludwig", "mdma"]);
+  dispatch(arrived({ ...sample, repos: ["utsikt", "mdma", "ludwig"] }));
+  assert.deepEqual(suggested(), ["utsikt", "mdma", "ludwig"]);
+});
+
+Deno.test("a message is written to any repo and sent with the button", () => {
+  const { root, effects, dispatch } = open(arrived());
+  const to = boxNamed(root, "to");
+  const text = boxNamed(root, "text");
+  const send = button(root, "Send message");
+  text.type("Hello");
+  assert.ok(isDisabled(send));
+  to.type("a-new-repo");
+  assert.ok(!isDisabled(send));
+  send.fire("click");
+  assert.equal(send.text, "Sending…");
+  assert.ok(isDisabled(send));
+  assert.equal(text.getAttribute("readonly"), "");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/messages", body: { to: "a-new-repo", text: "Hello" } },
+  });
+
+  dispatch({ type: "failed", item: "outgoing", error: "Disk full" });
+  assert.equal(section(root, "write").all("p").at(-1)!.text, "Disk full");
+  assert.equal(text.value, "Hello");
+  button(root, "Send message").fire("click");
+  dispatch({ type: "sent", item: "outgoing" });
+  assert.equal(to.value, "a-new-repo");
+  assert.equal(text.value, "");
+  assert.equal(section(root, "write").all("p").length, 0);
+});
+
+Deno.test("Ctrl+Enter sends a message from both of its fields", () => {
+  for (const name of ["to", "text"]) {
+    const { root, effects } = open(arrived());
+    boxNamed(root, "to").type("mdma");
+    boxNamed(root, "text").type("Hello");
+    const sends = () => effects.filter(({ type }) => type === "send").length;
+    boxNamed(root, name).fire("keydown", { key: "Enter", ctrlKey: false });
+    assert.equal(sends(), 0);
+    boxNamed(root, name).fire("keydown", { key: "Enter", ctrlKey: true });
+    assert.equal(sends(), 1);
+  }
+});
+
+Deno.test("typing to or about a repo survives sections and messages that come and go", () => {
+  const [newest, ...rest] = sample.messages;
+  for (const name of ["to", "text", "7"]) {
+    const { doc, root, dispatch } = open(arrived({ ...sample, later: [] }));
+    const box = boxNamed(root, name);
+    box.type("half a mess");
+    const { valueWrites } = box;
+    dispatch(arrived());
+    dispatch(arrived({
+      ...sample,
+      waiting: [],
+      messages: [{ ...newest!, id: 20 }, ...rest.toReversed()],
+      repos: ["mdma", "utsikt"],
+    }));
+    dispatch(arrived({ ...sample, later: [] }));
+    assert.equal(boxNamed(root, name), box);
+    assert.equal(doc.activeElement, box);
+    assert.equal(box.value, "half a mess");
+    assert.equal(box.valueWrites, valueWrites);
+  }
+});
+
+Deno.test("only an open message can be answered, and it doesn't wait for the operator", () => {
+  const { root, shown, effects } = open(
+    arrived({ ...sample, waiting: [] }),
+  );
+  assert.equal(shown.title, "Ludwig");
+  assert.match(root.text, /Nothing is waiting for you/);
+  const list = section(root, "messages");
+  assert.deepEqual(list.all("textarea").map((box) => box.name), ["7"]);
+  boxNamed(root, "7").type("Yes");
+  button(list, "Send answer").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/replies", body: { item: 7, text: "Yes" } },
+  });
+});
+
+Deno.test("text for a message answered elsewhere is shown with the messages", () => {
+  const { root, dispatch } = open(arrived(withItems([])), arrived());
+  boxNamed(root, "7").type("half an ans");
+  dispatch(arrived(withItems([])));
+  assert.equal(section(root, "waiting").all("article").length, 0);
+  const [closed] = section(root, "messages").all("article");
+  assert.deepEqual(texts(closed!.all("p")).slice(1), [
+    "Can you use this view?",
+    "view.ts",
     "half an ans",
   ]);
   button(root, "Dismiss").fire("click");

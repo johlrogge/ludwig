@@ -39,6 +39,19 @@ interface Tags {
     attrs: { src: string; alt: string; loading?: "lazy" };
     events: never;
   };
+  input: {
+    attrs: {
+      name: string;
+      value: string;
+      /** The id of a datalist with suggestions. */
+      list?: string;
+      autocomplete?: "off";
+      readonly?: boolean;
+    };
+    events: "input" | "keydown";
+  };
+  datalist: Plain;
+  option: { attrs: { value: string }; events: never };
   textarea: {
     attrs: { name: string; value: string; rows?: number; readonly?: boolean };
     events: "input" | "keydown";

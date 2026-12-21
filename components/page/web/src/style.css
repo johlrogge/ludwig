@@ -99,7 +99,8 @@ h2 {
   font-weight: 600;
 }
 
-[data-connection="lost"] :is(.sessions, .history) {
+[data-connection="lost"]
+  :is(.sessions, .history, .messages li > :is(.sent, .content, .quote)) {
   opacity: 0.6;
 }
 
@@ -128,6 +129,7 @@ h2 {
 .dir,
 .hint,
 .count,
+.untaken,
 label {
   font-size: 0.8125rem;
 }
@@ -189,6 +191,7 @@ img {
 }
 
 .later img,
+.messages img,
 .history img {
   height: 3rem;
 }
@@ -200,26 +203,52 @@ img {
   justify-content: space-between;
 }
 
+/* Side by side when there is room, else the repo above the message. */
+.fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+}
+
+.to {
+  flex: 1 1 10rem;
+}
+
+.message {
+  flex: 4 1 22rem;
+}
+
+.sent {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+  align-items: baseline;
+}
+
 label {
   display: block;
   margin-bottom: 0.125rem;
 }
 
+input,
 textarea {
   display: block;
   width: 100%;
-  max-height: 60vh;
   padding: 0.375rem 0.5rem;
   background: var(--field);
   color: var(--text);
   border: 1px solid var(--muted);
   border-radius: 0.25rem;
   font: inherit;
+}
+
+textarea {
+  max-height: 60vh;
   resize: vertical;
   field-sizing: content;
 }
 
-textarea:read-only {
+:is(input, textarea):read-only {
   color: var(--muted);
 }
 
@@ -242,7 +271,21 @@ button {
   cursor: pointer;
 }
 
-:is(.putOff, .takeBack) {
+.messages .content {
+  margin: 0;
+}
+
+.messages .content .text {
+  font-size: inherit;
+}
+
+.messages label {
+  margin-top: 0.375rem;
+  color: var(--muted);
+}
+
+/* `:where` keeps this weaker than `button:disabled`. */
+:is(.putOff, .takeBack, :where(.messages) .reply) {
   flex: none;
   background: transparent;
   color: var(--action);
@@ -278,13 +321,15 @@ li {
   overflow-wrap: anywhere;
 }
 
-.count {
+.count,
+.untaken {
   color: var(--ask-line);
   font-weight: 600;
 }
 
 @media (prefers-color-scheme: light) {
-  .count {
+  .count,
+  .untaken {
     color: #8a5200;
   }
 }
