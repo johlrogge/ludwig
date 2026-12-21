@@ -14,3 +14,4 @@ From the second review of slice 1 of #10 (start sessions from Ludwig). None of i
 - One start that hangs delays the starts and stops of all repos.
 - The daemon doesn't start without both `HOME` and `XDG_CONFIG_HOME`.
 - Not tried for real: the 20 GB limit for all sessions together, waiting overnight, and Claude Code itself through the finished code.
+- `devenv processes restart ludwig` keeps the environment from when the processes were first started. After a tool was added to `devenv.nix` (here `dtach`), it takes `devenv down` and entering the shell again. Seen on 2026-12-21. The problem line on the page could say so.
