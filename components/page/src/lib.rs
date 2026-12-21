@@ -1,0 +1,42 @@
+//! The web page's files, compiled into the binary.
+
+static ASSETS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/assets.rs"));
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asset {
+    pub content_type: &'static str,
+    pub body: &'static str,
+}
+
+/// The file served at `/<name>`; `index.html` is also what `/` serves.
+pub fn asset(name: &str) -> Option<Asset> {
+    let (_, body) = ASSETS.iter().find(|(asset, _)| *asset == name)?;
+    let content_type = match name.rsplit_once('.')?.1 {
+        "html" => "text/html; charset=utf-8",
+        "js" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        _ => return None,
+    };
+    Some(Asset { content_type, body })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typescript_is_served_as_javascript() {
+        assert_eq!(asset("main.ts"), None);
+        assert_eq!(
+            asset("main.js").unwrap().content_type,
+            "text/javascript; charset=utf-8"
+        );
+    }
+
+    #[test]
+    fn every_file_has_a_content_type() {
+        for (name, _) in ASSETS {
+            assert!(asset(name).is_some(), "{name} has no content type");
+        }
+    }
+}
