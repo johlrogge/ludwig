@@ -23,6 +23,8 @@ export interface Browser {
 /** EventSource.CLOSED: the browser has given up and won't reconnect by itself. */
 const CLOSED = 2;
 
+const RESPONSE_MS = 10_000;
+
 export function runner(
   browser: Browser,
 ): (effect: Effect, dispatch: Dispatch<Action>) => void {
@@ -51,17 +53,23 @@ function connect(browser: Browser, dispatch: Dispatch<Action>): void {
   });
 }
 
-/** Always resolves, with the action that tells how it went. */
+/**
+ * Always resolves, with the action that tells how it went. A request without a response
+ * in time is aborted, so one that still waits for a connection is never sent.
+ */
 async function post(
   browser: Browser,
   { path, body }: Request,
 ): Promise<Action> {
   const { item } = body;
+  const timeout = new AbortController();
+  browser.later(() => timeout.abort(), RESPONSE_MS);
   try {
     const response = await browser.fetch(path, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(body),
+      signal: timeout.signal,
     });
     if (response.status === 204) return { type: "sent", item };
     return { type: "failed", item, error: await errorIn(response) };

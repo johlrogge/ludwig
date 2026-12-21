@@ -9,7 +9,8 @@ const REPLY: Request = { path: "/replies", body: { item: 3, text: "yes" } };
 
 /** The action that a request gives, when the daemon responds like this. */
 function sending(
-  respond: () => Promise<Response>,
+  respond: (init: RequestInit) => Promise<Response>,
+  later: Browser["later"] = () => {},
   request = REPLY,
 ): Promise<Action> {
   const browser: Browser = {
@@ -17,10 +18,10 @@ function sending(
       assert.equal(url, request.path);
       assert.equal(init.method, "POST");
       assert.equal(init.body, JSON.stringify(request.body));
-      return respond();
+      return respond(init);
     },
     openEvents: unused,
-    later: unused,
+    later,
   };
   return new Promise((resolve) =>
     runner(browser)({ type: "send", request }, resolve)
@@ -37,7 +38,7 @@ Deno.test("every request goes to its own path", async () => {
     { path: "/later", body: { item: 3, later: true } },
   ];
   for (const request of requests) {
-    assert.deepEqual(await sending(recorded, request), {
+    assert.deepEqual(await sending(recorded, undefined, request), {
       type: "sent",
       item: 3,
     });
@@ -62,6 +63,22 @@ Deno.test("only a 204 counts as sent", async () => {
 Deno.test("no response is a failure", async () => {
   const action = await sending(() => Promise.reject(new TypeError("refused")));
   assert.equal(action.type, "failed");
+});
+
+Deno.test("a request without a response in time is aborted and fails", async () => {
+  const timers: { run: () => void; delayMs: number }[] = [];
+  const outcome = sending(
+    ({ signal }) =>
+      new Promise((_, reject) =>
+        signal!.addEventListener("abort", () => reject(signal!.reason))
+      ),
+    (run, delayMs) => timers.push({ run, delayMs }),
+  );
+  assert.deepEqual(timers.map(({ delayMs }) => delayMs), [10_000]);
+  timers[0]!.run();
+  const action = await outcome;
+  assert.ok(action.type === "failed");
+  assert.match(action.error, /may or may not have been recorded/);
 });
 
 Deno.test("the event stream gives views, and tells when it drops", () => {
