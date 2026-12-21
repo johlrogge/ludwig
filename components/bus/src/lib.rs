@@ -4,6 +4,9 @@
 //! the page shows. Nothing here reads a clock or does I/O.
 
 mod fact;
+mod repo;
+mod repo_messages;
+pub mod text;
 pub mod view;
 
 use std::collections::BTreeMap;
@@ -13,7 +16,12 @@ use chrono::{DateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-pub use fact::{EmptySessionId, Fact, Files, MessageId, NoFiles, Sender, SessionId, Source, Value};
+pub use fact::{
+    EmptySessionId, Fact, Files, MessageId, NoFiles, Sender, SessionId, Source, Subject, Value,
+};
+pub use repo::{BadRepoName, RepoName};
+use repo_messages::{Author, RepoMessage, RepoReply};
+pub use repo_messages::{Incoming, Wants};
 use view::View;
 
 /// Why a message, or what the operator did with one, was not accepted.
@@ -29,11 +37,23 @@ pub enum Refusal {
     AlreadyClosed(MessageId),
     #[error("{0} is a question: only a reply closes it")]
     NotADocument(MessageId),
+    #[error("there is no message {0}")]
+    UnknownMessage(MessageId),
+    #[error("{item} is not for {repo}")]
+    NotFor { item: MessageId, repo: RepoName },
+    #[error("{0} was already taken by another session")]
+    AlreadyTaken(MessageId),
+    #[error("{0} is not a question, so it takes no answer")]
+    NotAQuestion(MessageId),
+    #[error("{0} is the operator's own message: only the repo that gets it can reply")]
+    OwnMessage(MessageId),
+    #[error("{0} is for a repo, so the operator can't put it off or mark it as read")]
+    ForARepo(MessageId),
     #[error("{0} has no such file")]
     UnknownFile(MessageId),
 }
 
-/// Where an item stands, for the session that sent it.
+/// Where an item stands, for the session that sent it. Closed is the operator's doing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Answer {
@@ -41,6 +61,8 @@ pub enum Answer {
     Open { later: bool },
     /// Without a reply if it is a document that was only marked as read.
     Closed { reply: Option<String> },
+    /// By a session of the repo that the question was for, not by the operator.
+    Answered { by: RepoName, reply: String },
 }
 
 /// The fold of every fact. Methods that return facts only decide what to record; the
@@ -49,7 +71,12 @@ pub enum Answer {
 pub struct Bus {
     /// Least recently heard from first.
     sessions: Vec<Session>,
+    /// Least recently heard from first.
+    repos: Vec<RepoName>,
+    /// What is for the operator.
     messages: BTreeMap<MessageId, Message>,
+    /// What is for a repo. The ids are from the same series.
+    repo_messages: BTreeMap<MessageId, RepoMessage>,
     /// Statuses and closed items, in the order they became so.
     history: Vec<MessageId>,
     latest: Option<DateTime<Utc>>,
@@ -58,8 +85,16 @@ pub struct Bus {
 #[derive(Debug, PartialEq, Eq)]
 struct Session {
     id: SessionId,
-    dir: String,
+    place: Place,
     last_seen: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Place {
+    dir: String,
+    /// `None` if all we have is a directory from an old fact. That may be a worktree or a
+    /// subdirectory, so it names the session but no repo.
+    repo: Option<RepoName>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -158,28 +193,90 @@ impl Bus {
     /// state, such as a reply without its item; one is skipped here.
     pub fn apply(&mut self, facts: impl IntoIterator<Item = Fact>) {
         for fact in facts {
-            let (session, value, at, _, operation) = fact.into_parts();
+            let (subject, value, at, source, operation) = fact.into_parts();
             self.latest = self.latest.max(Some(at));
-            if operation == Operation::Assert {
-                self.assert(session, value, at);
+            if operation != Operation::Assert {
+                continue;
+            }
+            match subject {
+                Subject::Session(session) => self.assert(session, value, at, source),
+                Subject::Repo { repo } => self.assert_of_repo(repo, value, at),
             }
         }
     }
 
-    fn assert(&mut self, session: SessionId, value: Value, at: DateTime<Utc>) {
+    fn assert_of_repo(&mut self, repo: RepoName, value: Value, at: DateTime<Utc>) {
+        if let Value::Message { id, text } = value {
+            let message = RepoMessage::new(Author::Operator, repo, at, text);
+            self.repo_messages.insert(id, message);
+        }
+    }
+
+    fn assert(&mut self, session: SessionId, value: Value, at: DateTime<Utc>, source: Source) {
+        // What the operator does with a session's item is no sign of life from it.
+        let repo = match source {
+            Source::Operator => None,
+            Source::Session => self.heard_from(&session, place_of(&value), at),
+        };
         match value {
-            Value::Directory(dir) => self.heard_from(session, at).dir = dir,
-            Value::Status { id, text } => {
+            // Folded in above.
+            Value::Directory(_) | Value::Place { .. } => {}
+            Value::Status { id, text, to: None } => {
                 self.post(id, session, at, text, Kind::Status);
                 self.history.push(id);
             }
-            Value::Question { id, text, files } => {
+            Value::Question {
+                id,
+                text,
+                files,
+                to: None,
+            } => {
                 let state = State::NEW;
                 self.post(id, session, at, text, Kind::Question { files, state });
+            }
+            Value::Status {
+                id,
+                text,
+                to: Some(to),
+            } => {
+                if let Some(from) = author(session, repo, false) {
+                    let message = RepoMessage::new(from, to, at, text);
+                    self.repo_messages.insert(id, message);
+                }
+            }
+            Value::Question {
+                id,
+                text,
+                files,
+                to: Some(to),
+            } => {
+                if let Some(from) = author(session, repo, true) {
+                    let message = RepoMessage::new(from, to, at, text);
+                    let message = RepoMessage { files, ..message };
+                    self.repo_messages.insert(id, message);
+                }
             }
             Value::Document { id, text, files } => {
                 let state = State::NEW;
                 self.post(id, session, at, text, Kind::Document { files, state });
+            }
+            Value::Taken { message } => {
+                if let Some(message) = self.repo_messages.get_mut(&message) {
+                    message.taken = true;
+                }
+            }
+            Value::Reply { item, text } if self.repo_messages.contains_key(&item) => {
+                // A session without a repo can't have replied, and must not pass for the
+                // operator.
+                let from = match (source, repo) {
+                    (Source::Operator, _) => None,
+                    (Source::Session, Some(repo)) => Some(repo),
+                    (Source::Session, None) => return,
+                };
+                if let Some(message) = self.repo_messages.get_mut(&item) {
+                    let reply = RepoReply { from, at, text };
+                    message.reply.get_or_insert(reply);
+                }
             }
             Value::Reply { item, text } => self.close(item, |kind| match kind {
                 Kind::Status => false,
@@ -197,6 +294,7 @@ impl Bus {
                     Some(Kind::Status) | None => {}
                 }
             }
+            Value::Message { .. } => {}
         }
     }
 
@@ -218,7 +316,6 @@ impl Bus {
         text: String,
         kind: Kind,
     ) {
-        self.heard_from(session.clone(), at);
         self.messages.insert(
             id,
             Message {
@@ -230,37 +327,64 @@ impl Bus {
         );
     }
 
-    fn heard_from(&mut self, id: SessionId, at: DateTime<Utc>) -> &mut Session {
-        let known = self.sessions.iter().position(|s| s.id == id);
-        let dir = known.map_or_else(String::new, |known| self.sessions.remove(known).dir);
-        self.sessions.push_mut(Session {
-            id,
-            dir,
+    /// The session's repo. `moved` is where it works now, if the fact says so.
+    fn heard_from(
+        &mut self,
+        id: &SessionId,
+        moved: Option<Place>,
+        at: DateTime<Utc>,
+    ) -> Option<RepoName> {
+        let known = self.sessions.iter().position(|s| s.id == *id);
+        let known = known.map(|known| self.sessions.remove(known).place);
+        let place = moved.or(known).unwrap_or_default();
+        let repo = place.repo.clone();
+        self.sessions.push(Session {
+            id: id.clone(),
+            place,
             last_seen: at,
-        })
+        });
+        if let Some(repo) = &repo {
+            self.repos.retain(|known| known != repo);
+            self.repos.push(repo.clone());
+        }
+        repo
     }
 
-    /// The facts that record a status, and its id.
+    /// The facts that record that a session is there: none if it is known to be.
+    pub fn arrive(&self, sender: &Sender, now: DateTime<Utc>) -> Vec<Fact> {
+        self.by_session(sender, [], now)
+    }
+
+    /// The facts that record a status, and its id. It is for the operator unless `to`
+    /// names a repo.
     pub fn say(
         &self,
         sender: &Sender,
+        to: Option<RepoName>,
         text: String,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
         let text = not_empty(text)?;
-        Ok(self.message(sender, now, |id| Value::Status { id, text }))
+        Ok(self.message(sender, now, |id| Value::Status { id, text, to }))
     }
 
-    /// The facts that record a question, and its id.
+    /// The facts that record a question, and its id. It is for the operator unless `to`
+    /// names a repo.
     pub fn ask(
         &self,
         sender: &Sender,
+        to: Option<RepoName>,
         text: String,
         files: Vec<Attachment>,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
         let text = not_empty(text)?;
-        Ok(self.message(sender, now, |id| Value::Question { id, text, files }))
+        Ok(self.message(sender, now, |id| Value::Question {
+            id,
+            text,
+            files,
+            to,
+        }))
     }
 
     /// The facts that record a document, and its id.
@@ -281,21 +405,43 @@ impl Bus {
         now: DateTime<Utc>,
         value: impl FnOnce(MessageId) -> Value,
     ) -> (MessageId, Vec<Fact>) {
-        let id = self
-            .messages
-            .last_key_value()
-            .map_or(MessageId::FIRST, |(last, _)| last.next());
-        let moved = self.session(&sender.id).map(|s| &s.dir) != Some(&sender.dir);
-        let directory = moved.then(|| Value::Directory(sender.dir.clone()));
-        let facts = directory
-            .into_iter()
-            .chain([value(id)])
-            .map(|value| self.fact(sender.id.clone(), value, now, Source::Session))
-            .collect();
-        (id, facts)
+        let id = self.next_id();
+        (id, self.by_session(sender, [value(id)], now))
     }
 
-    /// The facts that record the operator's reply, which closes the item.
+    fn next_id(&self) -> MessageId {
+        let last = |id: Option<&MessageId>| id.copied();
+        let latest =
+            last(self.messages.keys().next_back()).max(last(self.repo_messages.keys().next_back()));
+        latest.map_or(MessageId::FIRST, MessageId::next)
+    }
+
+    /// What a session did, after where it is, if that is new.
+    fn by_session(
+        &self,
+        sender: &Sender,
+        values: impl IntoIterator<Item = Value>,
+        now: DateTime<Utc>,
+    ) -> Vec<Fact> {
+        let place = Place {
+            dir: sender.dir.clone(),
+            repo: Some(sender.repo.clone()),
+        };
+        let moved = self.session(&sender.id).map(|s| &s.place) != Some(&place);
+        let place = moved.then(|| Value::Place {
+            dir: sender.dir.clone(),
+            repo: sender.repo.clone(),
+        });
+        let subject = Subject::Session(sender.id.clone());
+        place
+            .into_iter()
+            .chain(values)
+            .map(|value| self.fact(subject.clone(), value, now, Source::Session))
+            .collect()
+    }
+
+    /// The facts that record the operator's reply, which closes the item. It may also be
+    /// a question that one repo asked another.
     pub fn reply(
         &self,
         item: MessageId,
@@ -303,9 +449,21 @@ impl Bus {
         now: DateTime<Utc>,
     ) -> Result<Vec<Fact>, Refusal> {
         let text = not_empty(text)?;
-        let (message, _) = self.open_item(item)?;
+        let session = match self.repo_messages.get(&item) {
+            None => &self.open_item(item)?.0.session,
+            Some(message) => match &message.from {
+                Author::Operator => return Err(Refusal::OwnMessage(item)),
+                Author::Session {
+                    question: false, ..
+                } => return Err(Refusal::NotAQuestion(item)),
+                Author::Session { .. } if message.reply.is_some() => {
+                    return Err(Refusal::AlreadyClosed(item));
+                }
+                Author::Session { id, .. } => id,
+            },
+        };
         Ok(vec![self.by_operator(
-            message,
+            session,
             Value::Reply { item, text },
             now,
         )])
@@ -319,7 +477,7 @@ impl Bus {
             Kind::Question { .. } | Kind::Status => return Err(Refusal::NotADocument(document)),
         }
         Ok(vec![self.by_operator(
-            message,
+            &message.session,
             Value::Read { document },
             now,
         )])
@@ -337,7 +495,7 @@ impl Bus {
             return Ok(Vec::new());
         }
         Ok(vec![self.by_operator(
-            message,
+            &message.session,
             Value::Later { item, later },
             now,
         )])
@@ -351,13 +509,20 @@ impl Bus {
         }
     }
 
+    /// An item for the operator.
     fn item(&self, id: MessageId) -> Result<(&Message, State<Option<&str>>), Refusal> {
+        if self.repo_messages.contains_key(&id) {
+            return Err(Refusal::ForARepo(id));
+        }
         let message = self.messages.get(&id).ok_or(Refusal::UnknownItem(id))?;
         let state = message.kind.state().ok_or(Refusal::UnknownItem(id))?;
         Ok((message, state))
     }
 
     pub fn answer_to(&self, item: MessageId) -> Result<Answer, Refusal> {
+        if let Some(message) = self.repo_messages.get(&item) {
+            return message.answer().ok_or(Refusal::NotAQuestion(item));
+        }
         Ok(match self.item(item)?.1 {
             State::Open { later } => Answer::Open { later },
             State::Closed { reply, .. } => Answer::Closed {
@@ -366,22 +531,25 @@ impl Bus {
         })
     }
 
-    /// An item's file; they count from 0.
+    /// A message's file; they count from 0.
     pub fn file(&self, item: MessageId, n: usize) -> Result<&Attachment, Refusal> {
-        let (message, _) = self.item(item)?;
-        let file = message.kind.files().get(n);
-        file.ok_or(Refusal::UnknownFile(item))
+        let files = match self.repo_messages.get(&item) {
+            Some(message) => &message.files,
+            None => self.item(item)?.0.kind.files(),
+        };
+        files.get(n).ok_or(Refusal::UnknownFile(item))
     }
 
-    fn by_operator(&self, message: &Message, value: Value, now: DateTime<Utc>) -> Fact {
-        self.fact(message.session.clone(), value, now, Source::Operator)
+    fn by_operator(&self, session: &SessionId, value: Value, now: DateTime<Utc>) -> Fact {
+        let subject = Subject::Session(session.clone());
+        self.fact(subject, value, now, Source::Operator)
     }
 
     /// The log only takes facts in time order, so a clock that was set back must not
     /// produce one older than the latest.
-    fn fact(&self, session: SessionId, value: Value, now: DateTime<Utc>, source: Source) -> Fact {
+    fn fact(&self, subject: Subject, value: Value, now: DateTime<Utc>, source: Source) -> Fact {
         let at = self.latest.map_or(now, |latest| latest.max(now));
-        Fact::new(session, value, at, source, Operation::Assert)
+        Fact::new(subject, value, at, source, Operation::Assert)
     }
 
     fn session(&self, id: &SessionId) -> Option<&Session> {
@@ -395,6 +563,27 @@ impl Bus {
     {
         view::derive(self, zone)
     }
+}
+
+/// Where a fact says that its session works.
+fn place_of(value: &Value) -> Option<Place> {
+    match value {
+        Value::Directory(dir) => Some(Place {
+            dir: dir.clone(),
+            repo: None,
+        }),
+        Value::Place { dir, repo } => Some(Place {
+            dir: dir.clone(),
+            repo: Some(repo.clone()),
+        }),
+        _ => None,
+    }
+}
+
+/// `None` without a repo, which no session that wrote to one has been.
+fn author(id: SessionId, repo: Option<RepoName>, question: bool) -> Option<Author> {
+    let repo = repo?;
+    Some(Author::Session { id, repo, question })
 }
 
 fn not_empty(text: String) -> Result<String, Refusal> {
@@ -417,6 +606,7 @@ mod tests {
         Sender {
             id: id.parse().unwrap(),
             dir: format!("/projects/{id}"),
+            repo: id.parse().unwrap(),
         }
     }
 
@@ -429,18 +619,18 @@ mod tests {
     }
 
     impl Bus {
-        fn sent(&mut self, sent: Result<(MessageId, Vec<Fact>), Refusal>) -> MessageId {
+        pub(crate) fn sent(&mut self, sent: Result<(MessageId, Vec<Fact>), Refusal>) -> MessageId {
             let (id, facts) = sent.unwrap();
             self.apply(facts);
             id
         }
 
         fn asked(&mut self, session: &str, text: &str, minute: u32) -> MessageId {
-            self.sent(self.ask(&sender(session), text.into(), Vec::new(), at(minute)))
+            self.sent(self.ask(&sender(session), None, text.into(), Vec::new(), at(minute)))
         }
 
         fn said(&mut self, session: &str, text: &str, minute: u32) -> MessageId {
-            self.sent(self.say(&sender(session), text.into(), at(minute)))
+            self.sent(self.say(&sender(session), None, text.into(), at(minute)))
         }
 
         fn shown(&mut self, session: &str, name: &str, minute: u32) -> MessageId {
@@ -516,9 +706,9 @@ mod tests {
         let unknown = status.next();
         let a = sender("a");
 
-        assert_eq!(bus.say(&a, "".into(), at(1)), Err(Refusal::EmptyText));
+        assert_eq!(bus.say(&a, None, "".into(), at(1)), Err(Refusal::EmptyText));
         assert_eq!(
-            bus.ask(&a, "\t".into(), vec![], at(1)),
+            bus.ask(&a, None, "\t".into(), vec![], at(1)),
             Err(Refusal::EmptyText)
         );
         assert_eq!(
@@ -556,7 +746,7 @@ mod tests {
     fn files_are_found_by_their_place() {
         let mut bus = Bus::default();
         let files = vec![attachment("one"), attachment("two")];
-        let id = bus.sent(bus.ask(&sender("a"), "Which?".into(), files, at(0)));
+        let id = bus.sent(bus.ask(&sender("a"), None, "Which?".into(), files, at(0)));
         assert_eq!(bus.file(id, 1), Ok(&attachment("two")));
         assert_eq!(bus.file(id, 2), Err(Refusal::UnknownFile(id)));
     }
@@ -576,22 +766,28 @@ mod tests {
     fn a_directory_is_recorded_only_when_it_changes() {
         let mut bus = Bus::default();
         bus.said("a", "one", 0);
-        let (_, facts) = bus.say(&sender("a"), "two".into(), at(1)).unwrap();
+        let (_, facts) = bus.say(&sender("a"), None, "two".into(), at(1)).unwrap();
         assert_eq!(facts.len(), 1);
 
         let elsewhere = Sender {
             dir: "/elsewhere".into(),
             ..sender("a")
         };
-        let (_, facts) = bus.say(&elsewhere, "three".into(), at(1)).unwrap();
-        assert_eq!(facts[0].value(), &Value::Directory("/elsewhere".into()));
+        let (_, facts) = bus.say(&elsewhere, None, "three".into(), at(1)).unwrap();
+        assert_eq!(
+            facts[0].value(),
+            &Value::Place {
+                dir: "/elsewhere".into(),
+                repo: "a".parse().unwrap()
+            }
+        );
     }
 
     #[test]
     fn a_clock_set_back_does_not_produce_older_facts() {
         let mut bus = Bus::default();
         bus.said("a", "one", 5);
-        let (_, facts) = bus.say(&sender("a"), "two".into(), at(1)).unwrap();
+        let (_, facts) = bus.say(&sender("a"), None, "two".into(), at(1)).unwrap();
         assert_eq!(facts[0].timestamp(), &at(5));
     }
 }

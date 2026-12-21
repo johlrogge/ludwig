@@ -1,15 +1,20 @@
 //! The one owner of the [`Bus`], its log and its files. A change is stored first, then
 //! folded in, then shown to every subscriber.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::view::View;
-use bus::{Answer, Bus, Fact, MessageId, Refusal, Sender};
-use chrono::{DateTime, TimeZone, Utc};
+use bus::{Answer, Bus, Fact, Incoming, MessageId, Refusal, RepoName, Sender};
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
 use tokio::sync::watch;
+
+/// How long a session that was handed a message has to take it. Taking it follows at once
+/// after printing it, so this only delays a message whose session died in between.
+const HANDOVER: TimeDelta = TimeDelta::seconds(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum HubError {
@@ -34,6 +39,9 @@ struct Owner {
     files: Arc<FileStore>,
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
     show: Box<dyn Fn(&Bus) -> View + Send>,
+    /// The messages that were handed to a session that hasn't taken them yet, and when.
+    /// Not a fact: after a restart a message may be handed out twice, but never lost.
+    handed_out: BTreeMap<MessageId, DateTime<Utc>>,
     /// `None` once closed.
     views: Option<watch::Sender<Arc<View>>>,
 }
@@ -59,21 +67,30 @@ impl Hub {
             files: Arc::new(files),
             now: Box::new(now),
             show: Box::new(move |bus| bus.view(&zone)),
+            handed_out: BTreeMap::new(),
             views: Some(views),
         }))))
     }
 
-    pub fn say(&self, sender: &Sender, text: String) -> Result<MessageId, HubError> {
-        self.send(Vec::new(), |bus, _, now| bus.say(sender, text, now))
+    pub fn say(
+        &self,
+        sender: &Sender,
+        to: Option<RepoName>,
+        text: String,
+    ) -> Result<MessageId, HubError> {
+        self.send(Vec::new(), |bus, _, now| bus.say(sender, to, text, now))
     }
 
     pub fn ask(
         &self,
         sender: &Sender,
+        to: Option<RepoName>,
         text: String,
         files: Vec<File>,
     ) -> Result<MessageId, HubError> {
-        self.send(files, |bus, files, now| bus.ask(sender, text, files, now))
+        self.send(files, |bus, files, now| {
+            bus.ask(sender, to, text, files, now)
+        })
     }
 
     pub fn show(
@@ -104,6 +121,58 @@ impl Hub {
         }
         owner.record(facts)?;
         Ok(id)
+    }
+
+    /// A message from the operator to a repo.
+    pub fn write_to(&self, repo: RepoName, text: String) -> Result<MessageId, HubError> {
+        self.send(Vec::new(), |bus, _, now| bus.write_to(repo, text, now))
+    }
+
+    /// A session is there, though it has nothing to say yet.
+    pub fn arrive(&self, sender: &Sender) -> Result<(), HubError> {
+        self.settle(|bus, now| Ok(bus.arrive(sender, now)))
+    }
+
+    /// Hand out the oldest message to a repo that no session has taken. No other session
+    /// gets it for as long as this one has to [take](Self::take) it.
+    pub fn next_message(&self, repo: &RepoName) -> Option<Incoming> {
+        let mut owner = self.owner();
+        let now = (owner.now)();
+        // A message from the future was handed out before the clock was set back.
+        owner
+            .handed_out
+            .retain(|_, at| *at <= now && now < *at + HANDOVER);
+        let next = owner
+            .bus
+            .untaken(repo)
+            .find(|message| !owner.handed_out.contains_key(&message.id))?;
+        owner.handed_out.insert(next.id, now);
+        Some(next)
+    }
+
+    /// A session has got a message to its repo, so that nobody else needs to.
+    pub fn take(&self, sender: &Sender, message: MessageId) -> Result<(), HubError> {
+        self.settle(|bus, now| bus.take(sender, message, now))
+    }
+
+    /// What a repo took but still has to answer, oldest first.
+    pub fn unanswered(&self, repo: &RepoName) -> Vec<Incoming> {
+        self.owner().bus.unanswered(repo).collect()
+    }
+
+    /// A session's reply to a message to its repo.
+    pub fn reply_from(
+        &self,
+        sender: &Sender,
+        item: MessageId,
+        text: String,
+    ) -> Result<(), HubError> {
+        self.settle(|bus, now| bus.reply_from(sender, item, text, now))
+    }
+
+    /// The repos that were ever heard from, most recent first.
+    pub fn repos(&self) -> Vec<RepoName> {
+        self.owner().bus.repos().cloned().collect()
     }
 
     /// The operator's reply, which closes the item.
@@ -203,6 +272,7 @@ mod tests {
         Sender {
             id: "session-a".parse().unwrap(),
             dir: "/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
         }
     }
 
@@ -236,7 +306,7 @@ mod tests {
     fn everything_survives_a_restart() {
         let (log, files) = (MemoryLog::default(), MemoryStorage::default());
         let hub = open_with(log.clone(), files.clone());
-        let ask = |text: &str| hub.ask(&sender(), text.into(), vec![]).unwrap();
+        let ask = |text: &str| hub.ask(&sender(), None, text.into(), vec![]).unwrap();
         let (answered, put_off) = (ask("Which port?"), ask("Merge?"));
         hub.reply(answered, "5839".into()).unwrap();
         hub.later(put_off, true).unwrap();
@@ -260,7 +330,7 @@ mod tests {
             hub.file(document, 1).unwrap(),
             (FileKind::Text, b"two".to_vec())
         );
-        let next = hub.say(&sender(), "Back".into()).unwrap();
+        let next = hub.say(&sender(), None, "Back".into()).unwrap();
         assert!(next > document, "ids continue: {next}");
     }
 
@@ -274,9 +344,9 @@ mod tests {
             changed
         };
         assert!(!changed());
-        hub.say(&sender(), "Building".into()).unwrap();
+        hub.say(&sender(), None, "Building".into()).unwrap();
         assert!(changed());
-        let question = hub.ask(&sender(), "Merge?".into(), vec![]).unwrap();
+        let question = hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
         assert!(changed());
         hub.later(question, true).unwrap();
         assert!(changed());
@@ -288,12 +358,100 @@ mod tests {
         assert!(!changed(), "a refusal changes nothing");
     }
 
+    /// The sessions `a` and `b` of the repo ludwig, and a clock that `tick` moves.
+    fn two_sessions(log: impl Log + 'static) -> (Hub, [Sender; 2], impl Fn(TimeDelta)) {
+        let clock = Arc::new(Mutex::new(now()));
+        let read = clock.clone();
+        let hub = Hub::open(
+            log,
+            FileStore::new(MemoryStorage::default()),
+            move || *read.lock().unwrap(),
+            Utc,
+        );
+        let sessions = ["a", "b"].map(|id| Sender {
+            id: id.parse().unwrap(),
+            ..sender()
+        });
+        let tick = move |by| *clock.lock().unwrap() += by;
+        (hub.unwrap(), sessions, tick)
+    }
+
+    #[test]
+    fn a_message_is_handed_to_one_session() {
+        let (hub, [a, b], _) = two_sessions(MemoryLog::default());
+        let next = || hub.next_message(&a.repo).map(|m| m.id);
+        assert_eq!(next(), None);
+        let one = hub.write_to(a.repo.clone(), "One".into()).unwrap();
+        let two = hub.write_to(a.repo.clone(), "Two".into()).unwrap();
+        assert_eq!([next(), next(), next()], [Some(one), Some(two), None]);
+        hub.take(&a, one).unwrap();
+        hub.take(&b, two).unwrap();
+        assert!(matches!(
+            hub.take(&b, one),
+            Err(HubError::Refused(Refusal::AlreadyTaken(_)))
+        ));
+    }
+
+    #[test]
+    fn a_message_that_was_handed_out_but_not_taken_comes_back() {
+        for by in [HANDOVER, TimeDelta::hours(-1)] {
+            let (hub, [a, _], tick) = two_sessions(MemoryLog::default());
+            let id = hub.write_to(a.repo.clone(), "One".into()).unwrap();
+            let next = || hub.next_message(&a.repo).map(|m| m.id);
+            assert_eq!(next(), Some(id));
+            tick(HANDOVER / 2);
+            assert_eq!(next(), None);
+            tick(by);
+            assert_eq!(next(), Some(id));
+
+            hub.take(&a, id).unwrap();
+            tick(HANDOVER);
+            assert_eq!(next(), None);
+        }
+    }
+
+    #[test]
+    fn messages_wait_across_a_restart() {
+        let log = MemoryLog::default();
+        let (hub, [a, b], _) = two_sessions(log.clone());
+        let ask = |text: &str| {
+            let to = Some(a.repo.clone());
+            hub.ask(&b, to, text.into(), vec![]).unwrap()
+        };
+        let (taken, handed_out) = (ask("One?"), ask("Two?"));
+        hub.next_message(&a.repo).unwrap();
+        hub.take(&a, taken).unwrap();
+        hub.next_message(&a.repo).unwrap();
+        drop(hub);
+
+        let (hub, _, _) = two_sessions(log);
+        assert_eq!(hub.unanswered(&a.repo)[0].id, taken);
+        assert_eq!(hub.next_message(&a.repo).unwrap().id, handed_out);
+        hub.take(&a, handed_out).unwrap();
+        hub.reply_from(&a, taken, "Yes".into()).unwrap();
+        assert_eq!(
+            hub.answer_to(taken),
+            Ok(Answer::Answered {
+                by: a.repo.clone(),
+                reply: "Yes".into()
+            })
+        );
+    }
+
+    #[test]
+    fn a_session_that_arrives_makes_its_repo_known() {
+        let hub = open(MemoryLog::default());
+        assert_eq!(hub.repos(), []);
+        hub.arrive(&sender()).unwrap();
+        assert_eq!(hub.repos(), [sender().repo]);
+    }
+
     #[test]
     fn a_failed_write_is_an_error_and_changes_nothing() {
         let log = MemoryLog::default();
         let no_room_for_facts = open(FullLog);
         let no_room_for_files = open_with(log.clone(), FullStorage);
-        let ask = |hub: &Hub| hub.ask(&sender(), "Merge?".into(), vec![file("one")]);
+        let ask = |hub: &Hub| hub.ask(&sender(), None, "Merge?".into(), vec![file("one")]);
         assert!(matches!(
             ask(&no_room_for_facts),
             Err(HubError::Log(LogError::Broken))
@@ -313,7 +471,7 @@ mod tests {
     fn a_refused_message_stores_no_files() {
         let files = MemoryStorage::default();
         let hub = open_with(MemoryLog::default(), files.clone());
-        let refused = hub.ask(&sender(), " ".into(), vec![file("one")]);
+        let refused = hub.ask(&sender(), None, " ".into(), vec![file("one")]);
         assert!(matches!(
             refused,
             Err(HubError::Refused(Refusal::EmptyText))

@@ -3,6 +3,8 @@
 import type {
   Item,
   LaterRequest,
+  Message,
+  MessageRequest,
   ReadRequest,
   ReplyRequest,
   View,
@@ -14,11 +16,16 @@ export interface State {
   readonly view: View | null;
   /** Live only once a view has arrived on the current connection. */
   readonly connection: "connecting" | "live" | "lost";
-  /** The page's side of each open item, put off or not, by item id. */
+  /** The page's side of each open item, by item id. */
   readonly work: Readonly<Record<number, Work>>;
   /** Text typed for items that closed before it was known to be recorded. */
   readonly closed: readonly ClosedDraft[];
+  /** The message being written to a repo. */
+  readonly outgoing: Outgoing;
 }
+
+/** What can be answered: an item for the operator, or a message between repos. */
+export type Answerable = Item | Message;
 
 export interface Work {
   /** What is typed in the item's box. */
@@ -27,12 +34,23 @@ export interface Work {
   readonly attempt: Attempt | null;
 }
 
-export type Attempt =
-  | { readonly act: Act; readonly phase: "sending" | "sent" }
-  | { readonly act: Act; readonly phase: "failed"; readonly error: string };
+/** How far a request has come. */
+export type Progress =
+  | { readonly phase: "sending" | "sent" }
+  | { readonly phase: "failed"; readonly error: string };
+
+export type Attempt = { readonly act: Act } & Progress;
+
+export interface Outgoing {
+  readonly to: string;
+  readonly text: string;
+  readonly attempt: Progress | null;
+}
 
 export interface ClosedDraft {
-  readonly item: Item;
+  readonly item: Answerable;
+  /** Where the item was while it was open. */
+  readonly from: Place;
   readonly text: string;
   /** While "sending", the response can still say that the text was recorded. */
   readonly phase: "sending" | "unsent";
@@ -44,15 +62,24 @@ export type Act = "reply" | "read" | "putOff" | "takeBack";
 export type Request =
   | { readonly path: "/replies"; readonly body: ReplyRequest }
   | { readonly path: "/read"; readonly body: ReadRequest }
-  | { readonly path: "/later"; readonly body: LaterRequest };
+  | { readonly path: "/later"; readonly body: LaterRequest }
+  | { readonly path: "/messages"; readonly body: MessageRequest };
+
+/** What a request is about: an open item, or the outgoing message. */
+export type Subject = number | "outgoing";
 
 export type Action =
   | { readonly type: "view"; readonly view: View }
   | { readonly type: "disconnected"; readonly retrying: boolean }
   | { readonly type: "draft"; readonly item: number; readonly text: string }
   | { readonly type: "act"; readonly item: number; readonly act: Act }
-  | { readonly type: "sent"; readonly item: number }
-  | { readonly type: "failed"; readonly item: number; readonly error: string }
+  | {
+    readonly type: "write";
+    readonly change: Partial<Pick<Outgoing, "to" | "text">>;
+  }
+  | { readonly type: "sendOutgoing" }
+  | { readonly type: "sent"; readonly item: Subject }
+  | { readonly type: "failed"; readonly item: Subject; readonly error: string }
   | { readonly type: "dismiss"; readonly item: number };
 
 export type Effect =
@@ -62,11 +89,17 @@ export type Effect =
 const RECONNECT_MS = 3000;
 
 export const init: Step<State, Effect> = {
-  state: { view: null, connection: "connecting", work: {}, closed: [] },
+  state: {
+    view: null,
+    connection: "connecting",
+    work: {},
+    closed: [],
+    outgoing: { to: "", text: "", attempt: null },
+  },
   effects: [{ type: "connect", delayMs: 0 }],
 };
 
-type Place = "waiting" | "later" | "closed";
+type Place = "waiting" | "later" | "messages" | "closed";
 
 interface ActRules {
   /** Where the item is once the view shows the result. */
@@ -102,7 +135,9 @@ export function workOn(state: State, item: number): Work {
 }
 
 /** In flight, or closed but still in the view. */
-export function isBusy({ attempt }: Work): boolean {
+export function isBusy(
+  { attempt }: { readonly attempt: Progress | null },
+): boolean {
   return attempt !== null && attempt.phase !== "failed";
 }
 
@@ -115,10 +150,24 @@ export function requestFor(
   return isBusy(work) ? null : ACTS[act].request(item, work.text);
 }
 
+/** The request for the outgoing message, or null when it can't be sent now. */
+export function outgoingRequest(outgoing: Outgoing): Request | null {
+  const to = outgoing.to.trim();
+  const { text } = outgoing;
+  return isBusy(outgoing) || to === "" || text.trim() === ""
+    ? null
+    : { path: "/messages", body: { to, text } };
+}
+
+export function subjectOf({ body }: Request): Subject {
+  return "item" in body ? body.item : "outgoing";
+}
+
 export function update(state: State, action: Action): Step<State, Effect> {
   switch (action.type) {
     case "view":
       return still({
+        ...state,
         view: action.view,
         connection: "live",
         work: Object.fromEntries(
@@ -148,7 +197,20 @@ export function update(state: State, action: Action): Step<State, Effect> {
         effects: [{ type: "send", request }],
       };
     }
+    case "write":
+      return still(withOutgoing(state, action.change));
+    case "sendOutgoing": {
+      const request = outgoingRequest(state.outgoing);
+      if (request === null) return still(state);
+      return {
+        state: withOutgoing(state, { attempt: { phase: "sending" } }),
+        effects: [{ type: "send", request }],
+      };
+    }
     case "sent":
+      if (action.item === "outgoing") {
+        return still(withOutgoing(state, { text: "", attempt: null }));
+      }
       return still({
         ...withResult(state, action.item, { phase: "sent" }),
         closed: state.closed.filter((c) =>
@@ -156,6 +218,12 @@ export function update(state: State, action: Action): Step<State, Effect> {
         ),
       });
     case "failed":
+      if (action.item === "outgoing") {
+        const { error } = action;
+        return still(
+          withOutgoing(state, { attempt: { phase: "failed", error } }),
+        );
+      }
       return still({
         ...withResult(state, action.item, {
           phase: "failed",
@@ -177,15 +245,27 @@ function still(state: State): Step<State, Effect> {
   return { state, effects: [] };
 }
 
-function openItems(view: View | null): readonly Item[] {
-  return view === null ? [] : [...view.waiting, ...view.later];
+function withOutgoing(state: State, change: Partial<Outgoing>): State {
+  return { ...state, outgoing: { ...state.outgoing, ...change } };
+}
+
+function openItems(view: View | null): readonly Answerable[] {
+  return view === null
+    ? []
+    : [...view.waiting, ...view.later, ...openMessages(view)];
+}
+
+function openMessages(view: View): readonly Message[] {
+  return view.messages.filter(({ open }) => open);
 }
 
 function placeOf(view: View | null, item: number): Place {
-  const has = (items: readonly Item[] = []) =>
+  if (view === null) return "closed";
+  const has = (items: readonly Answerable[]) =>
     items.some(({ id }) => id === item);
-  if (has(view?.waiting)) return "waiting";
-  return has(view?.later) ? "later" : "closed";
+  if (has(view.waiting)) return "waiting";
+  if (has(view.later)) return "later";
+  return has(openMessages(view)) ? "messages" : "closed";
 }
 
 /**
@@ -210,9 +290,12 @@ function closedBy(state: State, next: View): ClosedDraft[] {
     // Only a reply records the text.
     const reply = attempt?.act === "reply" ? attempt.phase : null;
     const isOpen = placeOf(next, item.id) !== "closed";
-    return isOpen || reply === "sent" || text.trim() === ""
-      ? []
-      : [{ item, text, phase: reply === "sending" ? "sending" : "unsent" }];
+    return isOpen || reply === "sent" || text.trim() === "" ? [] : [{
+      item,
+      from: placeOf(state.view, item.id),
+      text,
+      phase: reply === "sending" ? "sending" : "unsent",
+    }];
   });
 }
 
@@ -229,7 +312,7 @@ function withWork(state: State, item: number, change: Partial<Work>): State {
 function withResult(
   state: State,
   item: number,
-  result: { phase: "sent" } | { phase: "failed"; error: string },
+  result: Progress,
 ): State {
   const work = state.work[item];
   if (!work?.attempt) return state;
