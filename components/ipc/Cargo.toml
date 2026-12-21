@@ -9,6 +9,7 @@ description = "Requests from the CLI to the daemon over an NNG socket"
 [dependencies]
 attachment.workspace = true
 bus.workspace = true
+issue.workspace = true
 nng.workspace = true
 runner.workspace = true
 serde.workspace = true

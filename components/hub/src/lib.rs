@@ -1,15 +1,20 @@
 //! The one owner of the [`Bus`], its log and its files. A change is stored first, then
 //! folded in, then shown to every subscriber.
 //!
-//! The hub also shows what the [`Runner`] runs, and what every session does. That is never
-//! stored: systemd and Claude Code know it, and [`Hub::refresh`] and
-//! [`Hub::refresh_sessions`] look again.
+//! The hub also shows what the [`Runner`] runs, what every session does, and the issues of
+//! the listed repos. That is never stored: systemd, Claude Code and the issue files know
+//! it, and [`Hub::refresh`], [`Hub::refresh_sessions`] and [`Hub::refresh_issues`] look
+//! again.
 
+mod calls;
+mod decks;
+mod issues;
 mod runs;
 mod sessions;
 mod view;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use ::sessions::{SessionsError, Watch};
@@ -18,9 +23,14 @@ use bus::{Answer, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sende
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
+use issue::{IssueFiles, IssueNumber, Shelf};
 use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
 use tokio::sync::{Notify, watch};
 
+use calls::Calls;
+pub use decks::{Card, Deck, Issues, Presence, Stage};
+use decks::{Sources, presence};
+use issues::Shelves;
 use runs::Runs;
 use sessions::Activities;
 pub use sessions::{Activity, Session};
@@ -45,6 +55,31 @@ pub enum HubError {
     Files(#[from] FileStoreError),
     #[error(transparent)]
     Runner(#[from] RunnerError),
+    #[error(transparent)]
+    Work(#[from] WorkError),
+}
+
+/// Why an issue was not handed to its repo.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WorkError {
+    #[error("{0} is not on the list of repos that Ludwig starts sessions for")]
+    NotListed(RepoName),
+    #[error("{repo} has no issue {issue} that can be read now")]
+    UnknownIssue { repo: RepoName, issue: IssueNumber },
+    #[error("{issue} of {repo} is {status}, not open")]
+    NotOpen {
+        repo: RepoName,
+        issue: IssueNumber,
+        status: issue::Status,
+    },
+    #[error("{issue} of {repo} was handed over in {message}, which has no reply yet")]
+    Handed {
+        repo: RepoName,
+        issue: IssueNumber,
+        message: MessageId,
+    },
+    #[error("it can't be told now whether a session of {0} runs")]
+    CannotTell(RepoName),
 }
 
 /// A handle; clones share the same state. Recording writes to disk, and the runner calls
@@ -62,6 +97,9 @@ struct Shared {
     /// Outside the owner's lock too, for the same reason.
     watch: Watch,
     looking_at_sessions: Mutex<()>,
+    /// Outside the owner's lock too: a disk may take its time.
+    issue_files: Box<dyn IssueFiles>,
+    looking_at_issues: Mutex<()>,
     /// Told of every new subscriber.
     visits: Notify,
 }
@@ -76,7 +114,7 @@ impl Turn {
     }
 }
 
-type Show = dyn Fn(&Bus, &Runs, &Activities) -> View + Send;
+type Show = dyn Fn(&Sources) -> View + Send;
 
 struct Owner {
     bus: Bus,
@@ -88,6 +126,9 @@ struct Owner {
     runs_turn: Turn,
     activities: Activities,
     sessions_turn: Turn,
+    shelves: Shelves,
+    issues_turn: Turn,
+    calls: Calls,
     /// The messages that were handed to a session that hasn't taken them yet, and when.
     /// Not a fact: after a restart a message may be handed out twice, but never lost.
     handed_out: BTreeMap<MessageId, DateTime<Utc>>,
@@ -99,7 +140,9 @@ impl Hub {
     /// Pick up where `log` left off; `files` has the files it refers to. `now` is
     /// the clock; the view shows times in `zone`. It shows what `runner` runs from the
     /// first [look](Self::refresh), what `watch` sees from the first look
-    /// [there](Self::refresh_sessions), and `problems` always.
+    /// [there](Self::refresh_sessions), the issues of the listed repos in `issues` from the
+    /// first look [there](Self::refresh_issues), and `problems` always.
+    #[expect(clippy::too_many_arguments, reason = "each is a source of its own")]
     pub fn open<Z>(
         log: impl Log + 'static,
         files: FileStore,
@@ -107,37 +150,39 @@ impl Hub {
         zone: Z,
         runner: Runner,
         watch: Watch,
+        issues: impl IssueFiles + 'static,
         problems: Vec<String>,
     ) -> Result<Self, LogError>
     where
         Z: TimeZone + Send + 'static,
         Z::Offset: std::fmt::Display,
     {
-        let bus = Bus::replay(log.read()?);
-        let runs = Runs::new(&runner, problems);
-        let activities = Activities::default();
-        let show = move |bus: &Bus, runs: &Runs, activities: &Activities| {
-            View::of(bus, runs, activities, &zone)
+        let mut owner = Owner {
+            bus: Bus::replay(log.read()?),
+            log: Box::new(log),
+            files: Arc::new(files),
+            now: Box::new(now),
+            show: Box::new(move |sources: &Sources| View::of(sources, &zone)),
+            runs: Runs::new(&runner, problems),
+            runs_turn: Turn::default(),
+            activities: Activities::default(),
+            sessions_turn: Turn::default(),
+            shelves: Shelves::new(&runner),
+            issues_turn: Turn::default(),
+            calls: Calls::default(),
+            handed_out: BTreeMap::new(),
+            views: None,
         };
-        let views = watch::Sender::new(Arc::new(show(&bus, &runs, &activities)));
+        let first = (owner.show)(&owner.sources());
+        owner.views = Some(watch::Sender::new(Arc::new(first)));
         Ok(Self(Arc::new(Shared {
-            owner: Mutex::new(Owner {
-                bus,
-                log: Box::new(log),
-                files: Arc::new(files),
-                now: Box::new(now),
-                show: Box::new(show),
-                runs,
-                runs_turn: Turn::default(),
-                activities,
-                sessions_turn: Turn::default(),
-                handed_out: BTreeMap::new(),
-                views: Some(views),
-            }),
+            owner: Mutex::new(owner),
             runner,
             looking: Mutex::new(()),
             watch,
             looking_at_sessions: Mutex::new(()),
+            issue_files: Box::new(issues),
+            looking_at_issues: Mutex::new(()),
             visits: Notify::new(),
         })))
     }
@@ -192,6 +237,87 @@ impl Hub {
         owner.publish();
     }
 
+    /// Read the issues of every listed repo, and show them if that is something new. This
+    /// waits for the disk, and nothing else waits for it.
+    pub fn refresh_issues(&self) {
+        let _looking = self.0.looking_at_issues.lock();
+        let _looking = _looking.expect("a look at the issues panicked");
+        let (turn, began, dirs) = {
+            let owner = self.owner();
+            (owner.issues_turn, (owner.now)(), owner.shelves.dirs())
+        };
+        let files = &*self.0.issue_files;
+        let read = |(repo, dir): (RepoName, PathBuf)| (repo, issue::read(files, &dir));
+        let look: Vec<(RepoName, Shelf)> = dirs.into_iter().map(read).collect();
+        let mut owner = self.owner();
+        if owner.issues_turn == turn {
+            owner.shelves.take_in(look, began);
+            owner.publish();
+        }
+    }
+
+    /// The same as [`Self::give_up_refresh`], for the look at the issues.
+    pub fn give_up_refresh_issues(&self) {
+        let mut owner = self.owner();
+        owner.issues_turn.give_up();
+        let now = (owner.now)();
+        owner.shelves.give_up(OVERDUE, now);
+        owner.publish();
+    }
+
+    /// Hand an open issue to its repo: a message from the operator, and a start of its
+    /// session unless one runs. Only one message waits for a reply per issue. If the start
+    /// fails, the message waits for the next session, and the start's error comes back.
+    pub fn work_on(&self, repo: &RepoName, issue: IssueNumber) -> Result<(), HubError> {
+        let start = {
+            let mut owner = self.owner();
+            let unknown = || WorkError::UnknownIssue {
+                repo: repo.clone(),
+                issue,
+            };
+            let shelf = owner.shelves.of(repo);
+            let shelf = shelf.ok_or_else(|| WorkError::NotListed(repo.clone()))?;
+            let Some(Shelf::Read(issues)) = shelf else {
+                return Err(unknown().into());
+            };
+            let found = issues.iter().find(|known| known.number == issue);
+            let found = found.ok_or_else(unknown)?;
+            if found.status != issue::Status::Open {
+                let status = found.status;
+                let repo = repo.clone();
+                return Err(WorkError::NotOpen {
+                    repo,
+                    issue,
+                    status,
+                }
+                .into());
+            }
+            let text = format!("work on {issue} ({})", found.title);
+            let thread = owner.bus.threads(repo).issues.remove(&issue);
+            if let Some((message, _)) = thread.and_then(|thread| thread.asked) {
+                let repo = repo.clone();
+                return Err(WorkError::Handed {
+                    repo,
+                    issue,
+                    message,
+                }
+                .into());
+            }
+            let session = presence(&owner.sources(), repo);
+            if session == Presence::Unknown {
+                return Err(WorkError::CannotTell(repo.clone()).into());
+            }
+            let now = (owner.now)();
+            let (_, facts) = owner.bus.write_to(repo.clone(), text, Some(issue), now)?;
+            owner.record(facts)?;
+            session == Presence::None
+        };
+        if start {
+            self.start(repo, Conversation::New)?;
+        }
+        Ok(())
+    }
+
     /// Start the session of a listed repo.
     pub fn start(&self, repo: &RepoName, conversation: Conversation) -> Result<(), HubError> {
         self.change(|runner| runner.start(repo, conversation))
@@ -235,13 +361,17 @@ impl Hub {
         owner.publish();
     }
 
+    /// `issue` is one of the speaker's repo, here and below.
     pub fn say(
         &self,
         speaker: &Speaker,
         to: Option<RepoName>,
         text: String,
+        issue: Option<IssueNumber>,
     ) -> Result<MessageId, HubError> {
-        self.send(Vec::new(), |bus, _, now| bus.say(speaker, to, text, now))
+        self.send(Vec::new(), |bus, _, now| {
+            bus.say(speaker, to, text, issue, now)
+        })
     }
 
     pub fn ask(
@@ -250,9 +380,10 @@ impl Hub {
         to: Option<RepoName>,
         text: String,
         files: Vec<File>,
+        issue: Option<IssueNumber>,
     ) -> Result<MessageId, HubError> {
         self.send(files, |bus, files, now| {
-            bus.ask(speaker, to, text, files, now)
+            bus.ask(speaker, to, text, files, issue, now)
         })
     }
 
@@ -261,8 +392,11 @@ impl Hub {
         speaker: &Speaker,
         text: String,
         files: Vec<File>,
+        issue: Option<IssueNumber>,
     ) -> Result<MessageId, HubError> {
-        self.send(files, |bus, files, now| bus.show(speaker, text, files, now))
+        self.send(files, |bus, files, now| {
+            bus.show(speaker, text, files, issue, now)
+        })
     }
 
     /// The files are stored before the fact that refers to them. If that fact can't be
@@ -288,7 +422,9 @@ impl Hub {
 
     /// A message from the operator to a repo.
     pub fn write_to(&self, repo: RepoName, text: String) -> Result<MessageId, HubError> {
-        self.send(Vec::new(), |bus, _, now| bus.write_to(repo, text, now))
+        self.send(Vec::new(), |bus, _, now| {
+            bus.write_to(repo, text, None, now)
+        })
     }
 
     /// A session is there, though it has nothing to say yet.
@@ -297,10 +433,13 @@ impl Hub {
     }
 
     /// Hand out the oldest message to the speaker's repo that no session has taken. No other session
-    /// gets it for as long as this one has to [take](Self::take) it.
+    /// gets it for as long as this one has to [take](Self::take) it. For a while, the repo
+    /// is shown as listening.
     pub fn next_message(&self, speaker: &Speaker) -> Option<Incoming> {
         let mut owner = self.owner();
         let now = (owner.now)();
+        owner.calls.next_message(speaker.repo(), now);
+        owner.publish();
         // A message from the future was handed out before the clock was set back.
         owner
             .handed_out
@@ -362,8 +501,14 @@ impl Hub {
         Ok(owner.record(facts)?)
     }
 
+    /// Where an item stands. For a while, the repo is shown as asking it.
     pub fn answer_to(&self, speaker: &Speaker, item: MessageId) -> Result<Answer, Refusal> {
-        self.owner().bus.answer_to(speaker, item)
+        let mut owner = self.owner();
+        let answer = owner.bus.answer_to(speaker, item)?;
+        let now = (owner.now)();
+        owner.calls.answer_to(speaker.repo(), item, now);
+        owner.publish();
+        Ok(answer)
     }
 
     /// All files of a message, as they were when it was sent, for a repo that it is from or
@@ -392,11 +537,12 @@ impl Hub {
     }
 
     /// The current view and every later one. `None` once the hub is closed. What an old look
-    /// at the sessions found isn't shown as current.
+    /// at the sessions or the issues found isn't shown as current.
     pub fn subscribe(&self) -> Option<watch::Receiver<Arc<View>>> {
         let mut owner = self.owner();
         let now = (owner.now)();
         owner.activities.age(now);
+        owner.shelves.age(now);
         owner.publish();
         let views = owner.views.as_ref().map(watch::Sender::subscribe);
         self.0.visits.notify_one();
@@ -440,10 +586,21 @@ impl Owner {
         Ok(())
     }
 
+    fn sources(&self) -> Sources<'_> {
+        Sources {
+            bus: &self.bus,
+            runs: &self.runs,
+            activities: &self.activities,
+            shelves: &self.shelves,
+            calls: &self.calls,
+            now: (self.now)(),
+        }
+    }
+
     /// Send the view, unless it looks like the last one.
     fn publish(&self) {
         let Some(views) = &self.views else { return };
-        let view = (self.show)(&self.bus, &self.runs, &self.activities);
+        let view = (self.show)(&self.sources());
         views.send_if_modified(|last| {
             let changed = **last != view;
             if changed {
@@ -461,6 +618,7 @@ mod tests {
     use attachment::ContentHash;
     use fact_log::MemoryLog;
     use file_store::{MemoryStorage, Storage};
+    use issue::MemoryFiles;
     use repos::{Bytes, Repo};
     use runner::{Memory, MemoryUnits, Units, Usage, Why};
     use std::io;
@@ -476,6 +634,10 @@ mod tests {
 
     fn no_sessions() -> Watch {
         watching(MemorySessions::default())
+    }
+
+    fn no_issues() -> MemoryFiles {
+        MemoryFiles::default()
     }
 
     /// Every directory is a repo.
@@ -498,6 +660,7 @@ mod tests {
             Utc,
             no_repos(),
             no_sessions(),
+            no_issues(),
             vec![],
         )
         .unwrap()
@@ -557,12 +720,12 @@ mod tests {
     fn everything_survives_a_restart() {
         let (log, files) = (MemoryLog::default(), MemoryStorage::default());
         let hub = open_with(log.clone(), files.clone());
-        let ask = |text: &str| hub.ask(&sender(), None, text.into(), vec![]).unwrap();
+        let ask = |text: &str| hub.ask(&sender(), None, text.into(), vec![], None).unwrap();
         let (answered, put_off) = (ask("Which port?"), ask("Merge?"));
         hub.reply(answered, "5839".into()).unwrap();
         hub.later(put_off, true).unwrap();
         let sent = vec![file("one"), file("two")];
-        let document = hub.show(&sender(), String::new(), sent).unwrap();
+        let document = hub.show(&sender(), String::new(), sent, None).unwrap();
         hub.read(document).unwrap();
         let before = hub.subscribe().unwrap().borrow().clone();
         drop(hub);
@@ -587,7 +750,7 @@ mod tests {
             hub.file(document, 1).unwrap(),
             (FileKind::Text, b"two".to_vec())
         );
-        let next = hub.say(&sender(), None, "Back".into()).unwrap();
+        let next = hub.say(&sender(), None, "Back".into(), None).unwrap();
         assert!(next > document, "ids continue: {next}");
     }
 
@@ -601,9 +764,11 @@ mod tests {
             changed
         };
         assert!(!changed());
-        hub.say(&sender(), None, "Building".into()).unwrap();
+        hub.say(&sender(), None, "Building".into(), None).unwrap();
         assert!(changed());
-        let question = hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
+        let question = hub
+            .ask(&sender(), None, "Merge?".into(), vec![], None)
+            .unwrap();
         assert!(changed());
         hub.later(question, true).unwrap();
         assert!(changed());
@@ -626,6 +791,7 @@ mod tests {
             Utc,
             no_repos(),
             no_sessions(),
+            no_issues(),
             vec![],
         );
         let sessions = ["a", "b"].map(session);
@@ -673,7 +839,7 @@ mod tests {
         let (hub, [a, b], _) = two_sessions(log.clone());
         let ask = |text: &str| {
             let to = Some(a.repo().clone());
-            hub.ask(&b, to, text.into(), vec![]).unwrap()
+            hub.ask(&b, to, text.into(), vec![], None).unwrap()
         };
         let (taken, handed_out) = (ask("One?"), ask("Two?"));
         hub.next_message(&a).unwrap();
@@ -700,7 +866,13 @@ mod tests {
     fn files_come_back_as_they_were_sent_to_those_who_may_have_them() {
         let hub = open(MemoryLog::default());
         let files = vec![file("one"), file("two")];
-        let ask = hub.ask(&sender(), Some(name("utsikt")), "?".into(), files.clone());
+        let ask = hub.ask(
+            &sender(),
+            Some(name("utsikt")),
+            "?".into(),
+            files.clone(),
+            None,
+        );
         let id = ask.unwrap();
         assert_eq!(hub.files(&sender(), id).unwrap(), files);
         let mdma = Sender {
@@ -742,7 +914,7 @@ mod tests {
         let log = MemoryLog::default();
         let no_room_for_facts = open(FullLog);
         let no_room_for_files = open_with(log.clone(), FullStorage);
-        let ask = |hub: &Hub| hub.ask(&sender(), None, "Merge?".into(), vec![file("one")]);
+        let ask = |hub: &Hub| hub.ask(&sender(), None, "Merge?".into(), vec![file("one")], None);
         assert!(matches!(
             ask(&no_room_for_facts),
             Err(HubError::Log(LogError::Broken))
@@ -762,7 +934,7 @@ mod tests {
     fn a_refused_message_stores_no_files() {
         let files = MemoryStorage::default();
         let hub = open_with(MemoryLog::default(), files.clone());
-        let refused = hub.ask(&sender(), None, " ".into(), vec![file("one")]);
+        let refused = hub.ask(&sender(), None, " ".into(), vec![file("one")], None);
         assert!(matches!(
             refused,
             Err(HubError::Refused(Refusal::EmptyText))
@@ -773,7 +945,7 @@ mod tests {
             name: "tool".into(),
             contents: vec![0xff],
         };
-        let refused = hub.show(&sender(), String::new(), vec![file("one"), binary]);
+        let refused = hub.show(&sender(), String::new(), vec![file("one"), binary], None);
         assert!(matches!(
             refused,
             Err(HubError::Unfit(Unfit::UnknownKind(name))) if name == "tool"
@@ -817,7 +989,8 @@ mod tests {
         let repos = ["ludwig", "utsikt"].map(|n| repo(n, Bytes::gb(8)));
         let runner = Runner::new(repos.into(), units);
         let files = FileStore::new(MemoryStorage::default());
-        Hub::open(log, files, now, Utc, runner, no_sessions(), vec![]).unwrap()
+        let issues = no_issues();
+        Hub::open(log, files, now, Utc, runner, no_sessions(), issues, vec![]).unwrap()
     }
 
     fn view(hub: &Hub) -> Arc<View> {
@@ -836,14 +1009,15 @@ mod tests {
         let ended = session("session-d");
         let noon = "2026-12-21T11:00:00Z".parse().unwrap();
         log.append(&Bus::default().arrive(&ended, noon)).unwrap();
-        for file in ["bus/tests/old.jsonl", "bus/tests/new.jsonl"] {
+        let logs = ["old", "new", "issues"].map(|log| format!("bus/tests/{log}.jsonl"));
+        for file in logs {
             // In the sample, Ludwig started the session of ludwig, and nobody that of mdma.
-            let lines = read(file);
+            let lines = read(&file);
             let facts = lines.lines().map(|line| {
                 let started = line.starts_with(r#"["session-a""#);
                 let by = if started { "started" } else { "session" };
                 let line = line.replace(r#""session","Assert""#, &format!(r#""{by}","Assert""#));
-                Fact::from_line(&line).unwrap()
+                about_the_overview(Fact::from_line(&line).unwrap())
             });
             log.append(&facts.collect::<Vec<_>>()).unwrap();
         }
@@ -870,6 +1044,33 @@ mod tests {
             running("session-b", "mdma", Doing::Waiting { what }),
             running("session-a", "ludwig", Doing::Working),
         ]));
+        let issues = MemoryFiles::default();
+        let doing = |title: &str| format!("---\nstatus: doing\n---\n\n# {title}\n");
+        let open = |title: &str| format!("---\nstatus: open\n---\n\n# {title}\n");
+        let readme = ("README.md", "# Local issues\n");
+        let done = ("0001-bus.md", "---\nstatus: done\n---\n\n# Kick bike bus\n");
+        let overview = doing("Overview of decks and cards");
+        let measure = open("Measure sessions opened by hand");
+        let files = [
+            readme,
+            done,
+            ("0013-x.md", &overview),
+            ("0020-y.md", &measure),
+        ];
+        issues.put("/projects/ludwig/issues", &files);
+        issues.put(
+            "/projects/utsikt/issues",
+            &[("0008-x.md", &open("Typed events"))],
+        );
+        let beacon_files = [
+            ("0001-x.md", doing("Measure the memory")),
+            ("0002-y.md", open("Read the sensors")),
+            ("0003-z.md", open("Show the battery")),
+        ];
+        let beacon_files = beacon_files.each_ref().map(|(n, t)| (*n, t.as_str()));
+        issues.put("/projects/beacon/issues", &beacon_files);
+        let no_title = ("0007-screen.md", "---\nstatus: open\n---\n");
+        issues.put("/projects/kiosk/issues", &[no_title]);
         let hub = Hub::open(
             log,
             FileStore::new(MemoryStorage::default()),
@@ -877,6 +1078,7 @@ mod tests {
             chrono::FixedOffset::east_opt(3600).unwrap(),
             Runner::new(repos.into(), units.clone()),
             watching(sessions.clone()),
+            issues,
             vec!["line 9: there is no directory /projects/gone".into()],
         )
         .unwrap();
@@ -901,9 +1103,44 @@ mod tests {
         units.hide(&utsikt, Some(UnitsError("no answer".into())));
         hub.refresh();
         hub.refresh_sessions();
+        hub.refresh_issues();
+        // A session of utsikt waits in `ludwig inbox`, and one of ludwig for its answer to 3.
+        let of = |repo: &RepoName, id: &str| {
+            let claim = Sender {
+                repo: repo.clone(),
+                ..claim(id)
+            };
+            hub.admit(&Door::Of(repo.clone()), claim).unwrap()
+        };
+        hub.next_message(&of(&utsikt, "session-c"));
+        hub.answer_to(&of(&ludwig, "session-a"), "3".parse().unwrap())
+            .unwrap();
 
         let shown = serde_json::to_value(&*view(&hub)).unwrap();
         assert_eq!(shown, sample);
+    }
+
+    /// In the sample, the question 3 to the operator and the question 7 to mdma are about
+    /// ludwig's #13.
+    fn about_the_overview(fact: Fact) -> Fact {
+        let (subject, value, at, source, operation) = fact.into_parts();
+        let value = match value {
+            bus::Value::Question {
+                id,
+                text,
+                files,
+                to,
+                issue: None,
+            } if ["3", "7"].contains(&&*id.to_string()) => bus::Value::Question {
+                id,
+                text,
+                files,
+                to,
+                issue: Some("13".parse().unwrap()),
+            },
+            value => value,
+        };
+        Fact::new(subject, value, at, source, operation)
     }
 
     #[test]
@@ -1045,7 +1282,9 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| hub.refresh());
             was_asked.recv().unwrap();
-            let question = hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
+            let question = hub
+                .ask(&sender(), None, "Merge?".into(), vec![], None)
+                .unwrap();
             hub.reply(question, "Yes".into()).unwrap();
             assert!(hub.next_message(&sender()).is_none());
             assert_eq!(view(&hub).bus.history.len(), 1);
@@ -1082,7 +1321,8 @@ mod tests {
         let files = FileStore::new(MemoryStorage::default());
         let now = move || *read.lock().unwrap();
         let log = MemoryLog::default();
-        let hub = Hub::open(log, files, now, Utc, no_repos(), watch, vec![]).unwrap();
+        let issues = no_issues();
+        let hub = Hub::open(log, files, now, Utc, no_repos(), watch, issues, vec![]).unwrap();
         let senders = ["a", "b", "c"].map(session);
         for sender in &senders {
             hub.arrive(sender).unwrap();
@@ -1180,7 +1420,7 @@ mod tests {
         hub.refresh_sessions();
         let ended = ["c", "b", "a"].map(|id| (id, Activity::Ended));
         assert_eq!(activities(&hub), shown(ended));
-        hub.say(&a, None, "Back".into()).unwrap();
+        hub.say(&a, None, "Back".into(), None).unwrap();
         let expected = [
             ("a", Activity::Unknown { ran: false }),
             ("c", Activity::Ended),
@@ -1195,7 +1435,9 @@ mod tests {
         let sessions = MemorySessions::default();
         let files = FileStore::new(MemoryStorage::default());
         let watch = watching(sessions.clone());
-        let hub = Hub::open(log.clone(), files, now, Utc, no_repos(), watch, vec![]).unwrap();
+        let (repos, issues) = (no_repos(), no_issues());
+        let hub = Hub::open(log.clone(), files, now, Utc, repos, watch, issues, vec![]);
+        let hub = hub.unwrap();
         let mut views = hub.subscribe().unwrap();
         let mut looked = || {
             hub.refresh_sessions();
@@ -1280,7 +1522,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| hub.refresh_sessions());
             was_asked.recv().unwrap();
-            hub.say(&a, None, "Building".into()).unwrap();
+            hub.say(&a, None, "Building".into(), None).unwrap();
             hub.refresh();
             assert_eq!(view(&hub).bus.history.len(), 1);
             answer.send(()).unwrap();
@@ -1289,3 +1531,6 @@ mod tests {
         assert_eq!(view(&hub).problem.as_deref(), Some(why));
     }
 }
+
+#[cfg(test)]
+mod overview_tests;

@@ -137,6 +137,7 @@ version = "0.1.0"
 dependencies = [
  "attachment",
  "chrono",
+ "issue",
  "serde",
  "serde_json",
  "stainless-facts",
@@ -401,6 +402,7 @@ dependencies = [
  "chrono",
  "fact-log",
  "file-store",
+ "issue",
  "repos",
  "runner",
  "serde",
@@ -474,6 +476,7 @@ version = "0.1.0"
 dependencies = [
  "attachment",
  "bus",
+ "issue",
  "nng",
  "runner",
  "serde",
@@ -492,6 +495,9 @@ checksum = "7655c9839580ee829dfacba1d1278c2b7883e50a277ff7541299489d6bdfdc45"
 name = "issue"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 
@@ -1158,6 +1164,7 @@ dependencies = [
  "fact-log",
  "file-store",
  "hub",
+ "issue",
  "page",
  "repos",
  "runner",

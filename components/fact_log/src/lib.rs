@@ -74,7 +74,7 @@ mod tests {
         let now = "2026-12-21T11:00:00Z".parse().unwrap();
         let bus = Bus::default();
         let speaker = Door::Shared.admit(sender, &bus).unwrap();
-        bus.say(&speaker, None, text.into(), now).unwrap().1
+        bus.say(&speaker, None, text.into(), None, now).unwrap().1
     }
 
     /// What every log does; `open` opens the same one each time.

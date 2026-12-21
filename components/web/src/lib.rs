@@ -21,7 +21,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use bus::{MessageId, Refusal, RepoName};
-use hub::{Hub, HubError, View};
+use hub::{Hub, HubError, View, WorkError};
+use issue::IssueNumber;
 use runner::{Conversation, RunId, RunnerError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,7 @@ pub fn router(hub: Hub, port: u16) -> Router {
         .route("/messages", post(message))
         .route("/start", post(start))
         .route("/stop", post(stop))
+        .route("/work", post(work))
         .with_state(hub)
         .layer(middleware::from_fn_with_state(hosts, only_this_page))
 }
@@ -175,6 +177,12 @@ struct StopRequest {
     run: RunId,
 }
 
+#[derive(Deserialize)]
+struct WorkRequest {
+    repo: RepoName,
+    issue: IssueNumber,
+}
+
 #[derive(Serialize)]
 struct ErrorResponse {
     error: String,
@@ -213,6 +221,10 @@ async fn start(State(hub): State<Hub>, body: Bytes) -> Response {
 
 async fn stop(State(hub): State<Hub>, body: Bytes) -> Response {
     record(body, move |r: StopRequest| hub.stop(&r.repo, &r.run)).await
+}
+
+async fn work(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: WorkRequest| hub.work_on(&r.repo, r.issue)).await
 }
 
 async fn record<R: DeserializeOwned + Send + 'static>(
@@ -268,6 +280,12 @@ fn status_of(error: &HubError) -> StatusCode {
             | RunnerError::NothingRuns(_)
             | RunnerError::AnotherRuns(_) => StatusCode::CONFLICT,
             RunnerError::Units(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        },
+        HubError::Work(error) => match error {
+            WorkError::NotListed(_) | WorkError::UnknownIssue { .. } => StatusCode::NOT_FOUND,
+            WorkError::NotOpen { .. } | WorkError::Handed { .. } | WorkError::CannotTell(_) => {
+                StatusCode::CONFLICT
+            }
         },
         HubError::Unfit(_) => StatusCode::BAD_REQUEST,
         HubError::Log(_) | HubError::Files(_) => StatusCode::INTERNAL_SERVER_ERROR,

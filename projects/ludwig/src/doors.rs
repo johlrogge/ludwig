@@ -140,6 +140,7 @@ mod tests {
             Utc,
             runner(listed, units),
             Watch::new(MemorySessions::default(), |_| Ok(None)),
+            issue::MemoryFiles::default(),
             vec![],
         )
         .unwrap()
@@ -178,7 +179,7 @@ mod tests {
             assert_eq!(problem(&hub), None);
             let mode = std::fs::metadata(&door).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
-            let say = |repo| through(root.path(), repo).say(sender(repo), None, "Up".into());
+            let say = |repo| through(root.path(), repo).say(sender(repo), None, "Up".into(), None);
             say("utsikt").unwrap();
             say("ludwig").unwrap();
             drop(doors);
@@ -202,9 +203,15 @@ mod tests {
             name: "plan.md".into(),
             contents: b"plan".into(),
         };
-        let ask = hub.ask(&ludwig, Some(name("mdma")), "Which?".into(), vec![file]);
+        let ask = hub.ask(
+            &ludwig,
+            Some(name("mdma")),
+            "Which?".into(),
+            vec![file],
+            None,
+        );
         let id = ask.unwrap();
-        let answered = hub.ask(&ludwig, Some(name("mdma")), "And?".into(), vec![]);
+        let answered = hub.ask(&ludwig, Some(name("mdma")), "And?".into(), vec![], None);
         let answered = answered.unwrap();
         hub.reply_from(&mdma, answered, "80".into()).unwrap();
         let before = log.read().unwrap();
@@ -219,8 +226,8 @@ mod tests {
         let posed = posed.flat_map(|as_other| {
             let who = || as_other.clone();
             [
-                client.say(who(), None, "Hi".into()).map(drop),
-                client.ask(who(), None, "?".into(), vec![]).map(drop),
+                client.say(who(), None, "Hi".into(), None).map(drop),
+                client.ask(who(), None, "?".into(), vec![], None).map(drop),
                 client.arrive(who()),
                 client.next_message(who()).map(drop),
                 client.unanswered(who()).map(drop),

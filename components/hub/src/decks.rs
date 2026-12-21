@@ -1,0 +1,184 @@
+//! One deck per repo, one card per issue that isn't done: from the bus, what runs, what
+//! the sessions do, the issue files and the calls that sessions make while they wait.
+
+use std::fmt::Display;
+
+use bus::view::show_time;
+use bus::{Bus, MessageId, RepoName};
+use chrono::{DateTime, TimeZone, Utc};
+use issue::{Issue, IssueNumber, Shelf, Status};
+use runner::Run;
+use serde::Serialize;
+
+use crate::calls::Calls;
+use crate::issues::Shelves;
+use crate::runs::Runs;
+use crate::sessions::Activities;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Deck {
+    pub repo: RepoName,
+    pub session: Presence,
+    /// When a session of it was last heard from.
+    pub last_seen: Option<String>,
+    /// Whether a session of it waits for its next message now.
+    pub listening: bool,
+    /// Its questions that a session of it waits for an answer to now.
+    pub asking: Vec<MessageId>,
+    /// Its questions and documents that wait for the operator, not those put off.
+    pub for_you: usize,
+    /// Messages to it that no session has taken.
+    pub untaken: usize,
+    pub issues: Issues,
+}
+
+/// Whether a session of a repo runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Presence {
+    /// Ludwig's run of it runs, or Claude Code lists a session of it that runs.
+    Runs,
+    None,
+    /// Neither can be told.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Issues {
+    None {
+        why: String,
+    },
+    /// Before the first look.
+    Unread,
+    /// Names the file; no cards.
+    Bad {
+        problem: String,
+    },
+    /// Its issues that aren't done, by number.
+    Read {
+        cards: Vec<Card>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Card {
+    pub number: IssueNumber,
+    pub title: String,
+    pub stage: Stage,
+    /// Its open questions and documents, put off or not.
+    pub for_you: usize,
+    /// Repos with an unanswered question from this repo about it.
+    pub waits_for: Vec<RepoName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum Stage {
+    /// Marked as being worked on.
+    Doing { session: Presence },
+    /// Handed to the repo in this message, which has no reply yet.
+    Handed { message: MessageId, taken: bool },
+    /// The only one that can be handed over.
+    Next,
+}
+
+/// What is known, for the decks.
+pub struct Sources<'a> {
+    pub bus: &'a Bus,
+    pub runs: &'a Runs,
+    pub activities: &'a Activities,
+    pub shelves: &'a Shelves,
+    pub calls: &'a Calls,
+    pub now: DateTime<Utc>,
+}
+
+/// The listed repos in the operator's order, then the others heard from.
+pub fn decks<Z: TimeZone>(sources: &Sources, zone: &Z) -> Vec<Deck>
+where
+    Z::Offset: Display,
+{
+    let listed: Vec<_> = sources.shelves.repos().collect();
+    let others = sources.bus.repos().filter(|repo| !listed.contains(repo));
+    let repos: Vec<_> = listed.iter().copied().chain(others).collect();
+    repos
+        .into_iter()
+        .map(|repo| deck(sources, repo, zone))
+        .collect()
+}
+
+fn deck<Z: TimeZone>(sources: &Sources, repo: &RepoName, zone: &Z) -> Deck
+where
+    Z::Offset: Display,
+{
+    let Sources {
+        bus, calls, now, ..
+    } = sources;
+    let session = presence(sources, repo);
+    let threads = bus.threads(repo);
+    let asking = calls.asking(repo, *now).into_iter();
+    let issues = match sources.shelves.of(repo) {
+        None => Issues::None {
+            why: "not on the list".into(),
+        },
+        Some(None) => Issues::Unread,
+        Some(Some(Shelf::NoDir)) => Issues::None {
+            why: "no issues directory".into(),
+        },
+        Some(Some(Shelf::Bad(problem))) => Issues::Bad {
+            problem: problem.clone(),
+        },
+        Some(Some(Shelf::Read(issues))) => Issues::Read {
+            cards: issues
+                .iter()
+                .filter_map(|issue| card(issue, &threads, session))
+                .collect(),
+        },
+    };
+    Deck {
+        repo: repo.clone(),
+        session,
+        last_seen: bus.last_heard(repo).map(|at| show_time(at, zone)),
+        listening: calls.listening(repo, *now),
+        asking: asking.filter(|item| bus.is_open_question(*item)).collect(),
+        for_you: threads.for_you,
+        untaken: threads.untaken,
+        issues,
+    }
+}
+
+/// `None` for one that is done.
+fn card(issue: &Issue, threads: &bus::Threads, session: Presence) -> Option<Card> {
+    let thread = threads
+        .issues
+        .get(&issue.number)
+        .cloned()
+        .unwrap_or_default();
+    let stage = match (issue.status, thread.asked) {
+        (Status::Done, _) => return None,
+        (Status::Doing, _) => Stage::Doing { session },
+        (Status::Open, Some((message, taken))) => Stage::Handed { message, taken },
+        (Status::Open, None) => Stage::Next,
+    };
+    Some(Card {
+        number: issue.number,
+        title: issue.title.clone(),
+        stage,
+        for_you: thread.for_you,
+        waits_for: thread.waits_for.into_iter().collect(),
+    })
+}
+
+/// Ludwig's run first, then what Claude Code lists.
+pub fn presence(sources: &Sources, repo: &RepoName) -> Presence {
+    if let Some(Run::Running { .. }) = sources.runs.run_of(repo) {
+        return Presence::Runs;
+    }
+    match sources.activities.runs_in(repo, sources.bus, sources.runs) {
+        Some(true) => Presence::Runs,
+        Some(false) => Presence::None,
+        None => Presence::Unknown,
+    }
+}

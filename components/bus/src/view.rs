@@ -5,6 +5,7 @@ use std::fmt::Display;
 
 use attachment::{Attachment, FileKind};
 use chrono::{DateTime, TimeZone, Utc};
+use issue::IssueNumber;
 use serde::Serialize;
 
 use crate::{Bus, Kind, MessageId, Place, RepoName, SessionId, State};
@@ -53,6 +54,8 @@ pub struct Message {
     /// Whether `from` is proven, and not only what the sender says.
     pub proven: bool,
     pub reply: Option<MessageReply>,
+    /// An issue of the sending repo; for the operator's message, of the receiving one.
+    pub issue: Option<IssueNumber>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -72,6 +75,8 @@ pub struct OpenItem {
     pub item: Item,
     /// Whether the item's `session` is proven, and not only what the sender says.
     pub proven: bool,
+    /// An issue of the repo it is from.
+    pub issue: Option<IssueNumber>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -162,6 +167,7 @@ where
             .map(|(id, message)| OpenItem {
                 item: item(*id, message, message.at),
                 proven: message.proven,
+                issue: message.issue,
             })
             .collect()
     };
@@ -227,6 +233,7 @@ where
                 text: reply.text.clone(),
                 proven: reply.is_proven(),
             }),
+            issue: message.issue,
         })
         .collect();
 
@@ -297,6 +304,9 @@ mod tests {
     /// What sessions that Ludwig started do, through their repos' own doors.
     const STARTED_LOG: &str = include_str!("../tests/started.jsonl");
 
+    /// What names an issue. The hub's tests add it to the sample.
+    const ISSUES_LOG: &str = include_str!("../tests/issues.jsonl");
+
     fn parse(log: &str) -> impl Iterator<Item = Fact> {
         log.trim()
             .lines()
@@ -328,6 +338,7 @@ mod tests {
                         "id": 3,
                         "session": "ludwig",
                         "proven": false,
+                        "issue": null,
                         "at": "21 Dec 12:03",
                         "text": "Is this the right vision?",
                         "files": [
@@ -343,6 +354,7 @@ mod tests {
                         "id": 5,
                         "session": "ludwig",
                         "proven": false,
+                        "issue": null,
                         "at": "21 Dec 12:05",
                         "text": "",
                         "files": [
@@ -360,6 +372,7 @@ mod tests {
                         "id": 4,
                         "session": "mdma",
                         "proven": false,
+                        "issue": null,
                         "at": "21 Dec 12:04",
                         "text": "Which port?",
                         "files": []
@@ -429,11 +442,14 @@ mod tests {
         let lines: Vec<String> = facts()
             .chain(parse(NEW_LOG))
             .chain(parse(STARTED_LOG))
+            .chain(parse(ISSUES_LOG))
             .map(|fact| fact.to_line().unwrap())
             .collect();
         assert_eq!(
             lines.join("\n"),
-            [OLD_LOG, NEW_LOG, STARTED_LOG].map(str::trim).join("\n")
+            [OLD_LOG, NEW_LOG, STARTED_LOG, ISSUES_LOG]
+                .map(str::trim)
+                .join("\n")
         );
     }
 

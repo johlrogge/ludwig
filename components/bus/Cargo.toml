@@ -9,6 +9,7 @@ description = "Sessions, messages and replies: the facts, their fold and the pag
 [dependencies]
 attachment.workspace = true
 chrono.workspace = true
+issue.workspace = true
 serde.workspace = true
 stainless-facts.workspace = true
 thiserror.workspace = true

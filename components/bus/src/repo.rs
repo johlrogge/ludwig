@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::text::is_unprintable;
 
 /// A repo's address: the name of the directory its main checkout is in.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct RepoName(String);
 

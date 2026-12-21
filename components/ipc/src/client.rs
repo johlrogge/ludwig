@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use attachment::File;
 use bus::{Answer, Incoming, MessageId, RepoName, Sender};
+use issue::IssueNumber;
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
 use nng::{Error, Protocol, Socket};
@@ -54,15 +55,18 @@ impl Client {
         }
     }
 
-    /// To the operator, unless `to` names a repo.
+    /// To the operator, unless `to` names a repo. `issue` is one of the sender's repo,
+    /// here and below.
     pub fn say(
         &self,
         sender: Sender,
         to: Option<RepoName>,
         text: String,
+        issue: Option<IssueNumber>,
     ) -> Result<Sent, ClientError> {
         let to_repo = to.is_some();
-        sent(to_repo, self.request(sender, Request::Say { to, text })?)
+        let request = Request::Say { to, text, issue };
+        sent(to_repo, self.request(sender, request)?)
     }
 
     /// To the operator, unless `to` names a repo.
@@ -72,9 +76,15 @@ impl Client {
         to: Option<RepoName>,
         text: String,
         files: Vec<File>,
+        issue: Option<IssueNumber>,
     ) -> Result<Sent, ClientError> {
         let to_repo = to.is_some();
-        let request = Request::Ask { to, text, files };
+        let request = Request::Ask {
+            to,
+            text,
+            files,
+            issue,
+        };
         sent(to_repo, self.request(sender, request)?)
     }
 
@@ -83,8 +93,10 @@ impl Client {
         sender: Sender,
         text: String,
         files: Vec<File>,
+        issue: Option<IssueNumber>,
     ) -> Result<MessageId, ClientError> {
-        match self.request(sender, Request::Show { text, files })? {
+        let request = Request::Show { text, files, issue };
+        match self.request(sender, request)? {
             Reply::Posted(id) => Ok(id),
             other => Err(unexpected(other)),
         }

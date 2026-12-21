@@ -12,6 +12,7 @@ use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
 use ipc::{Call, Command, Reply, Request, Responder, RunNow, Sent, Server};
+use issue::DirFiles;
 use repos::{NameError, Private};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
 use sandbox::{Sandboxes, Tools};
@@ -34,6 +35,9 @@ const GRACE: Duration = Duration::from_secs(2);
 /// costs a tenth of a second of processor time.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 const SESSIONS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often the hub reads the issues of the listed repos, while the page is open.
+const ISSUES_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How long a look may take before the page says that nothing is known. The programs it asks
 /// have limits of their own, but a disk that doesn't answer has none.
@@ -64,7 +68,17 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let path = std::env::var_os("PATH").unwrap_or_default();
     let (runner, problems) = runner(ctx, &path)?;
     let watch = Watch::new(ClaudeCode::find(&path), repo_in);
-    let hub = Hub::open(log, files, Utc::now, Local, runner, watch, problems)?;
+    // Only the directories on the operator's list are read, never one that a session names.
+    let hub = Hub::open(
+        log,
+        files,
+        Utc::now,
+        Local,
+        runner,
+        watch,
+        DirFiles,
+        problems,
+    )?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -98,6 +112,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let looks = [
         tokio::spawn(look_at_runs(hub.clone(), doors)),
         tokio::spawn(look_at_sessions(hub.clone())),
+        tokio::spawn(look_at_issues(hub.clone())),
     ];
 
     println!("Ludwig is at http://127.0.0.1:{port}/");
@@ -167,14 +182,23 @@ async fn look_at_runs(hub: Hub, mut doors: Doors) {
 
 /// Only while somebody has the page open: nothing else needs it.
 async fn look_at_sessions(hub: Hub) {
+    let given_up = Hub::give_up_refresh_sessions;
+    look_while_watched(hub, Hub::refresh_sessions, given_up, SESSIONS_INTERVAL).await;
+}
+
+/// The same for the issues.
+async fn look_at_issues(hub: Hub) {
+    let given_up = Hub::give_up_refresh_issues;
+    look_while_watched(hub, Hub::refresh_issues, given_up, ISSUES_INTERVAL).await;
+}
+
+async fn look_while_watched(hub: Hub, at: fn(&Hub), give_up: fn(&Hub), interval: Duration) {
     loop {
         hub.watched().await;
-        let given_up = Hub::give_up_refresh_sessions;
-        let looked = look(&hub, OVERDUE, Hub::refresh_sessions, given_up).await;
-        if looked.is_err() {
+        if look(&hub, OVERDUE, at, give_up).await.is_err() {
             return;
         }
-        tokio::time::sleep(SESSIONS_INTERVAL).await;
+        tokio::time::sleep(interval).await;
     }
 }
 
@@ -241,15 +265,22 @@ fn reply(hub: &Hub, door: &Door, call: Call) -> Reply {
 
 fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubError> {
     Ok(match request {
-        Request::Say { to, text } => {
+        Request::Say { to, text, issue } => {
             let to_repo = to.is_some();
-            sent(hub, to_repo, hub.say(speaker, to, text)?)
+            sent(hub, to_repo, hub.say(speaker, to, text, issue)?)
         }
-        Request::Ask { to, text, files } => {
+        Request::Ask {
+            to,
+            text,
+            files,
+            issue,
+        } => {
             let to_repo = to.is_some();
-            sent(hub, to_repo, hub.ask(speaker, to, text, files)?)
+            sent(hub, to_repo, hub.ask(speaker, to, text, files, issue)?)
         }
-        Request::Show { text, files } => Reply::Posted(hub.show(speaker, text, files)?),
+        Request::Show { text, files, issue } => {
+            Reply::Posted(hub.show(speaker, text, files, issue)?)
+        }
         Request::AnswerTo(item) => Reply::Answer(hub.answer_to(speaker, item)?),
         Request::Arrive => done(hub.arrive(speaker)?),
         Request::NextMessage => Reply::Inbox(hub.next_message(speaker).into_iter().collect()),
@@ -308,6 +339,7 @@ mod tests {
     use fact_log::MemoryLog;
     use file_store::MemoryStorage;
     use ipc::Client;
+    use issue::MemoryFiles;
     use repos::{Bytes, Repo};
     use runner::{Conversation, Found, MemoryUnits, RunId, Units, UnitsError, Usage};
     use sessions::MemorySessions;
@@ -333,6 +365,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
+            MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -344,11 +377,13 @@ mod tests {
         let say = |text: &str| Request::Say {
             to: None,
             text: text.into(),
+            issue: None,
         };
         let ask = Request::Ask {
             to: None,
             text: "Merge?".into(),
             files: vec![],
+            issue: Some("13".parse().unwrap()),
         };
         let show = |contents: Vec<u8>| Request::Show {
             text: String::new(),
@@ -356,6 +391,7 @@ mod tests {
                 name: "a.md".into(),
                 contents,
             }],
+            issue: None,
         };
         let send = |request| reply(&hub, &Door::Shared, call(&sender, request));
         let [first, second, third] = ["1", "2", "3"].map(|id| id.parse().unwrap());
@@ -396,6 +432,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
+            MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -415,6 +452,7 @@ mod tests {
             to: Some(b.repo.clone()),
             text: "Which port?".into(),
             files: vec![],
+            issue: None,
         };
         let known_repos = vec![a.repo.clone()];
         assert_eq!(
@@ -428,6 +466,7 @@ mod tests {
         let say = Request::Say {
             to: Some(b.repo.clone()),
             text: "Hi".into(),
+            issue: None,
         };
         let known_repos = vec![a.repo.clone(), b.repo.clone()];
         assert_eq!(
@@ -476,6 +515,7 @@ mod tests {
             Utc,
             Runner::new(vec![repo], units.clone()),
             no_sessions(),
+            MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -546,6 +586,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             Watch::new(slow, |_| Ok(None)),
+            MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -579,6 +620,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
+            MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -634,6 +676,7 @@ mod tests {
             Utc,
             Runner::new(vec![repo], units),
             no_sessions(),
+            MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -646,7 +689,7 @@ mod tests {
             });
             let start = || client().start(sender.repo.clone(), Conversation::New);
             let (one, two) = (scope.spawn(start), scope.spawn(start));
-            let ask = client().ask(sender.clone(), None, "Merge?".into(), vec![]);
+            let ask = client().ask(sender.clone(), None, "Merge?".into(), vec![], None);
             let question = ask.unwrap().id;
             let open = Answer::Open { later: false };
             assert_eq!(client().answer_to(sender.clone(), question).unwrap(), open);

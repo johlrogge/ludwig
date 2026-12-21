@@ -79,6 +79,17 @@ impl Runs {
         }
     }
 
+    /// What is known to run for the repo, if anything is.
+    pub fn run_of(&self, repo: &RepoName) -> Option<&Run> {
+        let known = self.known.iter().find(|known| known.name == *repo)?;
+        known.run.as_ref()
+    }
+
+    /// Whether the repo's run runs in a sandbox, where Claude Code can't see its session.
+    pub fn runs_isolated(&self, repo: &RepoName) -> bool {
+        matches!(self.run_of(repo), Some(Run::Running { isolated: true, .. }))
+    }
+
     pub fn problems(&self) -> impl Iterator<Item = String> {
         let now = self.doors.iter().chain(&self.latest);
         self.lasting.iter().chain(now).cloned()

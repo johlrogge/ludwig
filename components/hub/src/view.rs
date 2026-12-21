@@ -2,14 +2,15 @@
 
 use std::fmt::Display;
 
+use bus::RepoName;
 use bus::view::show_time;
-use bus::{Bus, RepoName};
 use chrono::TimeZone;
 use runner::{Run, RunId, TOTAL_MEMORY};
 use serde::Serialize;
 
-use crate::runs::{Known, Runs};
-use crate::sessions::{Activities, Session};
+use crate::decks::{Deck, Sources, decks};
+use crate::runs::Known;
+use crate::sessions::Session;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -19,6 +20,8 @@ pub struct View {
     /// The repos Ludwig starts sessions for, in the operator's order, and then others whose
     /// session still runs.
     pub managed: Vec<Managed>,
+    /// One for each listed repo, in the operator's order, then others heard from.
+    pub decks: Vec<Deck>,
     /// What is wrong with that list or with reading what runs, one thing a line.
     pub problem: Option<String>,
     /// The most memory all sessions may use together.
@@ -61,15 +64,22 @@ pub enum RunView {
 }
 
 impl View {
-    pub(crate) fn of<Z: TimeZone>(bus: &Bus, runs: &Runs, activities: &Activities, zone: &Z) -> Self
+    pub(crate) fn of<Z: TimeZone>(sources: &Sources, zone: &Z) -> Self
     where
         Z::Offset: Display,
     {
+        let Sources {
+            bus,
+            runs,
+            activities,
+            ..
+        } = sources;
         let problems: Vec<_> = runs.problems().chain(activities.problems()).collect();
         Self {
             bus: bus
                 .view(zone)
-                .with_sessions(|heard| activities.with(heard, bus)),
+                .with_sessions(|heard| activities.with(heard, bus, runs)),
+            decks: decks(sources, zone),
             managed: runs
                 .known
                 .iter()

@@ -7,6 +7,7 @@ mod server;
 
 use attachment::{File, LIMIT};
 use bus::{Answer, Incoming, MessageId, RepoName, Sender};
+use issue::IssueNumber;
 use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
 
@@ -45,16 +46,24 @@ pub enum Request {
         /// The operator unless it names a repo.
         to: Option<RepoName>,
         text: String,
+        /// An issue of the sender's repo, here and below. A command from before issues
+        /// sends none.
+        #[serde(default)]
+        issue: Option<IssueNumber>,
     },
     Ask {
         /// The operator unless it names a repo.
         to: Option<RepoName>,
         text: String,
         files: Vec<File>,
+        #[serde(default)]
+        issue: Option<IssueNumber>,
     },
     Show {
         text: String,
         files: Vec<File>,
+        #[serde(default)]
+        issue: Option<IssueNumber>,
     },
     /// Where a question or a document of the session's repo stands.
     AnswerTo(MessageId),
@@ -182,7 +191,7 @@ mod tests {
 
     fn answered(request: Request) -> Reply {
         match request {
-            Request::Say { text, .. } => Reply::Refused(format!("no: {text}")),
+            Request::Say { text, issue, .. } => Reply::Refused(format!("no: {text} {issue:?}")),
             Request::Ask { to: None, .. } => Reply::Posted("7".parse().unwrap()),
             Request::Ask { to: Some(to), .. } => Reply::Sent(Sent {
                 id: "8".parse().unwrap(),
@@ -225,7 +234,10 @@ mod tests {
     fn replies_come_back_typed() {
         with_server("inproc://typed", |client| {
             assert_eq!(
-                client.ask(sender(), None, "?".into(), vec![]).unwrap().id,
+                client
+                    .ask(sender(), None, "?".into(), vec![], None)
+                    .unwrap()
+                    .id,
                 id("7")
             );
             assert_eq!(
@@ -234,11 +246,14 @@ mod tests {
                     reply: Some("answer 7".to_owned())
                 }
             );
-            let refused = client.say(sender(), None, "hello".into()).unwrap_err();
-            assert_eq!(refused.to_string(), "no: hello");
+            let issue = Some("13".parse().unwrap());
+            let refused = client
+                .say(sender(), None, "hello".into(), issue)
+                .unwrap_err();
+            assert_eq!(refused.to_string(), "no: hello Some(IssueNumber(13))");
 
             let repo = || sender().repo;
-            let sent = client.ask(sender(), Some(repo()), "?".into(), vec![]);
+            let sent = client.ask(sender(), Some(repo()), "?".into(), vec![], None);
             let known_repos = vec![repo()];
             assert_eq!(
                 sent.unwrap(),
@@ -270,7 +285,7 @@ mod tests {
         let socket_file = format!("ipc://{}/ludwig.sock", dir.path().display());
         for address in ["inproc://large", &socket_file] {
             with_server(address, |client| {
-                let show = |size| client.show(sender(), String::new(), vec![file(size)]);
+                let show = |size| client.show(sender(), String::new(), vec![file(size)], None);
                 let refused = show(LIMIT).unwrap_err();
                 assert_eq!(refused.to_string(), "no: big.png of 5000000 bytes");
                 assert!(matches!(show(MAX_MESSAGE), Err(ClientError::TooLarge)));
@@ -285,7 +300,7 @@ mod tests {
                 .exchange(Duration::from_secs(5), b"nonsense")
                 .unwrap();
             assert!(matches!(reply, Reply::Refused(_)), "{reply:?}");
-            assert!(client.ask(sender(), None, "?".into(), vec![]).is_ok());
+            assert!(client.ask(sender(), None, "?".into(), vec![], None).is_ok());
         });
     }
 
@@ -315,6 +330,45 @@ mod tests {
                 assert!(why.contains("nothing was done"), "{why}");
             }
         });
+    }
+
+    #[test]
+    fn a_request_from_before_issues_still_reads() {
+        let who = r#"{"id":"a","dir":"/projects/a","repo":"a"}"#;
+        for (old, read) in [
+            (
+                r#"{"say":{"to":null,"text":"Hi"}}"#,
+                Request::Say {
+                    to: None,
+                    text: "Hi".into(),
+                    issue: None,
+                },
+            ),
+            (
+                r#"{"ask":{"to":"b","text":"?","files":[]}}"#,
+                Request::Ask {
+                    to: Some("b".parse().unwrap()),
+                    text: "?".into(),
+                    files: vec![],
+                    issue: None,
+                },
+            ),
+            (
+                r#"{"show":{"text":"","files":[]}}"#,
+                Request::Show {
+                    text: String::new(),
+                    files: vec![],
+                    issue: None,
+                },
+            ),
+        ] {
+            let call = format!(r#"{{"session":{{"from":{who},"what":{old}}}}}"#);
+            let call: Call = serde_json::from_str(&call).unwrap();
+            let Call::Session { what, .. } = call else {
+                panic!("{call:?}");
+            };
+            assert_eq!(what, read);
+        }
     }
 
     #[test]
@@ -367,7 +421,8 @@ mod tests {
             let open = Reply::Answer(Answer::Open { later: false });
             server.run(|_, responder| responder.reply(&open))
         });
-        let result = Client::new("inproc://wrong-kind").ask(sender(), None, "?".into(), vec![]);
+        let client = Client::new("inproc://wrong-kind");
+        let result = client.ask(sender(), None, "?".into(), vec![], None);
         assert!(matches!(result, Err(ClientError::Unexpected(_))));
         stop.stop();
         serving.join().unwrap().unwrap();
@@ -382,7 +437,7 @@ mod tests {
             server.run(|_, responder| responder.reply(&posted))
         });
         let to = Some(sender().repo);
-        let result = Client::new("inproc://no-repos").say(sender(), to, "Hi".into());
+        let result = Client::new("inproc://no-repos").say(sender(), to, "Hi".into(), None);
         assert!(matches!(result, Err(ClientError::Unexpected(_))));
         stop.stop();
         serving.join().unwrap().unwrap();
@@ -411,7 +466,7 @@ mod tests {
             with_server(address, |client| {
                 let second = Server::listen(address);
                 assert!(matches!(second, Err(ServerError::InUse(_))));
-                assert!(client.ask(sender(), None, "?".into(), vec![]).is_ok());
+                assert!(client.ask(sender(), None, "?".into(), vec![], None).is_ok());
             });
         }
     }
@@ -424,7 +479,7 @@ mod tests {
         assert!(path.exists());
 
         with_server(&format!("ipc://{}", path.display()), |client| {
-            assert!(client.ask(sender(), None, "?".into(), vec![]).is_ok());
+            assert!(client.ask(sender(), None, "?".into(), vec![], None).is_ok());
         });
         assert!(!path.exists());
     }

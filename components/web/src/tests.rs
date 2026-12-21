@@ -6,6 +6,7 @@ use bus::{Answer, Bus, Door, Fact, Sender, Speaker};
 use chrono::{DateTime, Utc};
 use fact_log::{Log, LogError, MemoryLog};
 use file_store::{FileStore, MemoryStorage, Storage};
+use issue::MemoryFiles;
 use repos::{Bytes, Repo};
 use runner::{MemoryUnits, Run, Runner, UnitsError};
 use sessions::{MemorySessions, Watch};
@@ -44,6 +45,7 @@ fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
         Utc,
         runner,
         no_sessions(),
+        MemoryFiles::default(),
         vec![],
     )
     .unwrap()
@@ -67,6 +69,7 @@ fn managing() -> (Hub, MemoryUnits) {
         Utc,
         runner,
         no_sessions(),
+        MemoryFiles::default(),
         vec![],
     );
     (hub.unwrap(), units)
@@ -75,7 +78,8 @@ fn managing() -> (Hub, MemoryUnits) {
 /// A hub with one open question, number 1.
 fn asked() -> Hub {
     let hub = open(MemoryLog::default(), MemoryStorage::default());
-    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![], None)
+        .unwrap();
     hub
 }
 
@@ -83,12 +87,14 @@ fn asked() -> Hub {
 /// and a picture.
 fn shown(files: MemoryStorage) -> Hub {
     let hub = open(MemoryLog::default(), files);
-    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![], None)
+        .unwrap();
     let files = [("a.html", HTML), ("b.png", PNG)].map(|(name, contents)| File {
         name: name.into(),
         contents: contents.into(),
     });
-    hub.show(&sender(), String::new(), files.into()).unwrap();
+    hub.show(&sender(), String::new(), files.into(), None)
+        .unwrap();
     hub
 }
 
@@ -292,7 +298,7 @@ async fn the_operator_writes_to_a_repo() {
 async fn the_operator_answers_a_repos_question_once() {
     let hub = asked();
     let to = Some("utsikt".parse().unwrap());
-    hub.ask(&sender(), to, "Which port?".into(), vec![])
+    hub.ask(&sender(), to, "Which port?".into(), vec![], None)
         .unwrap();
     for status in [StatusCode::NO_CONTENT, StatusCode::CONFLICT] {
         let response = send(&hub, post("/replies"), r#"{"item":2,"text":"80"}"#).await;
@@ -359,7 +365,8 @@ async fn a_damaged_or_missing_file_is_an_error() {
         name: "a.md".into(),
         contents: b"right".into(),
     };
-    hub.show(&sender(), String::new(), vec![file]).unwrap();
+    hub.show(&sender(), String::new(), vec![file], None)
+        .unwrap();
     files.write(&ContentHash::of(b"right"), b"wrong").unwrap();
 
     let without_files = open(log, MemoryStorage::default());
@@ -384,7 +391,8 @@ async fn a_failed_write_is_an_error() {
     }
     let log = MemoryLog::default();
     let hub = open(log.clone(), MemoryStorage::default());
-    hub.ask(&sender(), None, "Merge?".into(), vec![]).unwrap();
+    hub.ask(&sender(), None, "Merge?".into(), vec![], None)
+        .unwrap();
     let hub = open(FullLog(log), MemoryStorage::default());
     let response = send(&hub, post("/replies"), r#"{"item":1,"text":"Yes"}"#).await;
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
@@ -494,4 +502,68 @@ async fn other_sites_are_kept_out() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
     }
     assert_eq!(units.started(), []);
+}
+
+#[tokio::test]
+async fn an_issue_is_handed_to_its_repo() {
+    let issues = MemoryFiles::default();
+    issues.put(
+        "/projects/utsikt/issues",
+        &[
+            ("0008-a.md", "---\nstatus: open\n---\n# Typed events\n"),
+            ("0009-b.md", "---\nstatus: doing\n---\n# Hooks\n"),
+        ],
+    );
+    let repo = Repo {
+        name: "utsikt".parse().unwrap(),
+        dir: "/projects/utsikt".into(),
+        read: vec![],
+        memory: Bytes::gb(8),
+    };
+    let units = MemoryUnits::new(now);
+    let hub = Hub::open(
+        MemoryLog::default(),
+        FileStore::new(MemoryStorage::default()),
+        now,
+        Utc,
+        Runner::new(vec![repo], units.clone()),
+        no_sessions(),
+        issues,
+        vec![],
+    )
+    .unwrap();
+    hub.refresh_issues();
+    hub.refresh_sessions();
+    let unknown = "mdma is not on the list of repos that Ludwig starts sessions for";
+    let handed = "#8 of utsikt was handed over in 1, which has no reply yet";
+    for (body, status, error) in [
+        (r#"{"repo":"utsikt","issue":8}"#, 204, ""),
+        (r#"{"repo":"utsikt","issue":8}"#, 409, handed),
+        (
+            r#"{"repo":"utsikt","issue":9}"#,
+            409,
+            "#9 of utsikt is doing, not open",
+        ),
+        (
+            r#"{"repo":"utsikt","issue":7}"#,
+            404,
+            "utsikt has no issue #7 that can be read now",
+        ),
+        (r#"{"repo":"mdma","issue":8}"#, 404, unknown),
+    ] {
+        let response = send(&hub, post("/work"), body).await;
+        assert_eq!(response.status(), status, "{body}");
+        if status != 204 {
+            assert_eq!(error_of(response).await, error);
+        }
+    }
+    assert_eq!(units.started().len(), 1);
+    for body in [
+        "nonsense",
+        r#"{"repo":"utsikt","issue":"x"}"#,
+        r#"{"repo":"utsikt"}"#,
+    ] {
+        let response = send(&hub, post("/work"), body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
 }

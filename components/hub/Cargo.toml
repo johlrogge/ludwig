@@ -9,6 +9,7 @@ description = "The one owner of the bus, its log and its files, and of what the 
 [dependencies]
 attachment.workspace = true
 bus.workspace = true
+issue.workspace = true
 chrono.workspace = true
 fact-log.workspace = true
 file-store.workspace = true

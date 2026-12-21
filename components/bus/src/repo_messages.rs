@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use attachment::Attachment;
 use chrono::{DateTime, Utc};
+use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -21,6 +22,8 @@ pub(crate) struct RepoMessage {
     pub files: Vec<Attachment>,
     pub taken: bool,
     pub reply: Option<RepoReply>,
+    /// An issue of the sending repo; for the operator's message, of the receiving one.
+    pub issue: Option<IssueNumber>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -57,7 +60,13 @@ impl RepoReply {
 }
 
 impl RepoMessage {
-    pub fn new(from: Author, to: RepoName, at: DateTime<Utc>, text: String) -> Self {
+    pub fn new(
+        from: Author,
+        to: RepoName,
+        at: DateTime<Utc>,
+        text: String,
+        issue: Option<IssueNumber>,
+    ) -> Self {
         Self {
             from,
             to,
@@ -66,6 +75,7 @@ impl RepoMessage {
             files: Vec::new(),
             taken: false,
             reply: None,
+            issue,
         }
     }
 
@@ -85,7 +95,7 @@ impl RepoMessage {
         }
     }
 
-    fn is_question(&self) -> bool {
+    pub fn is_question(&self) -> bool {
         matches!(self.from, Author::Session { question: true, .. })
     }
 
@@ -165,16 +175,18 @@ pub enum Wants {
 }
 
 impl Bus {
-    /// The facts that record a message from the operator to a repo, and its id.
+    /// The facts that record a message from the operator to a repo, and its id. `issue` is
+    /// one of that repo.
     pub fn write_to(
         &self,
         repo: RepoName,
         text: String,
+        issue: Option<IssueNumber>,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
         let text = not_empty(text)?;
         let id = self.next_id();
-        let value = Value::Message { id, text };
+        let value = Value::Message { id, text, issue };
         let fact = self.fact(Subject::Repo { repo }, value, now, Source::Operator);
         Ok((id, vec![fact]))
     }
@@ -303,15 +315,15 @@ mod tests {
     impl Bus {
         fn asks(&mut self, from: &str, to: &str) -> MessageId {
             let to = Some(repo(to));
-            self.sent(self.ask(&of(from), to, "Which port?".into(), vec![], at(0)))
+            self.sent(self.ask(&of(from), to, "Which port?".into(), vec![], None, at(0)))
         }
 
         fn says(&mut self, from: &str, to: &str) -> MessageId {
-            self.sent(self.say(&of(from), Some(repo(to)), "Done".into(), at(0)))
+            self.sent(self.say(&of(from), Some(repo(to)), "Done".into(), None, at(0)))
         }
 
         fn writes(&mut self, to: &str) -> MessageId {
-            self.sent(self.write_to(repo(to), "Hello".into(), at(0)))
+            self.sent(self.write_to(repo(to), "Hello".into(), None, at(0)))
         }
 
         fn takes(&mut self, by: &str, message: MessageId) {
@@ -490,14 +502,14 @@ mod tests {
         let (question, status, message) = (bus.asks("a", "b"), bus.says("a", "b"), bus.writes("b"));
         let b = of("b");
         let to_operator = [
-            bus.sent(bus.ask(&b, None, "Merge?".into(), vec![], at(0))),
-            bus.sent(bus.say(&b, None, "Building".into(), at(0))),
+            bus.sent(bus.ask(&b, None, "Merge?".into(), vec![], None, at(0))),
+            bus.sent(bus.say(&b, None, "Building".into(), None, at(0))),
         ];
         let unknown = to_operator[1].next();
         let reply = |by: &Speaker, id| bus.reply_from(by, id, "x".into(), at(1));
 
         assert_eq!(
-            bus.write_to(repo("b"), " ".into(), at(1)),
+            bus.write_to(repo("b"), " ".into(), None, at(1)),
             Err(Refusal::EmptyText)
         );
         assert_eq!(
@@ -544,9 +556,16 @@ mod tests {
     fn what_came_through_a_repos_own_door_is_proven() {
         for (speaks, proven) in [(started as fn(&str) -> Speaker, true), (of, false)] {
             let mut bus = Bus::default();
-            let ask = bus.ask(&speaks("a"), Some(repo("b")), "?".into(), vec![], at(0));
+            let ask = bus.ask(
+                &speaks("a"),
+                Some(repo("b")),
+                "?".into(),
+                vec![],
+                None,
+                at(0),
+            );
             let to_repo = bus.sent(ask);
-            bus.sent(bus.ask(&speaks("a"), None, "?".into(), vec![], at(0)));
+            bus.sent(bus.ask(&speaks("a"), None, "?".into(), vec![], None, at(0)));
             assert_eq!(bus.untaken(&of("b")).next().unwrap().proven, proven);
             bus.apply(
                 bus.reply_from(&speaks("b"), to_repo, "80".into(), at(1))
@@ -579,7 +598,7 @@ mod tests {
     #[test]
     fn a_claim_does_not_rename_what_is_proven() {
         let mut bus = Bus::default();
-        let question = bus.sent(bus.ask(&started("a"), None, "?".into(), vec![], at(0)));
+        let question = bus.sent(bus.ask(&started("a"), None, "?".into(), vec![], None, at(0)));
         let posing = through(&Door::Shared, "a", "c");
         bus.apply(bus.arrive(&posing, at(1)));
         let item = &bus.view(&Utc).waiting[0];
@@ -591,7 +610,7 @@ mod tests {
     #[test]
     fn an_answer_is_for_the_repo_that_asked() {
         let mut bus = Bus::default();
-        let to_operator = bus.sent(bus.ask(&of("a"), None, "?".into(), vec![], at(0)));
+        let to_operator = bus.sent(bus.ask(&of("a"), None, "?".into(), vec![], None, at(0)));
         for item in [bus.asks("a", "b"), to_operator] {
             for other in ["b", "c"] {
                 let refused = Refusal::NotFrom {
@@ -615,7 +634,7 @@ mod tests {
         };
         let mut ask = |to| {
             let files = vec![file.clone()];
-            bus.sent(bus.ask(&of("a"), to, "?".into(), files, at(0)))
+            bus.sent(bus.ask(&of("a"), to, "?".into(), files, None, at(0)))
         };
         let (to_repo, to_operator) = (ask(Some(repo("b"))), ask(None));
         for (by, item, allowed) in [

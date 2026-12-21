@@ -2,6 +2,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use attachment::Attachment;
+use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 
 use crate::RepoName;
@@ -33,6 +34,9 @@ pub enum Value {
         /// The repo it is for; without one it is for the operator.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<RepoName>,
+        /// An issue of the repo that the fact is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueNumber>,
     },
     Question {
         id: MessageId,
@@ -41,15 +45,27 @@ pub enum Value {
         /// The repo it is for; without one it is for the operator.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<RepoName>,
+        /// An issue of the repo that the fact is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueNumber>,
     },
     Document {
         id: MessageId,
         /// May be empty: the files speak for themselves.
         text: String,
         files: Files,
+        /// An issue of the repo that the fact is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueNumber>,
     },
     /// From the operator to the repo that the fact is about.
-    Message { id: MessageId, text: String },
+    Message {
+        id: MessageId,
+        text: String,
+        /// An issue of the repo that the fact is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueNumber>,
+    },
     /// The session has got a message to its repo.
     Taken { message: MessageId },
     /// From the operator, or from the session that the fact is about. Closes a question
