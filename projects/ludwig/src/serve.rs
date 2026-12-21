@@ -1,5 +1,6 @@
 use std::error::Error;
 use std::net::Ipv4Addr;
+use std::thread;
 use std::time::Duration;
 
 use bus::MessageId;
@@ -8,9 +9,8 @@ use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
-use ipc::{Inbox, Reply, Request, Sent, Server, Stopping};
-use repos::Repo;
-use runner::{Programs, Runner, SystemdUnits};
+use ipc::{Inbox, Reply, Request, Responder, RunNow, Sent, Server};
+use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
@@ -34,10 +34,13 @@ pub struct Port(Option<u16>);
 /// Run the daemon: it keeps the log and the files, and serves the web page, until Ctrl-C
 #[command]
 pub fn serve(port: Port, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
-        .build()?
-        .block_on(run(port.0.unwrap_or(DEFAULT_PORT), ctx))
+        .build()?;
+    let ended = runtime.block_on(run(port.0.unwrap_or(DEFAULT_PORT), ctx));
+    // A thread that waits for systemd has nothing left to do here.
+    runtime.shutdown_background();
+    ended
 }
 
 async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
@@ -45,7 +48,8 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let data_dir = ctx.paths.data_dir()?;
     let log = FileLog::open(&data_dir)?;
     let files = FileStore::new(DirStorage::open(&data_dir)?);
-    let hub = Hub::open(log, files, Utc::now, Local, runner(ctx))?;
+    let (runner, problems) = runner(ctx)?;
+    let hub = Hub::open(log, files, Utc::now, Local, runner, problems)?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -61,7 +65,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         let hub = hub.clone();
         move || {
             let _alive = ipc_alive;
-            ipc.run(|request| reply(&hub, port, request))
+            ipc.run(|request, responder| respond(&hub, port, request, responder))
         }
     });
 
@@ -93,27 +97,23 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     Ok(ipc.await??)
 }
 
-/// What starts the sessions. Without it the rest works as ever, and the page says why.
-fn runner(ctx: &Ctx) -> Runner {
-    let repos = match list_of_repos(ctx) {
-        Ok(repos) => repos,
-        Err(e) => return Runner::without_list(e),
-    };
-    match units(ctx) {
-        Ok(units) => Runner::new(repos, units),
-        Err(e) => Runner::unavailable(repos, e),
-    }
-}
-
-fn list_of_repos(ctx: &Ctx) -> Result<Vec<Repo>, Box<dyn Error>> {
+/// What starts the sessions, and what stands in its way. The rest works without it.
+fn runner(ctx: &Ctx) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
     let file = ctx.paths.repos_file()?;
-    let repos = repos::read(&file, ctx.paths.home());
-    Ok(repos.map_err(|e| format!("{}: {e}", file.display()))?)
-}
-
-fn units(ctx: &Ctx) -> Result<SystemdUnits, Box<dyn Error>> {
-    let programs = Programs::find(&std::env::var_os("PATH").unwrap_or_default())?;
-    Ok(SystemdUnits::new(programs, ctx.paths.instance()?)?)
+    let in_file = |why: String| format!("{}: {why}", file.display());
+    let (repos, mut problems) = match repos::read(&file, ctx.paths.home()) {
+        Ok(list) => {
+            let problems = list.problems.iter().map(|bad| in_file(bad.to_string()));
+            (list.repos, problems.collect())
+        }
+        Err(e) => (Vec::new(), vec![in_file(e.to_string())]),
+    };
+    let programs = Programs::find(&std::env::var_os("PATH").unwrap_or_default());
+    if !repos.is_empty() {
+        problems.extend(programs.problem());
+    }
+    let units = SystemdUnits::new(programs, ctx.paths.instance()?)?;
+    Ok((Runner::new(repos, units), problems))
 }
 
 async fn look_again_and_again(hub: Hub) {
@@ -129,6 +129,18 @@ async fn look_again_and_again(hub: Hub) {
         {
             return;
         }
+    }
+}
+
+/// Every session's requests come through here, so what waits for systemd does that on a
+/// thread of its own.
+fn respond(hub: &Hub, port: u16, request: Request, responder: Responder) {
+    match request {
+        Request::Start { .. } | Request::Stop { .. } | Request::Run(_) => {
+            let hub = hub.clone();
+            thread::spawn(move || responder.reply(&reply(&hub, port, request)));
+        }
+        _ => responder.reply(&reply(hub, port, request)),
     }
 }
 
@@ -169,16 +181,25 @@ fn reply(hub: &Hub, port: u16, request: Request) -> Reply {
         Request::Start { repo, conversation } => {
             hub.start(&repo, conversation).map(|()| Reply::Done)
         }
-        Request::Stop(repo) => hub.stop_current(&repo).map(|(run, usage)| {
-            Reply::Stopping(Stopping {
-                run,
-                processes: usage.processes,
-                memory: usage.memory.rounded().to_string(),
-            })
-        }),
-        Request::Runs { repo, run } => hub.runs(&repo, &run).map(Reply::Runs),
+        Request::Stop { repo, run } => hub.stop(&repo, &run).map(|()| Reply::Done),
+        Request::Run(repo) => run_now(hub.run_of(&repo)).map(Reply::Run),
     };
     reply.unwrap_or_else(refused)
+}
+
+fn run_now(run: Result<Run, HubError>) -> Result<RunNow, HubError> {
+    Ok(match run {
+        Ok(Run::Running { id, usage, .. }) => RunNow::Running {
+            run: id,
+            processes: usage.processes,
+            memory: usage.memory.rounded().to_string(),
+        },
+        Ok(Run::LeftBehind { processes }) => RunNow::LeftBehind { processes },
+        // One that isn't on the list is only known for as long as it has a process.
+        Ok(Run::Stopped | Run::Failed { .. })
+        | Err(HubError::Runner(RunnerError::NotManaged(_))) => RunNow::Nothing,
+        Err(error) => return Err(error),
+    })
 }
 
 fn sent(hub: &Hub, to_repo: bool, id: MessageId) -> Reply {
@@ -201,8 +222,11 @@ mod tests {
     use bus::{Answer, Sender};
     use fact_log::MemoryLog;
     use file_store::MemoryStorage;
-    use repos::Bytes;
-    use runner::{Conversation, MemoryUnits, Usage};
+    use ipc::Client;
+    use repos::{Bytes, Repo};
+    use runner::{Conversation, Found, MemoryUnits, RunId, Units, UnitsError, Usage};
+    use std::sync::Mutex;
+    use std::sync::mpsc::{Receiver, channel};
 
     #[test]
     fn requests_reach_the_hub() {
@@ -213,6 +237,7 @@ mod tests {
             now,
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
+            vec![],
         )
         .unwrap();
         let sender = Sender {
@@ -279,6 +304,7 @@ mod tests {
             now,
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
+            vec![],
         )
         .unwrap();
         let [a, b] = ["a", "b"].map(|name| Sender {
@@ -367,6 +393,7 @@ mod tests {
             now,
             Utc,
             Runner::new(vec![repo], units.clone()),
+            vec![],
         )
         .unwrap();
         let send = |request| reply(&hub, 6000, request);
@@ -384,18 +411,97 @@ mod tests {
             processes: 14,
         };
         units.uses(&name, usage);
-        let Reply::Stopping(stopping) = send(Request::Stop(name.clone())) else {
-            panic!("it didn't stop");
+        let now = || send(Request::Run(name.clone()));
+        let run = RunId("run-1".into());
+        let running = RunNow::Running {
+            run: run.clone(),
+            processes: 14,
+            memory: "320 MB".into(),
         };
-        assert_eq!((stopping.processes, &*stopping.memory), (14, "320 MB"));
-        let runs = Request::Runs {
-            repo: name.clone(),
-            run: stopping.run,
+        assert_eq!(now(), Reply::Run(running));
+        let stop = |run: &RunId| {
+            send(Request::Stop {
+                repo: name.clone(),
+                run: run.clone(),
+            })
         };
-        assert_eq!(send(runs), Reply::Runs(false));
-        assert_eq!(
-            send(Request::Stop(name.clone())),
-            refused("nothing runs for utsikt")
-        );
+        let another = "that session of utsikt has ended; the one that runs now is another";
+        assert_eq!(stop(&RunId("run-0".into())), refused(another));
+        assert_eq!(stop(&run), Reply::Done);
+        assert_eq!(now(), Reply::Run(RunNow::Nothing));
+        assert_eq!(stop(&run), refused("nothing runs for utsikt"));
+        units.becomes(&name, Run::LeftBehind { processes: 2 });
+        assert_eq!(now(), Reply::Run(RunNow::LeftBehind { processes: 2 }));
+        let unknown = send(Request::Run("mdma".parse().unwrap()));
+        assert_eq!(unknown, Reply::Run(RunNow::Nothing));
+        units.fail(Some(UnitsError("no systemd".into())));
+        assert_eq!(now(), refused("no systemd"));
+    }
+
+    /// A start takes until the test lets it.
+    struct SlowStart(MemoryUnits, Mutex<Receiver<()>>);
+
+    impl Units for SlowStart {
+        fn start(&self, repo: &Repo, conversation: Conversation) -> Result<(), UnitsError> {
+            self.1.lock().unwrap().recv().unwrap();
+            self.0.start(repo, conversation)
+        }
+
+        fn stop(&self, repo: &bus::RepoName) -> Result<(), UnitsError> {
+            self.0.stop(repo)
+        }
+
+        fn list(&self, repos: &[Repo]) -> Result<Vec<Found>, UnitsError> {
+            self.0.list(repos)
+        }
+    }
+
+    #[test]
+    fn a_slow_start_holds_up_no_other_session() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let sender = Sender {
+            id: "session-a".parse().unwrap(),
+            dir: "/projects/utsikt".into(),
+            repo: "utsikt".parse().unwrap(),
+        };
+        let repo = Repo {
+            name: sender.repo.clone(),
+            dir: "/projects/utsikt".into(),
+            memory: Bytes::gb(8),
+        };
+        let (go_on, wait) = channel();
+        let units = SlowStart(MemoryUnits::new(now), Mutex::new(wait));
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(vec![repo], units),
+            vec![],
+        )
+        .unwrap();
+        let server = Server::listen("inproc://slow-start").unwrap();
+        let stop = server.stopper();
+        let client = || Client::new("inproc://slow-start");
+        thread::scope(|scope| {
+            let serving = scope
+                .spawn(|| server.run(|request, responder| respond(&hub, 6000, request, responder)));
+            let start = || client().start(sender.repo.clone(), Conversation::New);
+            let (one, two) = (scope.spawn(start), scope.spawn(start));
+            let ask = client().ask(sender.clone(), None, "Merge?".into(), vec![]);
+            let question = ask.unwrap().id;
+            let open = Answer::Open { later: false };
+            assert_eq!(client().answer_to(question).unwrap(), open);
+            assert_eq!(
+                client().next_message(sender.repo.clone()).unwrap().port,
+                6000
+            );
+            assert!(!one.is_finished() && !two.is_finished());
+            go_on.send(()).unwrap();
+            let started = [one, two].map(|start| start.join().unwrap().is_ok());
+            assert_ne!(started[0], started[1]);
+            stop.stop();
+            serving.join().unwrap().unwrap();
+        });
     }
 }

@@ -20,6 +20,17 @@ Deno.test("the sample view has the shape the page expects", () => {
   assert.deepEqual(kinds(files), ["picture", "text"]);
   assert.deepEqual(
     managed.map(({ run }) => run.state),
-    ["running", "stopped", "failed"],
+    ["running", "stopped", "failed", "unknown", "leftBehind", "running"],
+  );
+  assert.deepEqual(
+    managed.map(({ listed, stale }) => [listed, stale]),
+    [
+      [true, false],
+      [true, true],
+      [true, false],
+      [true, false],
+      [true, false],
+      [false, false],
+    ],
   );
 });

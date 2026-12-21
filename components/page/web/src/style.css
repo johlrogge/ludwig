@@ -235,8 +235,10 @@ img {
   margin: 0;
 }
 
+/* One problem a line. */
 .repos > .error {
   margin: 0.375rem 0;
+  white-space: pre-line;
 }
 
 .question {
@@ -386,6 +388,7 @@ li {
 }
 
 .count,
+.doubt,
 .untaken {
   color: var(--ask-line);
   font-weight: 600;
@@ -393,6 +396,7 @@ li {
 
 @media (prefers-color-scheme: light) {
   .count,
+  .doubt,
   .untaken {
     color: #8a5200;
   }

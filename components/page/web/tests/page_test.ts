@@ -60,10 +60,22 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Running since 21 Dec 12:01, using 1.2 GB of 8 GB, 14 processes",
       "Join it in a terminal: ludwig join ludwig",
     ],
-    ["utsikt /projects/utsikt", "Stopped"],
+    [
+      "utsikt /projects/utsikt",
+      "Stopped",
+      "This is the last that was known: the latest look at it failed.",
+    ],
     [
       "mdma /projects/mdma",
       "Failed 21 Dec 12:10: it used more memory than its limit",
+    ],
+    ["beacon /projects/beacon", "Not known: this wasn't read yet."],
+    ["kiosk /projects/kiosk", "Ended, but 2 processes of it are still there"],
+    [
+      "old /projects/old",
+      "Running since 21 Dec 12:01, using 320 MB of 4 GB, 5 processes",
+      "Join it in a terminal: ludwig join old",
+      "Not on the list of repos any more, so it can't be started.",
     ],
     ["mdma 21 Dec 12:04", "Which port?"],
     [
@@ -393,7 +405,9 @@ Deno.test("text for a message answered elsewhere is shown with the messages", ()
 });
 
 Deno.test("without managed repos or a problem there is no section for them", () => {
-  const { root, dispatch } = open(arrived({ ...sample, managed: [] }));
+  const { root, dispatch } = open(
+    arrived({ ...sample, managed: [], problem: null }),
+  );
   assert.equal(section(root, "repos"), undefined);
   dispatch(arrived({ ...sample, managed: [], problem: "Line 3 is no repo" }));
   assert.match(section(root, "repos").text, /Line 3 is no repo/);
@@ -403,11 +417,12 @@ Deno.test("a problem is shown with the repos, and so is the missing isolation", 
   const { root } = open(arrived({ ...sample, problem: "Line 3 is no repo" }));
   const repos = section(root, "repos");
   assert.match(repos.text, /not isolated yet/);
+  assert.match(repos.text, /Together they may use 20 GB of memory/);
   const alerts = repos.all("p").filter((p) =>
     p.getAttribute("role") === "alert"
   );
   assert.deepEqual(texts(alerts), ["Line 3 is no repo"]);
-  assert.equal(repos.all("li").length, 3);
+  assert.equal(repos.all("li").length, sample.managed.length);
 });
 
 Deno.test("the buttons follow the state, and each refers to its repo's name", () => {
@@ -426,8 +441,15 @@ Deno.test("the buttons follow the state, and each refers to its repo's name", ()
       ["utsikt", "Continue the latest"],
       ["mdma", "Start new conversation"],
       ["mdma", "Continue the latest"],
+      ["old", "Stop"],
     ],
   );
+});
+
+Deno.test("a failure whose time nobody knows is shown without one", () => {
+  const run = { state: "failed", at: null, why: "it broke" } as const;
+  const { root } = open(arrived(withRuns({ utsikt: run })));
+  assert.match(section(root, "repos").text, /Failed: it broke/);
 });
 
 Deno.test("a start is under way until the view shows it", () => {

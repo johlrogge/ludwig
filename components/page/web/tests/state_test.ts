@@ -350,6 +350,30 @@ Deno.test("only a managed repo that doesn't run can be started", () => {
   assert.deepEqual(update(state, run("start", "constructor")).effects, []);
 });
 
+Deno.test("nothing starts where something may run, or for a repo off the list", () => {
+  const unlisted = { listed: false };
+  for (
+    const view of [
+      withRuns({ utsikt: { state: "unknown" } }),
+      withRuns({ utsikt: { state: "leftBehind", processes: 2 } }),
+      withRuns({ utsikt: STOPPED }, unlisted),
+      withRuns({ utsikt: FAILED }, unlisted),
+    ]
+  ) {
+    const state = after({ type: "view", view });
+    for (const act of ["start", "continue"] as const) {
+      assert.deepEqual(update(state, run(act)).effects, []);
+    }
+    assert.deepEqual(update(state, run("stop")).effects, []);
+  }
+});
+
+Deno.test("a session of a repo off the list can be stopped", () => {
+  const view = withRuns({ utsikt: running("12:00") }, { listed: false });
+  const state = after({ type: "view", view }, ask());
+  assert.equal(update(state, run("stop")).effects.length, 1);
+});
+
 Deno.test("a stop is sent only after its question", () => {
   const state = after(shows(running("12:00")));
   assert.deepEqual(update(state, run("stop")).effects, []);

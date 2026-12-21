@@ -3,6 +3,7 @@
 import type {
   Item,
   LaterRequest,
+  Managed,
   Message,
   MessageRequest,
   ReadRequest,
@@ -208,29 +209,34 @@ interface RunRules {
   /** The repo's states that are its result. */
   readonly lands: readonly Run["state"][];
   /** Null when it can't be done with what runs now. */
-  readonly request: (repo: string, run: Run) => Request | null;
+  readonly request: (repo: Managed) => Request | null;
 }
 
-function startRequest(repo: string, run: Run, resume: boolean): Request | null {
-  return run.state === "running"
-    ? null
-    : { path: "/start", body: { repo, resume } };
+/** Only where it is known that nothing runs. */
+export function canStart({ listed, run }: Managed): boolean {
+  return listed && (run.state === "stopped" || run.state === "failed");
+}
+
+function startRequest(repo: Managed, resume: boolean): Request | null {
+  return canStart(repo)
+    ? { path: "/start", body: { repo: repo.name, resume } }
+    : null;
 }
 
 const RUN_ACTS: Readonly<Record<RunAct, RunRules>> = {
   start: {
     lands: ["running"],
-    request: (repo, run) => startRequest(repo, run, false),
+    request: (repo) => startRequest(repo, false),
   },
   continue: {
     lands: ["running"],
-    request: (repo, run) => startRequest(repo, run, true),
+    request: (repo) => startRequest(repo, true),
   },
   stop: {
     lands: ["stopped", "failed"],
-    request: (repo, run) =>
+    request: ({ name, run }) =>
       run.state === "running"
-        ? { path: "/stop", body: { repo, run: run.id } }
+        ? { path: "/stop", body: { repo: name, run: run.id } }
         : null,
   },
 };
@@ -252,10 +258,10 @@ export function runRequest(
   act: RunAct,
 ): Request | null {
   const work = runWorkOn(state, repo);
-  const run = runOf(state.view, repo);
-  if (run === null || isBusy(work)) return null;
+  const managed = managedOf(state.view, repo);
+  if (managed === null || isBusy(work)) return null;
   const confirmed = work.asking && state.connection === "live";
-  return act === "stop" && !confirmed ? null : RUN_ACTS[act].request(repo, run);
+  return act === "stop" && !confirmed ? null : RUN_ACTS[act].request(managed);
 }
 
 export function subjectOf({ body }: Request): Subject {
@@ -386,8 +392,12 @@ function withOutgoing(state: State, change: Partial<Outgoing>): State {
 const NOT_SHOWN =
   "The daemon accepted this, but it didn't show here in time. You can try again.";
 
+function managedOf(view: View | null, repo: string): Managed | null {
+  return view?.managed.find(({ name }) => name === repo) ?? null;
+}
+
 function runOf(view: View | null, repo: string): Run | null {
-  return view?.managed.find(({ name }) => name === repo)?.run ?? null;
+  return managedOf(view, repo)?.run ?? null;
 }
 
 function isSameRun(a: Run, b: Run): boolean {

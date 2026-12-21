@@ -1,4 +1,4 @@
-import type { Item, Run, View } from "../src/api.ts";
+import type { Item, Managed, Run, View } from "../src/api.ts";
 import { type Action, init, type State, update } from "../src/state.ts";
 import json from "./view.json" with { type: "json" };
 
@@ -33,14 +33,20 @@ export const running = (
   join: "ludwig join utsikt",
 });
 
-/** The sample where these runs are all that is managed. */
-export const withRuns = (runs: Readonly<Record<string, Run>>): View => ({
+/** The sample where these runs are all that is managed, of listed repos if not told. */
+export const withRuns = (
+  runs: Readonly<Record<string, Run>>,
+  change: Partial<Managed> = {},
+): View => ({
   ...sample,
   managed: Object.entries(runs).map(([name, run]) => ({
     name,
     dir: `/projects/${name}`,
     limit: "8 GB",
+    listed: true,
+    stale: false,
     run,
+    ...change,
   })),
 });
 

@@ -14,6 +14,7 @@ import type {
 import {
   type Act,
   type Action,
+  canStart,
   type ClosedDraft,
   isBusy,
   type Outgoing,
@@ -80,6 +81,10 @@ const RUN_ACTS: Readonly<Record<RunAct, { label: string; busy: string }>> = {
 
 const NOT_ISOLATED = "Sessions started here are not isolated yet: " +
   "they can do whatever a session you open in a terminal can.";
+
+const STALE = "This is the last that was known: the latest look at it failed.";
+
+const UNLISTED = "Not on the list of repos any more, so it can't be started.";
 
 const SEND_HINT = h("span", { class: "hint" }, "Ctrl+Enter sends");
 
@@ -235,13 +240,20 @@ function write(outgoing: Outgoing, { repos }: Data): View<Action> {
   );
 }
 
-function repos(state: State, { managed, problem }: Data): View<Action>[] {
+function repos(
+  state: State,
+  { managed, problem, sharedLimit }: Data,
+): View<Action>[] {
   return managed.length === 0 && problem === null ? [] : [
     h(
       "section",
       { key: "repos", class: "repos", "aria-labelledby": "managed" },
       h("h2", { id: "managed" }, "Repos"),
-      h("p", { class: "note" }, NOT_ISOLATED),
+      h(
+        "p",
+        { class: "note" },
+        `${NOT_ISOLATED} Together they may use ${sharedLimit} of memory.`,
+      ),
       problem === null
         ? null
         : h("p", { class: "error", role: "alert" }, problem),
@@ -253,9 +265,10 @@ function repos(state: State, { managed, problem }: Data): View<Action>[] {
 /** Ids come from the position: a repo's name may have spaces, which split a reference. */
 function managedRepo(
   state: State,
-  { name, dir, limit, run }: Managed,
+  repo: Managed,
   position: number,
 ): View<Action> {
+  const { name, dir, limit, listed, stale, run } = repo;
   const work = runWorkOn(state, name);
   const nameId = `managed-${position}`;
   const questionId = `${nameId}-stop`;
@@ -274,6 +287,8 @@ function managedRepo(
         h("span", { class: "dir" }, dir),
       ),
       ...runState(run, limit),
+      stale ? h("p", { class: "doubt" }, STALE) : null,
+      listed ? null : h("p", { class: "note" }, UNLISTED),
     ),
     asking && run.state === "running"
       ? h("p", { id: questionId, class: "question" }, stopQuestion(name, run))
@@ -283,17 +298,28 @@ function managedRepo(
       { class: "acts" },
       run.state === "running"
         ? stopButtons(state, name, asking ? questionId : nameId)
-        : (["start", "continue"] as const).map((act) =>
-          h("button", {
-            key: act,
-            type: "button",
-            "aria-describedby": nameId,
-            disabled: runRequest(state, name, act) === null,
-            on: { click: { type: "run", repo: name, act } },
-          }, runLabel(act, work))
-        ),
+        : canStart(repo)
+        ? startButtons(state, name, nameId)
+        : null,
     ),
     failure(work),
+  );
+}
+
+function startButtons(
+  state: State,
+  repo: string,
+  describedBy: string,
+): View<Action>[] {
+  const work = runWorkOn(state, repo);
+  return (["start", "continue"] as const).map((act) =>
+    h("button", {
+      key: act,
+      type: "button",
+      "aria-describedby": describedBy,
+      disabled: runRequest(state, repo, act) === null,
+      on: { click: { type: "run", repo, act } },
+    }, runLabel(act, work))
   );
 }
 
@@ -301,6 +327,8 @@ type Running = Extract<Run, { state: "running" }>;
 
 function runState(run: Run, limit: string): View<Action>[] {
   switch (run.state) {
+    case "unknown":
+      return [h("p", { class: "doubt" }, "Not known: this wasn't read yet.")];
     case "stopped":
       return [h("p", {}, "Stopped")];
     case "running":
@@ -309,7 +337,7 @@ function runState(run: Run, limit: string): View<Action>[] {
           "p",
           {},
           `Running since ${run.since}, using ${run.memory} of ${limit}, ${
-            processes(run)
+            processes(run.processes)
           }`,
         ),
         h(
@@ -319,19 +347,35 @@ function runState(run: Run, limit: string): View<Action>[] {
           h("span", { class: "command" }, run.join),
         ),
       ];
+    case "leftBehind":
+      return [
+        h(
+          "p",
+          { class: "failed" },
+          `Ended, but ${processes(run.processes)} of it ${
+            run.processes === 1 ? "is" : "are"
+          } still there`,
+        ),
+      ];
     case "failed":
-      return [h("p", { class: "failed" }, `Failed ${run.at}: ${run.why}`)];
+      return [
+        h(
+          "p",
+          { class: "failed" },
+          `Failed${run.at === null ? "" : ` ${run.at}`}: ${run.why}`,
+        ),
+      ];
   }
 }
 
 function stopQuestion(name: string, run: Running): string {
   return `Stop ${name}? It ends ${
-    processes(run)
+    processes(run.processes)
   } using ${run.memory}, and any work in progress.`;
 }
 
-function processes({ processes }: Running): string {
-  return processes === 1 ? "1 process" : `${processes} processes`;
+function processes(count: number): string {
+  return count === 1 ? "1 process" : `${count} processes`;
 }
 
 /**

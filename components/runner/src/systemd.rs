@@ -5,74 +5,90 @@ use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Duration;
 
 use bus::RepoName;
 use chrono::{DateTime, Utc};
 use repos::{Bytes, Repo};
 
-use crate::{Conversation, Instance, Run, RunId, Units, UnitsError, Usage, Why};
-
-/// What all sessions of one Ludwig may use together.
-const TOTAL_MEMORY: Bytes = Bytes::gb(20);
+use crate::call::{CallError, call};
+use crate::group::{groups, processes, usage};
+use crate::trace::{FailedUnit, SESSION, Trace, UNIT, unless_missing};
+use crate::{Conversation, Found, Instance, Run, RunId, TOTAL_MEMORY, Units, UnitsError};
 
 /// How many seconds a session has to end when it is asked to, before it is killed. The
 /// page says after 30 that it didn't see a stop happen.
 const STOP_TIMEOUT: u32 = 15;
 
+/// How long systemd may take to answer. A start waits until the session's first process
+/// runs, and gets more.
+const ANSWER_LIMIT: Duration = Duration::from_secs(5);
+const START_LIMIT: Duration = Duration::from_secs(30);
+
 /// The longest path that a socket can have.
 const MAX_SOCKET_PATH: usize = 107;
-
-const CGROUPS: &str = "/sys/fs/cgroup";
-
-/// Runs in the session's terminal, in a login shell of the operator: a unit gets hardly
-/// any environment by itself, and must not get the daemon's. It runs its arguments and
-/// writes to the file `$0` how that ended, because dtach doesn't say.
-const SESSION: &str = r#""$@"
-code=$?
-{ echo "$code"; cat "/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)/memory.events"; } >|"$0"
-"#;
 
 /// The shells that understand [`SESSION`]. For another one, `/bin/sh` runs it.
 const POSIX_SHELLS: [&str; 5] = ["bash", "dash", "ksh", "sh", "zsh"];
 
-const LISTED: &str = "--property=Id,ActiveState,Result,InvocationID,ControlGroup,\
-                      ActiveEnterTimestamp,StateChangeTimestamp";
-
-/// What a program ends with that was asked to end, by SIGTERM.
-const TERMINATED: u8 = 128 + 15;
-/// What a program ends with that was killed, by SIGKILL.
-const KILLED: u8 = 128 + 9;
-
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("cannot start sessions: {0} is not on the PATH of the ludwig daemon")]
-pub struct MissingProgram(&'static str);
+const LISTED: &str = "--property=Id,ActiveState,Result,InvocationID,MainPID,WorkingDirectory,\
+                      MemoryMax,ActiveEnterTimestamp,StateChangeTimestamp";
 
 /// The programs that the units need, by their full paths: what the daemon finds is not
-/// what a session would.
+/// what a session would. Seeing and stopping sessions takes only `systemctl`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Programs {
-    dtach: PathBuf,
-    devenv: PathBuf,
-    systemd_run: PathBuf,
-    systemctl: PathBuf,
+    systemctl: Program,
+    systemd_run: Program,
+    dtach: Program,
+    devenv: Program,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Program {
+    name: &'static str,
+    path: Option<PathBuf>,
+}
+
+impl Program {
+    fn path(&self) -> Result<&Path, UnitsError> {
+        self.path.as_deref().ok_or_else(|| self.missing())
+    }
+
+    fn missing(&self) -> UnitsError {
+        let name = self.name;
+        UnitsError(format!("{name} is not on the PATH of the ludwig daemon"))
+    }
 }
 
 impl Programs {
     /// `path` is the daemon's `PATH`.
-    pub fn find(path: &OsStr) -> Result<Self, MissingProgram> {
-        let find = |name: &'static str| {
-            std::env::split_paths(path)
+    pub fn find(path: &OsStr) -> Self {
+        let find = |name| Program {
+            name,
+            path: std::env::split_paths(path)
                 .filter(|dir| dir.is_absolute())
                 .map(|dir| dir.join(name))
-                .find(|file| is_program(file))
-                .ok_or(MissingProgram(name))
+                .find(|file| is_program(file)),
         };
-        Ok(Self {
-            dtach: find("dtach")?,
-            devenv: find("devenv")?,
-            systemd_run: find("systemd-run")?,
-            systemctl: find("systemctl")?,
-        })
+        Self {
+            systemctl: find("systemctl"),
+            systemd_run: find("systemd-run"),
+            dtach: find("dtach"),
+            devenv: find("devenv"),
+        }
+    }
+
+    /// Why no session can be started, if that is so.
+    pub fn problem(&self) -> Option<String> {
+        let all = [
+            &self.systemctl,
+            &self.systemd_run,
+            &self.dtach,
+            &self.devenv,
+        ];
+        let missing = all.into_iter().find(|program| program.path.is_none())?;
+        Some(format!("cannot start sessions: {}", missing.missing()))
     }
 }
 
@@ -86,6 +102,7 @@ pub struct SystemdUnits {
     instance: Instance,
     /// Where the operator's systemd listens. The daemon's `XDG_RUNTIME_DIR` may be another.
     bus_dir: PathBuf,
+    groups: PathBuf,
 }
 
 impl SystemdUnits {
@@ -93,75 +110,119 @@ impl SystemdUnits {
         let uid = fs::metadata("/proc/self")?.uid();
         Ok(Self {
             programs,
-            instance,
             bus_dir: format!("/run/user/{uid}").into(),
+            groups: groups(uid, &instance),
+            instance,
         })
     }
 
-    fn systemctl<S: AsRef<OsStr>>(
-        &self,
-        args: impl IntoIterator<Item = S>,
-    ) -> Result<String, UnitsError> {
-        self.run(&self.programs.systemctl, args)
+    fn systemctl(&self, args: &[&str]) -> Result<String, UnitsError> {
+        self.call(&self.programs.systemctl, args, ANSWER_LIMIT)?
+            .map_err(in_words)
     }
 
-    fn run<S: AsRef<OsStr>>(
+    fn call<S: AsRef<OsStr>>(
         &self,
-        program: &Path,
-        args: impl IntoIterator<Item = S>,
-    ) -> Result<String, UnitsError> {
-        let name = program.file_name().unwrap_or_default().display();
-        let output = Command::new(program)
+        program: &Program,
+        args: &[S],
+        limit: Duration,
+    ) -> Result<Result<String, CallError>, UnitsError> {
+        let mut command = Command::new(program.path()?);
+        command
             .arg("--user")
             .args(args)
             .env("XDG_RUNTIME_DIR", &self.bus_dir)
-            .env("LC_ALL", "C")
-            .output()
-            .map_err(|e| UnitsError(format!("cannot run {name}: {e}")))?;
-        if !output.status.success() {
-            let why = String::from_utf8_lossy(&output.stderr);
-            return Err(UnitsError(format!("{name} failed: {}", why.trim())));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+            .env("LC_ALL", "C");
+        Ok(call(&mut command, limit))
     }
 
     /// The operator's login shell, as his systemd knows it. The daemon's own `SHELL` is
     /// the one of the devenv it runs in.
     fn login_shell(&self) -> Result<PathBuf, UnitsError> {
-        let environment = self.systemctl(["show-environment"])?;
+        let environment = self.systemctl(&["show-environment"])?;
         Ok(posix_shell(&environment))
     }
 
-    /// An empty place for the terminal, and a `dtach` to join it with.
-    fn prepare(&self, repo: &RepoName) -> io::Result<()> {
+    /// An empty place for the terminal and the trace, and a `dtach` to join it with.
+    fn prepare(&self, repo: &RepoName, dtach: &Path) -> io::Result<()> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(self.instance.terminals())?;
+        self.trace(repo).clear()?;
         let link = self.instance.dtach();
-        for old in [
-            &link,
-            &self.instance.terminal(repo),
-            &self.instance.ending(repo),
-        ] {
+        for old in [&link, &self.instance.terminal(repo)] {
             unless_missing(fs::remove_file(old))?;
         }
-        symlink(&self.programs.dtach, link)
+        symlink(dtach, link)
     }
 
-    fn run_of(&self, repo: &RepoName, unit: &Shown) -> Result<Run, UnitsError> {
-        if unit.is_running() {
+    fn trace(&self, repo: &RepoName) -> Trace {
+        Trace::new(self.instance.trace(repo))
+    }
+
+    /// What there is now. systemd, the kernel and the trace are asked one after the other,
+    /// so a run that starts or ends meanwhile can look like something else.
+    fn look(&self, repos: &[Repo]) -> Result<Vec<Found>, UnitsError> {
+        let args = ["show", "--timestamp=unix", LISTED, "--"];
+        let text = self.systemctl(&[&args[..], &[&self.instance.units()]].concat())?;
+        let units = parse_shown(&text);
+        let found = |repo: RepoName| {
+            let id = self.instance.unit(&repo);
+            let unit = units.iter().find(|unit| unit.get("Id") == id);
+            let run = self.run_of(&repo, unit);
+            Found { repo, run }
+        };
+        let others = units
+            .iter()
+            .filter_map(|unit| self.instance.repo(unit.get("Id")))
+            .filter(|name| !repos.iter().any(|repo| repo.name == *name))
+            .map(found)
+            .filter(|found| !matches!(found.run, Ok(Run::Stopped | Run::Failed { .. })));
+        let listed = repos.iter().map(|repo| found(repo.name.clone()));
+        Ok(listed.chain(others).collect())
+    }
+
+    fn run_of(&self, repo: &RepoName, unit: Option<&Shown>) -> Result<Run, UnitsError> {
+        let id = self.instance.unit(repo);
+        let group = self.groups.join(&id);
+        let cannot_tell = |e: io::Error| UnitsError(format!("cannot tell what {id} does: {e}"));
+        if let Some(unit) = unit.filter(|unit| unit.is_running()) {
+            let gone = || UnitsError(format!("{id} has no processes, but systemd says it runs"));
             return Ok(Run::Running {
                 id: RunId(unit.get("InvocationID").to_owned()),
                 since: unit.started()?,
-                usage: usage(unit.get("ControlGroup"))?,
+                usage: usage(&group).map_err(cannot_tell)?.ok_or_else(gone)?,
+                dir: unit.dir(),
+                limit: unit.limit()?,
             });
         }
-        let ending = self.instance.ending(repo);
-        let ending = read_ending(&ending)
-            .map_err(|e| UnitsError(format!("cannot read {}: {e}", ending.display())))?;
-        ended(unit, ending)
+        match processes(&group).map_err(cannot_tell)? {
+            0 => {}
+            processes => return Ok(Run::LeftBehind { processes }),
+        }
+        let failed = unit.filter(|unit| unit.get("ActiveState") == "failed");
+        let failed = failed.map(|unit| {
+            Ok(FailedUnit {
+                at: unit.time("StateChangeTimestamp")?,
+                result: unit.get("Result"),
+            })
+        });
+        let outcome = self.trace(repo).outcome(failed.transpose()?);
+        outcome.map_err(cannot_tell)
     }
+}
+
+/// Whether it can come from looking while something changed.
+fn is_doubtful(found: &Found) -> bool {
+    matches!(
+        found.run,
+        Err(_) | Ok(Run::LeftBehind { .. } | Run::Failed { at: None, .. })
+    )
+}
+
+fn in_words(error: CallError) -> UnitsError {
+    UnitsError(error.to_string())
 }
 
 impl Units for SystemdUnits {
@@ -175,53 +236,75 @@ impl Units for SystemdUnits {
             let dir = repo.dir.display();
             return Err(UnitsError(format!("there is no directory {dir}")));
         }
+        let (dtach, devenv) = (self.programs.dtach.path()?, self.programs.devenv.path()?);
+        self.programs.systemd_run.path()?;
         let shell = self.login_shell()?;
+        let kickoff = repo.dir.join("KICKOFF.md").exists();
+        let claude = claude(conversation, kickoff);
+        let mut session = vec![shell.into(), "-l".into()];
+        session.extend(["-c", SESSION].map(OsString::from));
+        session.push(self.instance.trace(&repo.name).into());
+        session.extend([devenv.into(), "shell".into(), "--".into()]);
+        session.extend(claude.into_iter().map(OsString::from));
+        let args = unit(&self.instance, dtach, repo, session);
+
         let terminals = self.instance.terminals().display();
-        self.prepare(&repo.name)
+        self.prepare(&repo.name, dtach)
             .map_err(|e| UnitsError(format!("cannot prepare {terminals}: {e}")))?;
         // Only a unit that failed is still there to reset, and if this didn't help, the
         // start below fails and says so.
-        let _ = self.systemctl(["reset-failed", &self.instance.unit(&repo.name)]);
-        self.systemctl([
+        let _ = self.systemctl(&["reset-failed", &self.instance.unit(&repo.name)]);
+        self.systemctl(&[
             "set-property",
             "--runtime",
             &self.instance.slice(),
             &format!("MemoryMax={}", TOTAL_MEMORY.0),
         ])?;
-        let kickoff = repo.dir.join("KICKOFF.md").exists();
-        let claude = claude(conversation, kickoff);
-        let args = unit(&self.instance, &self.programs, repo, &shell, &claude);
-        self.run(&self.programs.systemd_run, args).map(drop)
+        match self.call(&self.programs.systemd_run, &args, START_LIMIT)? {
+            Ok(_) => Ok(()),
+            Err(e @ CallError::TimedOut { .. }) => {
+                let error = format!("{e}, so the session may or may not have started");
+                Err(UnitsError(error))
+            }
+            Err(e) => Err(in_words(e)),
+        }
     }
 
     fn stop(&self, repo: &RepoName) -> Result<(), UnitsError> {
+        let trace = self.trace(repo);
+        let cannot_note = |e| UnitsError(format!("cannot note the stop of {repo}: {e}"));
+        trace.ask().map_err(cannot_note)?;
         let unit = self.instance.unit(repo);
-        self.systemctl(["stop", "--no-block", &unit]).map(drop)
+        let args = ["stop", "--no-block", &unit];
+        match self.call(&self.programs.systemctl, &args, ANSWER_LIMIT) {
+            Ok(Ok(_)) => Ok(()),
+            // It may have been asked, so the note stays true.
+            Ok(Err(e @ CallError::TimedOut { .. })) => {
+                let error = format!("{e}, so {repo} may or may not be stopping");
+                Err(UnitsError(error))
+            }
+            not_asked => {
+                trace.take_back().map_err(cannot_note)?;
+                not_asked?.map(drop).map_err(in_words)
+            }
+        }
     }
 
-    fn list(&self, repos: &[Repo]) -> Result<Vec<Run>, UnitsError> {
-        let units: Vec<String> = repos.iter().map(|r| self.instance.unit(&r.name)).collect();
-        let args = ["show", "--timestamp=unix", LISTED, "--"];
-        let text = self.systemctl(args.into_iter().chain(units.iter().map(String::as_str)))?;
-        let shown = parse_shown(&text);
-        let run = |(repo, unit): (&Repo, &String)| {
-            let shown = shown.iter().find(|shown| shown.get("Id") == unit);
-            let shown =
-                shown.ok_or_else(|| UnitsError(format!("systemctl says nothing of {unit}")))?;
-            self.run_of(&repo.name, shown)
-        };
-        repos.iter().zip(&units).map(run).collect()
+    fn list(&self, repos: &[Repo]) -> Result<Vec<Found>, UnitsError> {
+        if repos.is_empty() && !self.instance.terminals().exists() {
+            // Nothing was ever started, and systemd need not be there.
+            return Ok(Vec::new());
+        }
+        let found = self.look(repos)?;
+        if found.iter().any(is_doubtful) {
+            return self.look(repos);
+        }
+        Ok(found)
     }
 }
 
-/// The arguments for `systemd-run --user`.
-fn unit(
-    instance: &Instance,
-    programs: &Programs,
-    repo: &Repo,
-    shell: &Path,
-    claude: &[String],
-) -> Vec<OsString> {
+/// The arguments for `systemd-run --user`. `session` is what runs in the terminal.
+fn unit(instance: &Instance, dtach: &Path, repo: &Repo, session: Vec<OsString>) -> Vec<OsString> {
     let mut args: Vec<OsString> = [
         "--quiet".to_owned(),
         format!("--unit={}", instance.unit(&repo.name)),
@@ -235,8 +318,6 @@ fn unit(
         // One process that is killed for its memory, such as a compiler, doesn't end the
         // session.
         "--property=OOMPolicy=continue".to_owned(),
-        // dtach always ends with 1, whatever ended in it.
-        "--property=SuccessExitStatus=1".to_owned(),
         format!("--property=TimeoutStopSec={STOP_TIMEOUT}"),
         "--setenv=TERM=xterm-256color".to_owned(),
         // Ludwig's own shell starts a daemon, but not for a session.
@@ -247,31 +328,34 @@ fn unit(
     let mut dir = OsString::from("--working-directory=");
     dir.push(&repo.dir);
     args.push(dir);
-    args.push("--".into());
 
-    args.extend([programs.dtach.clone().into(), "-N".into()]);
+    args.extend(["--", "/bin/sh", "-c", UNIT].map(OsString::from));
+    args.push(instance.trace(&repo.name).into());
+    args.extend([dtach.into(), "-N".into()]);
     args.extend([instance.terminal(&repo.name).into(), "-z".into()]);
-    args.push(shell.into());
-    args.extend(["-l", "-c", SESSION].map(OsString::from));
-    args.push(instance.ending(&repo.name).into());
-    args.push(programs.devenv.clone().into());
-    args.extend(["shell", "--"].map(OsString::from));
-    args.extend(claude.iter().map(OsString::from));
+    args.extend(session);
     args
 }
 
 /// Claude Code's command line.
 fn claude(conversation: Conversation, kickoff: bool) -> Vec<String> {
-    let last = match conversation {
+    let mut args = vec!["claude", "--permission-mode", "auto"];
+    let prompt = match conversation {
         Conversation::New => first_prompt(kickoff),
-        Conversation::Latest => "--continue".to_owned(),
+        Conversation::Latest => {
+            args.push("--continue");
+            RESUME_PROMPT.to_owned()
+        }
     };
-    let mut args = ["claude", "--permission-mode", "auto"]
-        .map(str::to_owned)
-        .to_vec();
-    args.push(last);
-    args
+    let args = args.into_iter().map(str::to_owned);
+    args.chain([prompt]).collect()
 }
+
+/// What ran in the background ended with the session before this one.
+const RESUME_PROMPT: &str = "Ludwig started this session again in the background; the \
+    operator can join it in a terminal. Run `ludwig inbox --open` for messages that still \
+    need a reply, and start `ludwig inbox` in the background again. Then go on with what \
+    was in progress.";
 
 fn first_prompt(kickoff: bool) -> String {
     let kickoff = if kickoff {
@@ -323,105 +407,23 @@ impl Shown<'_> {
             .or_else(|_| self.time("StateChangeTimestamp"))
     }
 
+    /// Where it runs now. The directory may have been moved since it started.
+    fn dir(&self) -> PathBuf {
+        let link = format!("/proc/{}/cwd", self.get("MainPID"));
+        fs::read_link(link).unwrap_or_else(|_| self.get("WorkingDirectory").into())
+    }
+
+    fn limit(&self) -> Result<Bytes, UnitsError> {
+        let text = self.get("MemoryMax");
+        let bytes = text.parse().map(Bytes);
+        bytes.map_err(|_| UnitsError(format!("systemctl gave MemoryMax as {text:?}")))
+    }
+
     fn time(&self, property: &str) -> Result<DateTime<Utc>, UnitsError> {
         let text = self.get(property);
         let seconds = text.strip_prefix('@').and_then(|s| s.parse().ok());
         let time = seconds.and_then(|seconds| DateTime::from_timestamp(seconds, 0));
         time.ok_or_else(|| UnitsError(format!("systemctl gave {property} as {text:?}")))
-    }
-}
-
-/// What [`SESSION`] wrote.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Ending {
-    at: DateTime<Utc>,
-    code: u8,
-    /// Whether the kernel killed a process of the session for its memory.
-    out_of_memory: bool,
-}
-
-fn read_ending(file: &Path) -> io::Result<Option<Ending>> {
-    let Some(text) = unless_missing(fs::read_to_string(file))? else {
-        return Ok(None);
-    };
-    let at = fs::metadata(file)?.modified()?.into();
-    parse_ending(&text, at).map(Some)
-}
-
-fn parse_ending(text: &str, at: DateTime<Utc>) -> io::Result<Ending> {
-    let mut lines = text.lines();
-    let code = lines.next().and_then(|code| code.parse().ok());
-    let code = code.ok_or_else(|| io::Error::other("it has no exit code"))?;
-    let kills = lines.find_map(|line| line.strip_prefix("oom_kill "));
-    Ok(Ending {
-        at,
-        code,
-        out_of_memory: kills.is_some_and(|kills| kills != "0"),
-    })
-}
-
-/// What became of a unit that doesn't run. Without an ending, the session was stopped or
-/// never started, or what held its terminal failed.
-fn ended(unit: &Shown, ending: Option<Ending>) -> Result<Run, UnitsError> {
-    if let Some(Ending {
-        at,
-        code,
-        out_of_memory,
-    }) = ending
-    {
-        let why = match code {
-            0 | TERMINATED => return Ok(Run::Stopped),
-            KILLED if out_of_memory => Why::OutOfMemory,
-            code => Why::ExitCode(code),
-        };
-        return Ok(Run::Failed { at, why });
-    }
-    let why = match (unit.get("ActiveState"), unit.get("Result")) {
-        // It was asked to stop, and killed because it didn't.
-        ("failed", "timeout") => return Ok(Run::Stopped),
-        ("failed", "oom-kill") => Why::OutOfMemory,
-        ("failed", result) => Why::Lost(result.to_owned()),
-        _ => return Ok(Run::Stopped),
-    };
-    let at = unit.time("StateChangeTimestamp")?;
-    Ok(Run::Failed { at, why })
-}
-
-/// What the processes in a control group use. Nothing if it is gone: its unit ended
-/// between two looks.
-fn usage(control_group: &str) -> Result<Usage, UnitsError> {
-    let read = |file: &str| {
-        let path = format!("{CGROUPS}{control_group}/{file}");
-        let text = unless_gone(fs::read_to_string(&path));
-        text.map_err(|e| UnitsError(format!("cannot read {path}: {e}")))
-    };
-    Ok(Usage {
-        memory: anon(&read("memory.stat")?),
-        processes: read("cgroup.procs")?.lines().count(),
-    })
-}
-
-/// What processes asked for. The files they read are in memory too, but that is only a
-/// cache.
-fn anon(memory_stat: &str) -> Bytes {
-    let anon = memory_stat.lines().find_map(|l| l.strip_prefix("anon "));
-    Bytes(anon.and_then(|bytes| bytes.parse().ok()).unwrap_or(0))
-}
-
-fn unless_gone(text: io::Result<String>) -> io::Result<String> {
-    /// The control group was removed while its file was open.
-    const ENODEV: i32 = 19;
-    match text {
-        Err(e) if e.raw_os_error() == Some(ENODEV) => Ok(String::new()),
-        text => Ok(unless_missing(text)?.unwrap_or_default()),
-    }
-}
-
-fn unless_missing<T>(result: io::Result<T>) -> io::Result<Option<T>> {
-    match result {
-        Ok(value) => Ok(Some(value)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
     }
 }
 
@@ -433,27 +435,29 @@ mod tests {
         DateTime::from_timestamp(seconds, 0).unwrap()
     }
 
-    fn programs() -> Programs {
-        Programs {
-            dtach: "/nix/dtach".into(),
-            devenv: "/nix/devenv".into(),
-            systemd_run: "/usr/bin/systemd-run".into(),
-            systemctl: "/usr/bin/systemctl".into(),
-        }
+    fn units(root: &Path) -> SystemdUnits {
+        let programs = Programs::find(OsStr::new("/no/such/directory"));
+        let instance = Instance::new(Path::new("/data"), root);
+        let mut units = SystemdUnits::new(programs, instance).unwrap();
+        units.groups = root.join("groups");
+        units
     }
 
-    fn unit_args(name: &str, dir: &str, claude: &[String]) -> Vec<String> {
+    fn name(name: &str) -> RepoName {
+        name.parse().unwrap()
+    }
+
+    fn unit_args(name: &str, dir: &str, session: &[&str]) -> Vec<String> {
         let instance = Instance::new(Path::new("/data"), Path::new("/run/user/1000"));
         let repo = Repo {
             name: name.parse().unwrap(),
             dir: dir.into(),
             memory: Bytes::gb(16),
         };
-        let shell = Path::new("/bin/zsh");
-        unit(&instance, &programs(), &repo, shell, claude)
-            .into_iter()
-            .map(|arg| arg.into_string().unwrap())
-            .collect()
+        let session = session.iter().map(OsString::from).collect();
+        let args = unit(&instance, Path::new("/nix/dtach"), &repo, session);
+        let args = args.into_iter().map(|arg| arg.into_string().unwrap());
+        args.collect()
     }
 
     #[test]
@@ -475,35 +479,22 @@ mod tests {
 
     #[test]
     fn names_and_prompts_are_arguments_and_never_part_of_a_script() {
-        let prompt = "$(reboot) `reboot` 'x' \"y\" %h".to_owned();
-        let args = unit_args("a; reboot", "/p/$HOME; reboot", &["claude".into(), prompt]);
+        let prompt = "$(reboot) `reboot` 'x' \"y\" %h";
+        let args = unit_args("a; reboot", "/p/$HOME; reboot", &["claude", prompt]);
         let command = args.iter().position(|a| a == "--").unwrap() + 1;
         let command: Vec<_> = args[command..].iter().map(String::as_str).collect();
-        let [dtach, n, socket, z, shell, l, c, script, ending, rest @ ..] = &command[..] else {
+        let [sh, c, script, trace, dtach, n, socket, z, session @ ..] = &command[..] else {
             panic!("{command:?}");
         };
+        assert_eq!([sh, c, script], [&"/bin/sh", &"-c", &UNIT]);
         assert_eq!([dtach, n, z], [&"/nix/dtach", &"-N", &"-z"]);
-        assert_eq!([shell, l, c, script], [&"/bin/zsh", &"-l", &"-c", &SESSION]);
+        assert!(trace.ends_with(r"/a\x3b\x20reboot"), "{trace}");
         assert!(socket.ends_with(r"/a\x3b\x20reboot.sock"), "{socket}");
-        assert!(ending.ends_with(r"/a\x3b\x20reboot.ended"), "{ending}");
-        assert_eq!(
-            rest,
-            [
-                "/nix/devenv",
-                "shell",
-                "--",
-                "claude",
-                "$(reboot) `reboot` 'x' \"y\" %h"
-            ]
-        );
+        assert_eq!(session, ["claude", prompt]);
     }
 
     #[test]
-    fn a_new_conversation_gets_a_prompt_and_the_latest_one_goes_on() {
-        assert_eq!(
-            claude(Conversation::Latest, true),
-            ["claude", "--permission-mode", "auto", "--continue"]
-        );
+    fn every_conversation_gets_a_prompt() {
         for kickoff in [false, true] {
             let args = claude(Conversation::New, kickoff);
             let [_, _, _, prompt] = &args[..] else {
@@ -514,6 +505,10 @@ mod tests {
             }
             assert_eq!(prompt.contains("KICKOFF.md"), kickoff);
         }
+        let args = claude(Conversation::Latest, true);
+        let start = ["claude", "--permission-mode", "auto", "--continue"];
+        assert_eq!(args[..4], start);
+        assert!(args[4].contains("ludwig inbox --open") && args.len() == 5);
     }
 
     #[test]
@@ -544,14 +539,14 @@ mod tests {
         fs::create_dir_all(&first).unwrap();
         fs::write(first.join("dtach"), "not a program").unwrap();
         let path = std::env::join_paths([&first, &second]).unwrap();
-        let missing = Programs::find(&path).unwrap_err();
         assert_eq!(
-            missing.to_string(),
+            Programs::find(&path).problem().unwrap(),
             "cannot start sessions: dtach is not on the PATH of the ludwig daemon"
         );
         program(&second, "dtach");
-        let found = Programs::find(&path).unwrap();
-        assert_eq!(found.dtach, second.join("dtach"));
+        let found = Programs::find(&path);
+        assert_eq!(found.problem(), None);
+        assert_eq!(found.dtach.path().unwrap(), second.join("dtach"));
     }
 
     const SHOWN: &str = "\
@@ -560,11 +555,14 @@ ActiveState=active
 ActiveEnterTimestamp=@1797861326
 StateChangeTimestamp=@1797861327
 Result=success
-ControlGroup=/user.slice/a=b
+MemoryMax=1073741824
+MainPID=0
+WorkingDirectory=/projects/a=b
 
 Id=ludwig-1-b.service
 ActiveState=inactive
 ActiveEnterTimestamp=
+MemoryMax=infinity
 Result=success
 ";
 
@@ -575,95 +573,86 @@ Result=success
             panic!("{}", shown.len());
         };
         assert_eq!(a.get("Id"), "ludwig-1-a.service");
-        assert_eq!(a.get("ControlGroup"), "/user.slice/a=b");
+        assert_eq!(a.dir(), Path::new("/projects/a=b"));
+        assert_eq!(a.limit(), Ok(Bytes::gb(1)));
         assert_eq!(a.started().unwrap(), time(1_797_861_326));
-        assert!(a.is_running());
-        assert!(!b.is_running());
-        assert!(b.started().is_err());
-        for (state, running) in [("activating", true), ("deactivating", true)] {
-            let shown = Shown([("ActiveState", state)].into());
-            assert_eq!(shown.is_running(), running, "{state}");
+        assert!(a.is_running() && !b.is_running());
+        assert!(b.started().is_err() && b.limit().is_err());
+        for state in ["activating", "deactivating"] {
+            assert!(Shown([("ActiveState", state)].into()).is_running());
         }
     }
 
     #[test]
-    fn an_ending_says_how_the_session_went() {
-        let events = |kills| format!("low 0\nmax 9\noom 1\noom_kill {kills}\n");
-        let run = |code, kills| {
-            let ending = parse_ending(&format!("{code}\n{}", events(kills)), time(5));
-            ended(&Shown(HashMap::new()), Some(ending.unwrap())).unwrap()
-        };
-        let failed = |why| Run::Failed { at: time(5), why };
-        assert_eq!(run(0, 0), Run::Stopped);
-        assert_eq!(run(0, 3), Run::Stopped, "a compiler was killed, not it");
-        assert_eq!(run(143, 0), Run::Stopped);
-        assert_eq!(run(7, 0), failed(Why::ExitCode(7)));
-        assert_eq!(run(1, 3), failed(Why::ExitCode(1)));
-        assert_eq!(run(137, 1), failed(Why::OutOfMemory));
-        assert_eq!(run(137, 0), failed(Why::ExitCode(137)));
-        for text in ["", "x\n", "300\n"] {
-            assert!(parse_ending(text, time(5)).is_err());
-        }
+    fn a_unit_is_only_done_when_its_control_group_is_empty() {
+        let root = tempfile::tempdir().unwrap();
+        let units = units(root.path());
+        let repo = name("utsikt");
+        let group = units.groups.join(units.instance.unit(&repo));
+        assert_eq!(units.run_of(&repo, None), Ok(Run::Stopped));
+        fs::create_dir_all(&group).unwrap();
+        fs::write(group.join("cgroup.procs"), "1\n2\n").unwrap();
+        let left = Ok(Run::LeftBehind { processes: 2 });
+        assert_eq!(units.run_of(&repo, None), left);
+        let ended = Shown([("ActiveState", "failed"), ("Result", "timeout")].into());
+        assert_eq!(units.run_of(&repo, Some(&ended)), left);
+        fs::write(group.join("cgroup.procs"), "").unwrap();
+        assert_eq!(units.run_of(&repo, None), Ok(Run::Stopped));
     }
 
     #[test]
-    fn without_an_ending_systemd_knows() {
-        let run = |state, result| {
-            let unit = [
-                ("ActiveState", state),
-                ("Result", result),
-                ("StateChangeTimestamp", "@5"),
-            ];
-            ended(&Shown(unit.into()), None).unwrap()
-        };
-        let failed = |why| Run::Failed { at: time(5), why };
-        assert_eq!(run("inactive", "success"), Run::Stopped);
-        assert_eq!(run("failed", "timeout"), Run::Stopped);
-        assert_eq!(run("failed", "oom-kill"), failed(Why::OutOfMemory));
-        let lost = Why::Lost("signal".into());
-        assert_eq!(run("failed", "signal"), failed(lost));
-    }
-
-    #[test]
-    fn only_memory_that_was_asked_for_counts() {
-        let stat = "anon 1048576\nfile 999999999\nanon_thp 5\n";
-        assert_eq!(anon(stat), Bytes(1 << 20));
-        assert_eq!(anon(""), Bytes(0));
-    }
-
-    #[test]
-    fn a_control_group_that_is_gone_uses_nothing() {
-        assert_eq!(usage("/no/such/group"), Ok(Usage::default()));
+    fn a_run_whose_control_group_is_gone_uses_nobody_knows_what() {
+        let root = tempfile::tempdir().unwrap();
+        let shown = parse_shown(SHOWN);
+        let run = units(root.path()).run_of(&name("a"), Some(&shown[0]));
+        assert!(run.is_err(), "{run:?}");
     }
 
     #[test]
     fn the_terminals_place_is_private_and_emptied() {
         let root = tempfile::tempdir().unwrap();
-        let instance = Instance::new(Path::new("/data"), root.path());
-        let units = SystemdUnits::new(programs(), instance.clone()).unwrap();
-        let repo: RepoName = "utsikt".parse().unwrap();
-        units.prepare(&repo).unwrap();
-        fs::write(instance.ending(&repo), "7\n").unwrap();
-        fs::write(instance.terminal(&repo), "").unwrap();
-        units.prepare(&repo).unwrap();
-        assert_eq!(read_ending(&instance.ending(&repo)).unwrap(), None);
-        assert!(!instance.terminal(&repo).exists());
-        assert_eq!(fs::read_link(instance.dtach()).unwrap(), programs().dtach);
-        let mode = fs::metadata(instance.terminals()).unwrap().mode();
+        let units = units(root.path());
+        let repo = name("utsikt");
+        let dtach = Path::new("/nix/dtach");
+        units.prepare(&repo, dtach).unwrap();
+        let terminal = units.instance.terminal(&repo);
+        fs::write(&terminal, "").unwrap();
+        fs::write(terminal.with_extension("ended"), "broken").unwrap();
+        assert_ne!(units.run_of(&repo, None), Ok(Run::Stopped));
+        units.prepare(&repo, dtach).unwrap();
+        assert_eq!(units.run_of(&repo, None), Ok(Run::Stopped));
+        assert!(!terminal.exists());
+        assert_eq!(fs::read_link(units.instance.dtach()).unwrap(), dtach);
+        let mode = fs::metadata(units.instance.terminals()).unwrap().mode();
         assert_eq!(mode & 0o777, 0o700);
     }
 
     #[test]
-    fn a_socket_path_that_is_too_long_is_refused_before_anything_runs() {
-        let deep = PathBuf::from("/x").join("d".repeat(MAX_SOCKET_PATH));
-        let instance = Instance::new(Path::new("/data"), &deep);
-        let units = SystemdUnits::new(programs(), instance).unwrap();
-        let repo = Repo {
-            name: "utsikt".parse().unwrap(),
-            dir: "/".into(),
+    fn what_is_missing_is_said_before_anything_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = |dir: &str| Repo {
+            name: name("utsikt"),
+            dir: dir.into(),
             memory: Bytes::gb(8),
         };
-        let error = units.start(&repo, Conversation::New).unwrap_err();
-        assert!(error.0.ends_with("is too long for a socket"), "{error}");
+        let start = |root: &Path, dir| {
+            let error = units(root).start(&repo(dir), Conversation::New);
+            error.unwrap_err().to_string()
+        };
+        let deep = PathBuf::from("/x").join("d".repeat(MAX_SOCKET_PATH));
+        assert!(start(&deep, "/").ends_with("is too long for a socket"));
+        assert_eq!(start(root.path(), "/no/x"), "there is no directory /no/x");
+        let missing = "is not on the PATH of the ludwig daemon";
+        assert_eq!(start(root.path(), "/"), format!("dtach {missing}"));
+
+        let units = units(root.path());
+        assert_eq!(units.list(&[]), Ok(Vec::new()), "nothing was ever started");
+        let error = units.list(&[repo("/")]).unwrap_err();
+        assert_eq!(error.to_string(), format!("systemctl {missing}"));
+        fs::create_dir(units.instance.terminals()).unwrap();
+        assert!(units.list(&[]).is_err());
+        assert!(units.stop(&name("utsikt")).is_err());
+        let run = units.run_of(&name("utsikt"), None);
+        assert_eq!(run, Ok(Run::Stopped));
     }
 }

@@ -127,6 +127,7 @@ mod tests {
         assert!(app().parse(cli! { start utsikt --resume }).is_ok());
         assert!(app().parse(cli! { join utsikt }).is_ok());
         assert!(app().parse(cli! { stop utsikt }).is_ok());
+        assert!(app().parse(cli! { stop utsikt --yes }).is_ok());
         assert!(app().parse(cli! { start "../utsikt" }).is_err());
         assert!(
             app()
