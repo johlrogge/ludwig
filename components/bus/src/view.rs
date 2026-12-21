@@ -1,4 +1,5 @@
-//! What the page shows. The types mirror `components/page/web/src/api.ts`.
+//! What the page shows of the bus. The types mirror `components/page/web/src/api.ts`; the
+//! hub adds the rest of its `View`.
 
 use std::fmt::Display;
 
@@ -96,11 +97,19 @@ pub struct HistoryEntry {
     pub reply: Option<String>,
 }
 
+/// A time as the page shows it.
+pub fn show_time<Z: TimeZone>(at: DateTime<Utc>, zone: &Z) -> String
+where
+    Z::Offset: Display,
+{
+    at.with_timezone(zone).format("%-d %b %H:%M").to_string()
+}
+
 pub(crate) fn derive<Z: TimeZone>(bus: &Bus, zone: &Z) -> View
 where
     Z::Offset: Display,
 {
-    let show = |at: DateTime<Utc>| at.with_timezone(zone).format("%-d %b %H:%M").to_string();
+    let show = |at| show_time(at, zone);
     let item = |id: MessageId, message: &crate::Message, at| Item {
         kind: match message.kind {
             Kind::Status => MessageKind::Status,
@@ -239,31 +248,11 @@ mod tests {
 
     /// Every kind of fact as it was written before repos could be written to. Logs with
     /// these lines exist: never change them.
-    const OLD_LOG: &str = r#"
-["session-a",{"t":"Directory","v":"/home/nannette/projects/ludwig"},"2026-12-21T11:01:00Z","session","Assert"]
-["session-a",{"t":"Question","v":{"id":1,"text":"Merge the page branch?","files":[]}},"2026-12-21T11:01:00Z","session","Assert"]
-["session-a",{"t":"Status","v":{"id":2,"text":"Building the page"}},"2026-12-21T11:02:00Z","session","Assert"]
-["session-a",{"t":"Question","v":{"id":3,"text":"Is this the right vision?","files":[{"name":"VISION.md","kind":"text","hash":"b18602a5751734a715f91ec2df5207f8101490b226b0a5f09f994b1c7f654657"}]}},"2026-12-21T11:03:00Z","session","Assert"]
-["session-b",{"t":"Directory","v":"/home/nannette/projects/mdma"},"2026-12-21T11:04:00Z","session","Assert"]
-["session-b",{"t":"Question","v":{"id":4,"text":"Which port?","files":[]}},"2026-12-21T11:04:00Z","session","Assert"]
-["session-a",{"t":"Document","v":{"id":5,"text":"","files":[{"name":"shots/dark.png","kind":"png","hash":"dae8c65d5385ecbac37896e90cb726436121305c83c08861c250a07853e297d1"}]}},"2026-12-21T11:05:00Z","session","Assert"]
-["session-b",{"t":"Document","v":{"id":6,"text":"The release notes","files":[{"name":"NOTES.md","kind":"text","hash":"99745d225ce143b02ff42aa535dd47e4e0bdf87c7a4aec1578415704e3a329c4"}]}},"2026-12-21T11:06:00Z","session","Assert"]
-["session-a",{"t":"Reply","v":{"item":1,"text":"Yes"}},"2026-12-21T11:06:00Z","operator","Assert"]
-["session-b",{"t":"Later","v":{"item":4,"later":true}},"2026-12-21T11:06:00Z","operator","Assert"]
-["session-b",{"t":"Read","v":{"document":6}},"2026-12-21T11:07:00Z","operator","Assert"]
-"#;
+    const OLD_LOG: &str = include_str!("../tests/old.jsonl");
 
-    /// What came after, in the same format as the log file.
-    const NEW_LOG: &str = r#"
-["session-a",{"t":"Place","v":{"dir":"/home/nannette/projects/ludwig","repo":"ludwig"}},"2026-12-21T11:08:00Z","session","Assert"]
-["session-a",{"t":"Question","v":{"id":7,"text":"Can you use this view?","files":[{"name":"view.ts","kind":"text","hash":"b18602a5751734a715f91ec2df5207f8101490b226b0a5f09f994b1c7f654657"}],"to":"mdma"}},"2026-12-21T11:08:00Z","session","Assert"]
-["session-b",{"t":"Place","v":{"dir":"/home/nannette/projects/mdma","repo":"mdma"}},"2026-12-21T11:08:00Z","session","Assert"]
-["session-b",{"t":"Taken","v":{"message":7}},"2026-12-21T11:08:00Z","session","Assert"]
-["session-b",{"t":"Question","v":{"id":8,"text":"Which version runs?","files":[],"to":"ludwig"}},"2026-12-21T11:09:00Z","session","Assert"]
-[{"repo":"utsikt"},{"t":"Message","v":{"id":9,"text":"Start with the README"}},"2026-12-21T11:10:00Z","operator","Assert"]
-["session-a",{"t":"Taken","v":{"message":8}},"2026-12-21T11:10:00Z","session","Assert"]
-["session-a",{"t":"Reply","v":{"item":8,"text":"0.1.0"}},"2026-12-21T11:11:00Z","session","Assert"]
-"#;
+    /// What came after, in the same format as the log file. The hub's tests turn both into
+    /// the sample view of the contract.
+    const NEW_LOG: &str = include_str!("../tests/new.jsonl");
 
     fn parse(log: &str) -> impl Iterator<Item = Fact> {
         log.trim()
@@ -277,15 +266,6 @@ mod tests {
 
     fn cet() -> FixedOffset {
         FixedOffset::east_opt(3600).unwrap()
-    }
-
-    #[test]
-    fn the_log_becomes_the_sample_view_of_the_contract() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../page/web/tests/view.json");
-        let sample: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        let view = Bus::replay(facts().chain(parse(NEW_LOG))).view(&cet());
-        assert_eq!(serde_json::to_value(view).unwrap(), sample);
     }
 
     #[test]

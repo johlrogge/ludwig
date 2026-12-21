@@ -8,10 +8,13 @@ use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
-use ipc::{Inbox, Reply, Request, Sent, Server};
+use ipc::{Inbox, Reply, Request, Sent, Server, Stopping};
+use repos::Repo;
+use runner::{Programs, Runner, SystemdUnits};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
+use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
 
@@ -19,6 +22,9 @@ const DEFAULT_PORT: u16 = 5839;
 
 /// How long open connections may delay a shutdown.
 const GRACE: Duration = Duration::from_secs(2);
+
+/// How often the hub looks at what runs.
+const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 
 /// The web page's port on 127.0.0.1, 5839 unless given
 #[derive(Debug, Clone, Arg)]
@@ -39,7 +45,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let data_dir = ctx.paths.data_dir()?;
     let log = FileLog::open(&data_dir)?;
     let files = FileStore::new(DirStorage::open(&data_dir)?);
-    let hub = Hub::open(log, files, Utc::now, Local)?;
+    let hub = Hub::open(log, files, Utc::now, Local, runner(ctx))?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -66,6 +72,8 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     });
     let web = tokio::spawn(web.into_future());
 
+    let looks = tokio::spawn(look_again_and_again(hub.clone()));
+
     println!("Ludwig is at http://127.0.0.1:{port}/");
     tokio::select! {
         _ = interrupt.recv() => {}
@@ -75,6 +83,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 
     // Closing the hub ends the event streams, which would otherwise never finish. A
     // connection that is still open after the grace period is dropped.
+    looks.abort();
     stop_ipc.stop();
     hub.close();
     drop(stop_web);
@@ -82,6 +91,45 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         ended??;
     }
     Ok(ipc.await??)
+}
+
+/// What starts the sessions. Without it the rest works as ever, and the page says why.
+fn runner(ctx: &Ctx) -> Runner {
+    let repos = match list_of_repos(ctx) {
+        Ok(repos) => repos,
+        Err(e) => return Runner::without_list(e),
+    };
+    match units(ctx) {
+        Ok(units) => Runner::new(repos, units),
+        Err(e) => Runner::unavailable(repos, e),
+    }
+}
+
+fn list_of_repos(ctx: &Ctx) -> Result<Vec<Repo>, Box<dyn Error>> {
+    let file = ctx.paths.repos_file()?;
+    let repos = repos::read(&file, ctx.paths.home());
+    Ok(repos.map_err(|e| format!("{}: {e}", file.display()))?)
+}
+
+fn units(ctx: &Ctx) -> Result<SystemdUnits, Box<dyn Error>> {
+    let programs = Programs::find(&std::env::var_os("PATH").unwrap_or_default())?;
+    Ok(SystemdUnits::new(programs, ctx.paths.instance()?)?)
+}
+
+async fn look_again_and_again(hub: Hub) {
+    let mut ticks = tokio::time::interval(LOOK_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let hub = hub.clone();
+        // It fails only if a look panicked, and then the next one does too.
+        if tokio::task::spawn_blocking(move || hub.refresh())
+            .await
+            .is_err()
+        {
+            return;
+        }
+    }
 }
 
 /// `port` is where the page and the files are.
@@ -118,6 +166,17 @@ fn reply(hub: &Hub, port: u16, request: Request) -> Reply {
         Request::Reply { sender, item, text } => {
             hub.reply_from(&sender, item, text).map(|()| Reply::Done)
         }
+        Request::Start { repo, conversation } => {
+            hub.start(&repo, conversation).map(|()| Reply::Done)
+        }
+        Request::Stop(repo) => hub.stop_current(&repo).map(|(run, usage)| {
+            Reply::Stopping(Stopping {
+                run,
+                processes: usage.processes,
+                memory: usage.memory.rounded().to_string(),
+            })
+        }),
+        Request::Runs { repo, run } => hub.runs(&repo, &run).map(Reply::Runs),
     };
     reply.unwrap_or_else(refused)
 }
@@ -142,6 +201,8 @@ mod tests {
     use bus::{Answer, Sender};
     use fact_log::MemoryLog;
     use file_store::MemoryStorage;
+    use repos::Bytes;
+    use runner::{Conversation, MemoryUnits, Usage};
 
     #[test]
     fn requests_reach_the_hub() {
@@ -151,6 +212,7 @@ mod tests {
             FileStore::new(MemoryStorage::default()),
             now,
             Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
         )
         .unwrap();
         let sender = Sender {
@@ -216,6 +278,7 @@ mod tests {
             FileStore::new(MemoryStorage::default()),
             now,
             Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
         )
         .unwrap();
         let [a, b] = ["a", "b"].map(|name| Sender {
@@ -285,6 +348,54 @@ mod tests {
                 by: b.repo.clone(),
                 reply: "5839".into()
             })
+        );
+    }
+
+    #[test]
+    fn sessions_are_started_and_stopped_through_the_hub() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let units = MemoryUnits::new(now);
+        let name: bus::RepoName = "utsikt".parse().unwrap();
+        let repo = Repo {
+            name: name.clone(),
+            dir: "/projects/utsikt".into(),
+            memory: Bytes::gb(8),
+        };
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(vec![repo], units.clone()),
+        )
+        .unwrap();
+        let send = |request| reply(&hub, 6000, request);
+        let start = || {
+            send(Request::Start {
+                repo: name.clone(),
+                conversation: Conversation::Latest,
+            })
+        };
+        assert_eq!(start(), Reply::Done);
+        assert_eq!(start(), refused("a session of utsikt runs already"));
+        assert_eq!(units.started(), [(name.clone(), Conversation::Latest)]);
+        let usage = Usage {
+            memory: Bytes(323 << 20),
+            processes: 14,
+        };
+        units.uses(&name, usage);
+        let Reply::Stopping(stopping) = send(Request::Stop(name.clone())) else {
+            panic!("it didn't stop");
+        };
+        assert_eq!((stopping.processes, &*stopping.memory), (14, "320 MB"));
+        let runs = Request::Runs {
+            repo: name.clone(),
+            run: stopping.run,
+        };
+        assert_eq!(send(runs), Reply::Runs(false));
+        assert_eq!(
+            send(Request::Stop(name.clone())),
+            refused("nothing runs for utsikt")
         );
     }
 }

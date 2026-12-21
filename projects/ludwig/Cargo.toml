@@ -16,6 +16,8 @@ hicli.workspace = true
 hub.workspace = true
 ipc.workspace = true
 issue.workspace = true
+repos.workspace = true
+runner.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
 web.workspace = true

@@ -9,7 +9,7 @@ use std::process::Command;
 use bus::RepoName;
 
 #[derive(Debug, thiserror::Error)]
-pub enum RepoError {
+pub enum NameError {
     #[error("cannot run git to find out which repo this is: {0}")]
     NoGit(io::Error),
     #[error("git cannot tell which repo this is: {0}")]
@@ -20,24 +20,24 @@ pub enum RepoError {
 
 /// The repo's name, the same for all its worktrees and subdirectories. Outside git, the
 /// directory's own name.
-pub fn repo_of(dir: &Path) -> Result<RepoName, RepoError> {
+pub fn repo_of(dir: &Path) -> Result<RepoName, NameError> {
     let output = git_in(dir)
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         // Git's messages are matched below.
         .env("LC_ALL", "C")
         .output()
-        .map_err(RepoError::NoGit)?;
+        .map_err(NameError::NoGit)?;
     let name = if output.status.success() {
         let git_dir = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
         name_from(Path::new(OsStr::from_bytes(git_dir)))
     } else {
         let why = String::from_utf8_lossy(&output.stderr);
         if !is_outside_git(&why) {
-            return Err(RepoError::Git(why.trim().to_owned()));
+            return Err(NameError::Git(why.trim().to_owned()));
         }
         last_part(dir)
     };
-    name.parse().map_err(|_| RepoError::NoName(dir.to_owned()))
+    name.parse().map_err(|_| NameError::NoName(dir.to_owned()))
 }
 
 /// Git, for the repo that `dir` is in. Git tells the programs it runs, such as hooks, which
@@ -109,7 +109,7 @@ mod tests {
 
         std::fs::remove_dir_all(&main).unwrap();
         let orphan = repo_of(&worktree);
-        assert!(matches!(orphan, Err(RepoError::Git(_))), "{orphan:?}");
+        assert!(matches!(orphan, Err(NameError::Git(_))), "{orphan:?}");
     }
 
     #[test]
@@ -158,6 +158,6 @@ mod tests {
         let dir = root.path().join("notes");
         std::fs::create_dir(&dir).unwrap();
         assert_eq!(name_of(&dir), "notes");
-        assert!(matches!(repo_of(Path::new("/")), Err(RepoError::NoName(_))));
+        assert!(matches!(repo_of(Path::new("/")), Err(NameError::NoName(_))));
     }
 }

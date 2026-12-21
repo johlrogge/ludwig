@@ -6,6 +6,8 @@ use bus::{Answer, Fact, Sender};
 use chrono::{DateTime, Utc};
 use fact_log::{Log, LogError, MemoryLog};
 use file_store::{FileStore, MemoryStorage, Storage};
+use repos::{Bytes, Repo};
+use runner::{MemoryUnits, Runner, UnitsError};
 use tower::ServiceExt;
 
 const HOST_OK: &str = "127.0.0.1:5839";
@@ -24,7 +26,22 @@ fn sender() -> Sender {
 }
 
 fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
-    Hub::open(log, FileStore::new(files), now, Utc).unwrap()
+    let runner = Runner::new(Vec::new(), MemoryUnits::new(now));
+    Hub::open(log, FileStore::new(files), now, Utc, runner).unwrap()
+}
+
+/// A hub that manages utsikt, and its units.
+fn managing() -> (Hub, MemoryUnits) {
+    let repo = Repo {
+        name: "utsikt".parse().unwrap(),
+        dir: "/projects/utsikt".into(),
+        memory: Bytes::gb(8),
+    };
+    let units = MemoryUnits::new(now);
+    let runner = Runner::new(vec![repo], units.clone());
+    let files = FileStore::new(MemoryStorage::default());
+    let hub = Hub::open(MemoryLog::default(), files, now, Utc, runner);
+    (hub.unwrap(), units)
 }
 
 /// A hub with one open question, number 1.
@@ -347,6 +364,55 @@ async fn a_failed_write_is_an_error() {
 }
 
 #[tokio::test]
+async fn sessions_are_started_and_stopped() {
+    let (hub, units) = managing();
+    let runs = "a session of utsikt runs already";
+    let ended = "nothing runs for utsikt";
+    let another = "that session of utsikt has ended; the one that runs now is another";
+    let unmanaged = "mdma is not on the list of repos that Ludwig starts sessions for";
+    for (path, body, status, error) in [
+        ("/stop", r#"{"repo":"utsikt","run":"run-1"}"#, 409, ended),
+        ("/start", r#"{"repo":"utsikt","resume":false}"#, 204, ""),
+        ("/start", r#"{"repo":"utsikt","resume":true}"#, 409, runs),
+        ("/stop", r#"{"repo":"utsikt","run":"run-1"}"#, 204, ""),
+        ("/start", r#"{"repo":"utsikt","resume":true}"#, 204, ""),
+        ("/stop", r#"{"repo":"utsikt","run":"run-1"}"#, 409, another),
+        ("/stop", r#"{"repo":"utsikt","run":"run-2"}"#, 204, ""),
+        (
+            "/start",
+            r#"{"repo":"mdma","resume":false}"#,
+            404,
+            unmanaged,
+        ),
+        ("/stop", r#"{"repo":"mdma","run":"run-1"}"#, 404, unmanaged),
+    ] {
+        let response = send(&hub, post(path), body).await;
+        assert_eq!(response.status(), status, "{path} {body}");
+        if status != 204 {
+            assert_eq!(error_of(response).await, error);
+        }
+    }
+    let conversations: Vec<_> = units.started().into_iter().map(|(_, c)| c).collect();
+    assert_eq!(conversations, [Conversation::New, Conversation::Latest]);
+
+    for (path, body) in [
+        ("/start", "nonsense"),
+        ("/start", r#"{"repo":"utsikt"}"#),
+        ("/start", r#"{"repo":"../utsikt","resume":false}"#),
+        ("/stop", r#"{"repo":"utsikt"}"#),
+    ] {
+        let response = send(&hub, post(path), body).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{path} {body}");
+    }
+
+    units.fail(Some(UnitsError("no systemd".into())));
+    let response = send(&hub, post("/start"), r#"{"repo":"utsikt","resume":false}"#).await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(error_of(response).await, "no systemd");
+    assert_eq!(units.started().len(), 2);
+}
+
+#[tokio::test]
 async fn other_sites_are_kept_out() {
     let hub = asked();
     let write = Request::post("/messages")
@@ -382,4 +448,16 @@ async fn other_sites_are_kept_out() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN, "{shown}");
     }
     assert_eq!(answer_to(&hub, "1"), Answer::Open { later: false });
+
+    let (hub, units) = managing();
+    for path in ["/start", "/stop"] {
+        let request = Request::post(path)
+            .header(HOST, HOST_OK)
+            .header(ORIGIN, "http://evil.example")
+            .header(CONTENT_TYPE, "application/json");
+        let body = r#"{"repo":"utsikt","resume":false,"run":"run-1"}"#;
+        let response = send(&hub, request, body).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+    assert_eq!(units.started(), []);
 }

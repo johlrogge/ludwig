@@ -1,0 +1,13 @@
+# The repos that Ludwig starts sessions for. Copy this to ~/.config/ludwig/repos.toml; it
+# is read when the daemon starts, so restart that after a change. Stop a repo's session
+# before you take the repo out: Ludwig neither shows nor stops one that isn't listed.
+#
+# A repo is called what its main checkout's directory is called. Its devenv shell must
+# have `claude` and `ludwig`.
+
+# [[repo]]
+# dir = "~/projects/utsikt"
+
+# [[repo]]
+# dir = "~/projects/modular-digital-music-array"
+# memory = "16G" # the most its session may use, in G or M; 8G if it isn't given

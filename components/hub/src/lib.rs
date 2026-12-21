@@ -1,16 +1,24 @@
 //! The one owner of the [`Bus`], its log and its files. A change is stored first, then
 //! folded in, then shown to every subscriber.
+//!
+//! The hub also shows what the [`Runner`] runs. That is never stored: systemd knows it, and
+//! [`Hub::refresh`] looks again.
+
+mod view;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use attachment::{Attachment, File, FileKind, Unfit};
-use bus::view::View;
 use bus::{Answer, Bus, Fact, Incoming, MessageId, Refusal, RepoName, Sender};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
+use repos::Repo;
+use runner::{Conversation, Run, RunId, Runner, RunnerError, Usage};
 use tokio::sync::watch;
+
+pub use view::{Managed, RunView, View};
 
 /// How long a session that was handed a message has to take it. Taking it follows at once
 /// after printing it, so this only delays a message whose session died in between.
@@ -26,19 +34,40 @@ pub enum HubError {
     Log(#[from] LogError),
     #[error(transparent)]
     Files(#[from] FileStoreError),
+    #[error(transparent)]
+    Runner(#[from] RunnerError),
 }
 
-/// A handle; clones share the same state. Recording writes to disk, so async code
-/// calls those methods on a blocking thread.
+/// A handle; clones share the same state. Recording writes to disk, and the runner calls
+/// other programs, so async code calls those methods on a blocking thread.
 #[derive(Clone)]
-pub struct Hub(Arc<Mutex<Owner>>);
+pub struct Hub(Arc<Shared>);
+
+struct Shared {
+    owner: Mutex<Owner>,
+    /// Outside the owner's lock: asking systemd takes a while, and nothing else has to
+    /// wait for it.
+    runner: Runner,
+    /// Held while looking at what runs, so that an older look never replaces a newer one.
+    looking: Mutex<()>,
+}
+
+/// What ran at the last look.
+struct Runs {
+    /// The runner's repos, in its order.
+    managed: Vec<(Repo, Run)>,
+    problem: Option<String>,
+}
+
+type Show = dyn Fn(&Bus, &Runs) -> View + Send;
 
 struct Owner {
     bus: Bus,
     log: Box<dyn Log>,
     files: Arc<FileStore>,
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
-    show: Box<dyn Fn(&Bus) -> View + Send>,
+    show: Box<Show>,
+    runs: Runs,
     /// The messages that were handed to a session that hasn't taken them yet, and when.
     /// Not a fact: after a restart a message may be handed out twice, but never lost.
     handed_out: BTreeMap<MessageId, DateTime<Utc>>,
@@ -48,28 +77,89 @@ struct Owner {
 
 impl Hub {
     /// Pick up where `log` left off; `files` has the files it refers to. `now` is
-    /// the clock; the view shows times in `zone`.
+    /// the clock; the view shows times in `zone`, and what `runner` runs.
     pub fn open<Z>(
         log: impl Log + 'static,
         files: FileStore,
         now: impl Fn() -> DateTime<Utc> + Send + 'static,
         zone: Z,
+        runner: Runner,
     ) -> Result<Self, LogError>
     where
         Z: TimeZone + Send + 'static,
         Z::Offset: std::fmt::Display,
     {
         let bus = Bus::replay(log.read()?);
-        let views = watch::Sender::new(Arc::new(bus.view(&zone)));
-        Ok(Self(Arc::new(Mutex::new(Owner {
-            bus,
-            log: Box::new(log),
-            files: Arc::new(files),
-            now: Box::new(now),
-            show: Box::new(move |bus| bus.view(&zone)),
-            handed_out: BTreeMap::new(),
-            views: Some(views),
-        }))))
+        let stopped = |repo: &Repo| (repo.clone(), Run::Stopped);
+        let runs = Runs {
+            managed: runner.repos().iter().map(stopped).collect(),
+            problem: None,
+        };
+        let show = move |bus: &Bus, runs: &Runs| View::of(bus, runs, &zone);
+        let views = watch::Sender::new(Arc::new(show(&bus, &runs)));
+        let hub = Self(Arc::new(Shared {
+            owner: Mutex::new(Owner {
+                bus,
+                log: Box::new(log),
+                files: Arc::new(files),
+                now: Box::new(now),
+                show: Box::new(show),
+                runs,
+                handed_out: BTreeMap::new(),
+                views: Some(views),
+            }),
+            runner,
+            looking: Mutex::new(()),
+        }));
+        hub.refresh();
+        Ok(hub)
+    }
+
+    /// Look at what runs, and show it if that is something new. If it can't be told, the
+    /// last that was known stays, together with the problem.
+    pub fn refresh(&self) {
+        let _looking = self.0.looking.lock().expect("a look at what runs panicked");
+        let runs = self.0.runner.list();
+        let mut owner = self.owner();
+        match runs {
+            Ok(runs) => {
+                for ((_, run), now) in owner.runs.managed.iter_mut().zip(runs) {
+                    *run = now;
+                }
+                owner.runs.problem = None;
+            }
+            Err(error) => owner.runs.problem = Some(error.to_string()),
+        }
+        owner.publish();
+    }
+
+    /// Start the session of a managed repo.
+    pub fn start(&self, repo: &RepoName, conversation: Conversation) -> Result<(), HubError> {
+        self.change(|runner| runner.start(repo, conversation))
+    }
+
+    /// Begin to end this run of a managed repo, and never a newer one.
+    pub fn stop(&self, repo: &RepoName, run: &RunId) -> Result<(), HubError> {
+        self.change(|runner| runner.stop(repo, run))
+    }
+
+    /// Begin to end what runs for a managed repo now. Returns what that is.
+    pub fn stop_current(&self, repo: &RepoName) -> Result<(RunId, Usage), HubError> {
+        self.change(|runner| runner.stop_current(repo))
+    }
+
+    /// Whether this run still has a process.
+    pub fn runs(&self, repo: &RepoName, run: &RunId) -> Result<bool, HubError> {
+        Ok(self.0.runner.runs(repo, run)?)
+    }
+
+    fn change<T>(
+        &self,
+        change: impl FnOnce(&Runner) -> Result<T, RunnerError>,
+    ) -> Result<T, HubError> {
+        let outcome = change(&self.0.runner);
+        self.refresh();
+        Ok(outcome?)
     }
 
     pub fn say(
@@ -223,7 +313,8 @@ impl Hub {
     }
 
     fn owner(&self) -> MutexGuard<'_, Owner> {
-        self.0.lock().expect("a change to the bus panicked")
+        let owner = self.0.owner.lock();
+        owner.expect("a change to the bus panicked")
     }
 }
 
@@ -234,10 +325,21 @@ impl Owner {
         }
         self.log.append(&facts)?;
         self.bus.apply(facts);
-        if let Some(views) = &self.views {
-            views.send_replace(Arc::new((self.show)(&self.bus)));
-        }
+        self.publish();
         Ok(())
+    }
+
+    /// Send the view, unless it looks like the last one.
+    fn publish(&self) {
+        let Some(views) = &self.views else { return };
+        let view = (self.show)(&self.bus, &self.runs);
+        views.send_if_modified(|last| {
+            let changed = **last != view;
+            if changed {
+                *last = Arc::new(view);
+            }
+            changed
+        });
     }
 }
 
@@ -247,10 +349,16 @@ mod tests {
     use attachment::ContentHash;
     use fact_log::MemoryLog;
     use file_store::{MemoryStorage, Storage};
+    use repos::Bytes;
+    use runner::{MemoryUnits, UnitsError, Why};
     use std::io;
 
     fn now() -> DateTime<Utc> {
         "2026-12-21T11:03:00Z".parse().unwrap()
+    }
+
+    fn no_repos() -> Runner {
+        Runner::new(Vec::new(), MemoryUnits::new(now))
     }
 
     fn open(log: impl Log + 'static) -> Hub {
@@ -258,7 +366,7 @@ mod tests {
     }
 
     fn open_with(log: impl Log + 'static, files: impl Storage + 'static) -> Hub {
-        Hub::open(log, FileStore::new(files), now, Utc).unwrap()
+        Hub::open(log, FileStore::new(files), now, Utc, no_repos()).unwrap()
     }
 
     fn file(contents: &str) -> File {
@@ -367,6 +475,7 @@ mod tests {
             FileStore::new(MemoryStorage::default()),
             move || *read.lock().unwrap(),
             Utc,
+            no_repos(),
         );
         let sessions = ["a", "b"].map(|id| Sender {
             id: id.parse().unwrap(),
@@ -462,7 +571,7 @@ mod tests {
         ));
         assert_eq!(log.read().unwrap(), [], "no fact without its file");
         for hub in [no_room_for_facts, no_room_for_files] {
-            assert_eq!(hub.subscribe().unwrap().borrow().waiting, []);
+            assert_eq!(hub.subscribe().unwrap().borrow().bus.waiting, []);
             assert!(hub.answer_to("1".parse().unwrap()).is_err());
         }
     }
@@ -497,5 +606,128 @@ mod tests {
         hub.close();
         assert!(views.has_changed().is_err());
         assert!(hub.subscribe().is_none());
+    }
+
+    fn name(name: &str) -> RepoName {
+        name.parse().unwrap()
+    }
+
+    fn repo(of: &str, memory: Bytes) -> Repo {
+        let dir = format!("/projects/{of}").into();
+        let name = name(of);
+        Repo { name, dir, memory }
+    }
+
+    /// A hub that manages ludwig and utsikt, and their units.
+    fn managing() -> (Hub, MemoryUnits) {
+        let units = MemoryUnits::new(now);
+        let repos = ["ludwig", "utsikt"].map(|n| repo(n, Bytes::gb(8)));
+        let runner = Runner::new(repos.into(), units.clone());
+        let files = FileStore::new(MemoryStorage::default());
+        let hub = Hub::open(MemoryLog::default(), files, now, Utc, runner);
+        (hub.unwrap(), units)
+    }
+
+    #[test]
+    fn the_log_and_the_runs_become_the_sample_view_of_the_contract() {
+        let read = |path: &str| {
+            let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+            std::fs::read_to_string(format!("{root}/{path}")).unwrap()
+        };
+        let sample: serde_json::Value =
+            serde_json::from_str(&read("page/web/tests/view.json")).unwrap();
+        let mut log = MemoryLog::default();
+        for file in ["bus/tests/old.jsonl", "bus/tests/new.jsonl"] {
+            let lines = read(file);
+            let facts = lines.lines().map(|line| Fact::from_line(line).unwrap());
+            log.append(&facts.collect::<Vec<_>>()).unwrap();
+        }
+
+        let clock = Arc::new(Mutex::new("2026-12-21T11:01:00Z".parse().unwrap()));
+        let units = MemoryUnits::new({
+            let clock = clock.clone();
+            move || *clock.lock().unwrap()
+        });
+        let repos = [("ludwig", 8), ("utsikt", 8), ("mdma", 16)];
+        let repos = repos.map(|(name, gb)| repo(name, Bytes::gb(gb)));
+        let hub = Hub::open(
+            log,
+            FileStore::new(MemoryStorage::default()),
+            now,
+            chrono::FixedOffset::east_opt(3600).unwrap(),
+            Runner::new(repos.into(), units.clone()),
+        )
+        .unwrap();
+        for name in [name("ludwig"), name("mdma")] {
+            hub.start(&name, Conversation::New).unwrap();
+        }
+        let usage = Usage {
+            memory: Bytes(1_290_000_000),
+            processes: 14,
+        };
+        units.uses(&name("ludwig"), usage);
+        *clock.lock().unwrap() = "2026-12-21T11:10:00Z".parse().unwrap();
+        units.end(&name("mdma"), Some(Why::OutOfMemory));
+        hub.refresh();
+
+        let view = hub.subscribe().unwrap().borrow().clone();
+        assert_eq!(serde_json::to_value(&*view).unwrap(), sample);
+    }
+
+    #[test]
+    fn a_look_at_what_runs_is_sent_only_if_something_shown_changed() {
+        let (hub, units) = managing();
+        let mut views = hub.subscribe().unwrap();
+        let mut changed = || {
+            let changed = views.has_changed().unwrap();
+            views.mark_unchanged();
+            changed
+        };
+        hub.refresh();
+        assert!(!changed());
+        hub.start(&name("utsikt"), Conversation::New).unwrap();
+        assert!(changed(), "a start shows at once");
+        let uses = |mb: u64| {
+            let memory = Bytes(mb << 20);
+            let processes = 5;
+            units.uses(&name("utsikt"), Usage { memory, processes });
+            hub.refresh();
+        };
+        uses(321);
+        assert!(changed());
+        uses(319);
+        assert!(!changed(), "it looks the same");
+        uses(400);
+        assert!(changed());
+        let (run, _) = hub.stop_current(&name("utsikt")).unwrap();
+        assert!(changed(), "a stop shows at once");
+        assert!(!hub.runs(&name("utsikt"), &run).unwrap());
+    }
+
+    #[test]
+    fn a_problem_is_shown_with_what_was_last_known_until_it_is_over() {
+        let (hub, units) = managing();
+        hub.start(&name("utsikt"), Conversation::New).unwrap();
+        let view = || hub.subscribe().unwrap().borrow().clone();
+        let before = view();
+        assert_eq!(before.problem, None);
+        units.fail(Some(UnitsError("no systemd".into())));
+        hub.refresh();
+        assert_eq!(view().problem.as_deref(), Some("no systemd"));
+        assert_eq!(view().managed, before.managed);
+        units.fail(None);
+        hub.refresh();
+        assert_eq!(view(), before);
+    }
+
+    #[test]
+    fn what_runs_is_no_fact() {
+        let log = MemoryLog::default();
+        let runner = Runner::new(vec![repo("utsikt", Bytes::gb(8))], MemoryUnits::new(now));
+        let files = FileStore::new(MemoryStorage::default());
+        let hub = Hub::open(log.clone(), files, now, Utc, runner).unwrap();
+        hub.start(&name("utsikt"), Conversation::New).unwrap();
+        hub.stop_current(&name("utsikt")).unwrap();
+        assert_eq!(log.read().unwrap(), []);
     }
 }

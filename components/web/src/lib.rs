@@ -20,9 +20,9 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bus::view::View;
 use bus::{MessageId, Refusal, RepoName};
-use hub::{Hub, HubError};
+use hub::{Hub, HubError, View};
+use runner::{Conversation, RunId, RunnerError};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio_stream::StreamExt;
@@ -50,6 +50,8 @@ pub fn router(hub: Hub, port: u16) -> Router {
         .route("/read", post(read))
         .route("/later", post(later))
         .route("/messages", post(message))
+        .route("/start", post(start))
+        .route("/stop", post(stop))
         .with_state(hub)
         .layer(middleware::from_fn_with_state(hosts, only_this_page))
 }
@@ -161,6 +163,18 @@ struct MessageRequest {
     text: String,
 }
 
+#[derive(Deserialize)]
+struct StartRequest {
+    repo: RepoName,
+    resume: bool,
+}
+
+#[derive(Deserialize)]
+struct StopRequest {
+    repo: RepoName,
+    run: RunId,
+}
+
 #[derive(Serialize)]
 struct ErrorResponse {
     error: String,
@@ -185,6 +199,22 @@ async fn message(State(hub): State<Hub>, body: Bytes) -> Response {
     .await
 }
 
+async fn start(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: StartRequest| {
+        let conversation = if r.resume {
+            Conversation::Latest
+        } else {
+            Conversation::New
+        };
+        hub.start(&r.repo, conversation)
+    })
+    .await
+}
+
+async fn stop(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: StopRequest| hub.stop(&r.repo, &r.run)).await
+}
+
 async fn record<R: DeserializeOwned + Send + 'static>(
     body: Bytes,
     act: impl FnOnce(R) -> Result<(), HubError> + Send + 'static,
@@ -199,7 +229,7 @@ async fn record<R: DeserializeOwned + Send + 'static>(
     }
 }
 
-/// Run what uses the disk, and turn its error into a response.
+/// Run what uses the disk or another program, and turn its error into a response.
 async fn on_blocking_thread<T: Send + 'static>(
     act: impl FnOnce() -> Result<T, HubError> + Send + 'static,
 ) -> Result<T, Response> {
@@ -224,6 +254,13 @@ fn status_of(error: &HubError) -> StatusCode {
                 StatusCode::NOT_FOUND
             }
             Refusal::AlreadyClosed(_) | Refusal::AlreadyTaken(_) => StatusCode::CONFLICT,
+        },
+        HubError::Runner(error) => match error {
+            RunnerError::NotManaged(_) => StatusCode::NOT_FOUND,
+            RunnerError::RunsAlready(_)
+            | RunnerError::NothingRuns(_)
+            | RunnerError::AnotherRuns(_) => StatusCode::CONFLICT,
+            RunnerError::Units(_) => StatusCode::INTERNAL_SERVER_ERROR,
         },
         HubError::Unfit(_) => StatusCode::BAD_REQUEST,
         HubError::Log(_) | HubError::Files(_) => StatusCode::INTERNAL_SERVER_ERROR,
