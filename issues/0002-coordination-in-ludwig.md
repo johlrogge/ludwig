@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # Move Ludwig's own coordination into Ludwig
@@ -16,9 +16,9 @@ Why it matters, from Joakim on 2026-12-21: he could no longer find the open ques
 - An approval is a fact: what was approved, by whom and when. An agent can check it with the CLI instead of trusting prose.
 - The plan for #3 (Claude Code hooks) is proposed, discussed and approved in Ludwig.
 
-## Proposed plan
+## Plan
 
-Three steps, each usable on its own.
+Three steps, each usable on its own. Step 1 was approved by Joakim on 2026-12-21.
 
 1. **Todo list and files.**
    - `ludwig ask "…" --file VISION.md` attaches files to a question. `ludwig show VISION.md "…"` asks Joakim to look at a file, without a question.
