@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "The one owner of the bus, its log and its files"
+description = "The one owner of the bus, its log and its files, and of what the page shows"
 
 [dependencies]
 attachment.workspace = true
@@ -12,8 +12,14 @@ bus.workspace = true
 chrono.workspace = true
 fact-log.workspace = true
 file-store.workspace = true
+repos.workspace = true
+runner.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

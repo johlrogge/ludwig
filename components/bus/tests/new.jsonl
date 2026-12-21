@@ -1,0 +1,8 @@
+["session-a",{"t":"Place","v":{"dir":"/home/nannette/projects/ludwig","repo":"ludwig"}},"2026-12-21T11:08:00Z","session","Assert"]
+["session-a",{"t":"Question","v":{"id":7,"text":"Can you use this view?","files":[{"name":"view.ts","kind":"text","hash":"b18602a5751734a715f91ec2df5207f8101490b226b0a5f09f994b1c7f654657"}],"to":"mdma"}},"2026-12-21T11:08:00Z","session","Assert"]
+["session-b",{"t":"Place","v":{"dir":"/home/nannette/projects/mdma","repo":"mdma"}},"2026-12-21T11:08:00Z","session","Assert"]
+["session-b",{"t":"Taken","v":{"message":7}},"2026-12-21T11:08:00Z","session","Assert"]
+["session-b",{"t":"Question","v":{"id":8,"text":"Which version runs?","files":[],"to":"ludwig"}},"2026-12-21T11:09:00Z","session","Assert"]
+[{"repo":"utsikt"},{"t":"Message","v":{"id":9,"text":"Start with the README"}},"2026-12-21T11:10:00Z","operator","Assert"]
+["session-a",{"t":"Taken","v":{"message":8}},"2026-12-21T11:10:00Z","session","Assert"]
+["session-a",{"t":"Reply","v":{"item":8,"text":"0.1.0"}},"2026-12-21T11:11:00Z","session","Assert"]
