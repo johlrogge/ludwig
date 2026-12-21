@@ -181,7 +181,7 @@ A and B can run in parallel once the types are agreed, and so can C and D.
 - The internet works. The page on 5839 and the X server's abstract sockets are out of reach. Files keep their owner.
 - `devenv shell` from an empty home through the Nix guard took about 6 s, with everything in the store already. Nix says `trusted: false`. `just check` and `just test`, a commit and `git worktree add` work.
 - `socat` splits the command it runs by its own rules: the guard has to be a script or a program of its own.
-- Claude Code starts and shows its welcome screen. The login is still to be tried, in utsikt's lasting home.
+- Claude Code runs. Joakim logged in once, by opening the address in his own browser and pasting the code back. After a full stop, a fresh start in the same home answered a question without a new login. Not tried: whether the login still holds after days, when it has to renew itself.
 
 **Before slice 2** (add `passt` to `devenv.nix`)
 
