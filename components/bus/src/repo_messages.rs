@@ -89,11 +89,19 @@ impl RepoMessage {
         })
     }
 
+    /// Whether the receiving repo still owes a reply.
+    fn awaits_repo(&self) -> bool {
+        self.reply.is_none() && (self.is_question() || self.from == Author::Operator)
+    }
+
     fn incoming(&self, id: MessageId) -> Incoming {
-        let wants = match &self.reply {
-            _ if !self.is_question() => Wants::Nothing,
-            None => Wants::Answer,
-            Some(reply) => Wants::Answered(reply.text.clone()),
+        let wants = match (&self.from, &self.reply) {
+            (Author::Operator, None) => Wants::Reply,
+            (Author::Session { question: true, .. }, None) => Wants::Answer,
+            (Author::Session { question: true, .. }, Some(reply)) => {
+                Wants::Answered(reply.text.clone())
+            }
+            (Author::Operator, Some(_)) | (Author::Session { .. }, _) => Wants::Nothing,
         };
         Incoming {
             id,
@@ -124,7 +132,9 @@ pub enum Wants {
     Answer,
     /// It is a question that the operator answered before the repo got it.
     Answered(String),
-    /// It isn't a question.
+    /// It is from the operator, who wants to hear when it is acted on.
+    Reply,
+    /// It is a status, or it has its reply.
     Nothing,
 }
 
@@ -203,9 +213,10 @@ impl Bus {
         incoming(&self.repo_messages, repo, |message| !message.taken)
     }
 
-    /// The questions to a repo that were taken but not answered, oldest first.
+    /// What a repo took but still has to answer, oldest first: questions, and messages
+    /// from the operator.
     pub fn unanswered(&self, repo: &RepoName) -> impl Iterator<Item = Incoming> {
-        incoming(&self.repo_messages, repo, |m| m.taken && m.is_open())
+        incoming(&self.repo_messages, repo, |m| m.taken && m.awaits_repo())
     }
 
     /// The repos that were ever heard from, most recent first.
@@ -318,11 +329,20 @@ mod tests {
         bus.takes("b", status);
         bus.takes("b", message);
         assert_eq!(bus.untaken_ids("b"), []);
-        assert_eq!(bus.unanswered_ids("b"), [question], "nothing else asks");
+        assert_eq!(
+            bus.unanswered_ids("b"),
+            [question, message],
+            "a status asks nothing"
+        );
         assert_eq!(bus.untaken_ids("a"), [elsewhere]);
 
         bus.apply(
             bus.reply_from(&of("b"), question, "80".into(), at(2))
+                .unwrap(),
+        );
+        assert_eq!(bus.unanswered_ids("b"), [message]);
+        bus.apply(
+            bus.reply_from(&of("b"), message, "Done".into(), at(2))
                 .unwrap(),
         );
         assert_eq!(bus.unanswered_ids("b"), []);

@@ -6,6 +6,7 @@
 mod fact;
 mod repo;
 mod repo_messages;
+pub mod text;
 pub mod view;
 
 use std::collections::BTreeMap;
@@ -91,7 +92,8 @@ struct Session {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Place {
     dir: String,
-    /// `None` only for an old fact about a directory that can't name a repo, such as `/`.
+    /// `None` if all we have is a directory from an old fact. That may be a worktree or a
+    /// subdirectory, so it names the session but no repo.
     repo: Option<RepoName>,
 }
 
@@ -567,8 +569,8 @@ impl Bus {
 fn place_of(value: &Value) -> Option<Place> {
     match value {
         Value::Directory(dir) => Some(Place {
-            repo: view::last_part(dir).parse().ok(),
             dir: dir.clone(),
+            repo: None,
         }),
         Value::Place { dir, repo } => Some(Place {
             dir: dir.clone(),

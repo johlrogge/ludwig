@@ -48,7 +48,7 @@ pub enum Request {
         sender: Sender,
         message: MessageId,
     },
-    /// The questions to the repo that were taken but not answered.
+    /// What the repo took but still has to answer.
     Unanswered(RepoName),
     Reply {
         sender: Sender,

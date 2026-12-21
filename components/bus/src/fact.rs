@@ -23,7 +23,7 @@ pub enum Subject {
 #[serde(tag = "t", content = "v")]
 pub enum Value {
     /// The directory the session works in, from before repos had names of their own.
-    /// Still read, no longer written: the repo is named after the directory.
+    /// Still read, no longer written: the session is named after the directory.
     Directory(String),
     /// Where the session works.
     Place { dir: String, repo: RepoName },

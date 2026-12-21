@@ -215,14 +215,14 @@ fn link(item: MessageId, n: usize, file: &Attachment) -> FileLink {
     }
 }
 
-/// A session is named after its repo.
+/// A session is named after its repo, or its directory if the repo isn't known.
 fn name(place: &Place) -> String {
     let repo = place.repo.as_ref().map(ToString::to_string);
     repo.unwrap_or_else(|| last_part(&place.dir).to_owned())
 }
 
 /// The last part of a directory; `/` has none and is its own name.
-pub(crate) fn last_part(dir: &str) -> &str {
+fn last_part(dir: &str) -> &str {
     dir.trim_end_matches('/')
         .rsplit('/')
         .next()
@@ -255,6 +255,7 @@ mod tests {
 
     /// What came after, in the same format as the log file.
     const NEW_LOG: &str = r#"
+["session-a",{"t":"Place","v":{"dir":"/home/nannette/projects/ludwig","repo":"ludwig"}},"2026-12-21T11:08:00Z","session","Assert"]
 ["session-a",{"t":"Question","v":{"id":7,"text":"Can you use this view?","files":[{"name":"view.ts","kind":"text","hash":"b18602a5751734a715f91ec2df5207f8101490b226b0a5f09f994b1c7f654657"}],"to":"mdma"}},"2026-12-21T11:08:00Z","session","Assert"]
 ["session-b",{"t":"Place","v":{"dir":"/home/nannette/projects/mdma","repo":"mdma"}},"2026-12-21T11:08:00Z","session","Assert"]
 ["session-b",{"t":"Taken","v":{"message":7}},"2026-12-21T11:08:00Z","session","Assert"]
@@ -387,10 +388,7 @@ mod tests {
                     }
                 ],
                 "messages": [],
-                "repos": [
-                    "mdma",
-                    "ludwig"
-                ]
+                "repos": []
             })
         );
     }
@@ -450,6 +448,19 @@ mod tests {
         let waiting: Vec<String> = view.waiting.iter().map(|i| i.id.to_string()).collect();
         assert_eq!(waiting, ["3", "4", "5"]);
         assert_eq!(view.sessions[0].waiting, 1);
+    }
+
+    #[test]
+    fn a_directory_from_an_old_log_is_no_repo_until_a_session_says_so() {
+        let mut bus = Bus::replay(facts());
+        let sender = crate::Sender {
+            id: "session-a".parse().unwrap(),
+            dir: "/home/nannette/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
+        };
+        let now = "2026-12-21T11:09:00Z".parse().unwrap();
+        bus.apply(bus.arrive(&sender, now));
+        assert_eq!(bus.view(&Utc).repos, [sender.repo]);
     }
 
     #[test]

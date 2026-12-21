@@ -105,7 +105,7 @@ impl Client {
         done(self.request(&Request::Take { sender, message })?)
     }
 
-    /// The questions to the repo that were taken but not answered.
+    /// What the repo took but still has to answer.
     pub fn unanswered(&self, repo: RepoName) -> Result<Inbox, ClientError> {
         inbox(self.request(&Request::Unanswered(repo))?)
     }

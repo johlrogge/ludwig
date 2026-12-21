@@ -155,7 +155,7 @@ impl Hub {
         self.settle(|bus, now| bus.take(sender, message, now))
     }
 
-    /// The questions to a repo that were taken but not answered, oldest first.
+    /// What a repo took but still has to answer, oldest first.
     pub fn unanswered(&self, repo: &RepoName) -> Vec<Incoming> {
         self.owner().bus.unanswered(repo).collect()
     }
