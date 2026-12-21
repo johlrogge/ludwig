@@ -1,0 +1,16 @@
+---
+status: open
+---
+
+# Tie up the loose ends of started sessions
+
+From the second review of slice 1 of #10 (start sessions from Ludwig). None of it shows in normal use.
+
+- **A running session that can't be fully read can't be stopped.** Reading its memory use, start time and limit is a condition for "running", and stopping goes through that. Changing the unit's limit to `infinity` by hand is enough. Let a stop depend only on the unit's state and run id, and make use and limit optional. First of these to fix.
+- "Left behind" has no way out in Ludwig, and doesn't name the unit to look for.
+- `.asked` stays when a stop had no effect. If that session crashes later, it shows as stopped.
+- A panic while looking at the runs ends the looks for good, and the page keeps old states without marking them.
+- A session that is off the list and crashes vanishes without its reason.
+- One start that hangs delays the starts and stops of all repos.
+- The daemon doesn't start without both `HOME` and `XDG_CONFIG_HOME`.
+- Not tried for real: the 20 GB limit for all sessions together, waiting overnight, and Claude Code itself through the finished code.
