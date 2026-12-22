@@ -76,6 +76,7 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Ask;
     use crate::{Door, Fact, Sender, Speaker, Value};
     use chrono::{DateTime, TimeZone, Utc};
 
@@ -124,9 +125,17 @@ mod tests {
     fn what_names_an_issue_is_for_the_operator_until_it_is_closed() {
         let mut bus = Bus::default();
         let a = of("a");
-        let question = bus.sent(bus.ask(&a, None, "?".into(), vec![], issue("13"), at(0)));
+        let question = bus.sent(bus.ask(
+            &a,
+            Ask {
+                issue: issue("13"),
+                ..Ask::new(None, "?")
+            },
+            vec![],
+            at(0),
+        ));
         bus.sent(bus.say(&a, None, "Building".into(), issue("13"), at(0)));
-        bus.sent(bus.ask(&a, None, "Other?".into(), vec![], None, at(0)));
+        bus.sent(bus.ask(&a, Ask::new(None, "Other?"), vec![], at(0)));
         assert_eq!(thread(&bus, "a", "13").for_you, 1, "a status is no item");
         assert_eq!(
             thread(&bus, "b", "13").for_you,
@@ -147,7 +156,15 @@ mod tests {
     fn a_repo_waits_for_another_until_its_question_is_answered() {
         let mut bus = Bus::default();
         let to = Some(repo("utsikt"));
-        let ask = bus.ask(&of("a"), to.clone(), "?".into(), vec![], issue("8"), at(0));
+        let ask = bus.ask(
+            &of("a"),
+            Ask {
+                issue: issue("8"),
+                ..Ask::new(to.clone(), "?")
+            },
+            vec![],
+            at(0),
+        );
         let question = bus.sent(ask);
         bus.sent(bus.say(&of("a"), to, "Hi".into(), issue("8"), at(0)));
         let waits = |bus: &Bus| {

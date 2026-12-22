@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use attachment::File;
-use bus::{Answer, Incoming, MessageId, RepoName, Sender};
+use bus::{Answer, Ask, Incoming, MessageId, RepoName, Sender};
 use issue::IssueNumber;
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
@@ -70,20 +70,20 @@ impl Client {
     }
 
     /// To the operator, unless `to` names a repo.
-    pub fn ask(
-        &self,
-        sender: Sender,
-        to: Option<RepoName>,
-        text: String,
-        files: Vec<File>,
-        issue: Option<IssueNumber>,
-    ) -> Result<Sent, ClientError> {
+    pub fn ask(&self, sender: Sender, ask: Ask, files: Vec<File>) -> Result<Sent, ClientError> {
+        let Ask {
+            to,
+            text,
+            issue,
+            options,
+        } = ask;
         let to_repo = to.is_some();
         let request = Request::Ask {
             to,
             text,
             files,
             issue,
+            options: options.into_vec(),
         };
         sent(to_repo, self.request(sender, request)?)
     }

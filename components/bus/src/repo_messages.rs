@@ -281,6 +281,7 @@ fn incoming(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Ask;
     use crate::{Door, Sender};
     use attachment::{ContentHash, FileKind};
     use chrono::TimeZone;
@@ -315,7 +316,7 @@ mod tests {
     impl Bus {
         fn asks(&mut self, from: &str, to: &str) -> MessageId {
             let to = Some(repo(to));
-            self.sent(self.ask(&of(from), to, "Which port?".into(), vec![], None, at(0)))
+            self.sent(self.ask(&of(from), Ask::new(to, "Which port?"), vec![], at(0)))
         }
 
         fn says(&mut self, from: &str, to: &str) -> MessageId {
@@ -502,7 +503,7 @@ mod tests {
         let (question, status, message) = (bus.asks("a", "b"), bus.says("a", "b"), bus.writes("b"));
         let b = of("b");
         let to_operator = [
-            bus.sent(bus.ask(&b, None, "Merge?".into(), vec![], None, at(0))),
+            bus.sent(bus.ask(&b, Ask::new(None, "Merge?"), vec![], at(0))),
             bus.sent(bus.say(&b, None, "Building".into(), None, at(0))),
         ];
         let unknown = to_operator[1].next();
@@ -556,16 +557,9 @@ mod tests {
     fn what_came_through_a_repos_own_door_is_proven() {
         for (speaks, proven) in [(started as fn(&str) -> Speaker, true), (of, false)] {
             let mut bus = Bus::default();
-            let ask = bus.ask(
-                &speaks("a"),
-                Some(repo("b")),
-                "?".into(),
-                vec![],
-                None,
-                at(0),
-            );
+            let ask = bus.ask(&speaks("a"), Ask::new(Some(repo("b")), "?"), vec![], at(0));
             let to_repo = bus.sent(ask);
-            bus.sent(bus.ask(&speaks("a"), None, "?".into(), vec![], None, at(0)));
+            bus.sent(bus.ask(&speaks("a"), Ask::new(None, "?"), vec![], at(0)));
             assert_eq!(bus.untaken(&of("b")).next().unwrap().proven, proven);
             bus.apply(
                 bus.reply_from(&speaks("b"), to_repo, "80".into(), at(1))
@@ -598,7 +592,7 @@ mod tests {
     #[test]
     fn a_claim_does_not_rename_what_is_proven() {
         let mut bus = Bus::default();
-        let question = bus.sent(bus.ask(&started("a"), None, "?".into(), vec![], None, at(0)));
+        let question = bus.sent(bus.ask(&started("a"), Ask::new(None, "?"), vec![], at(0)));
         let posing = through(&Door::Shared, "a", "c");
         bus.apply(bus.arrive(&posing, at(1)));
         let item = &bus.view(&Utc).waiting[0];
@@ -610,7 +604,7 @@ mod tests {
     #[test]
     fn an_answer_is_for_the_repo_that_asked() {
         let mut bus = Bus::default();
-        let to_operator = bus.sent(bus.ask(&of("a"), None, "?".into(), vec![], None, at(0)));
+        let to_operator = bus.sent(bus.ask(&of("a"), Ask::new(None, "?"), vec![], at(0)));
         for item in [bus.asks("a", "b"), to_operator] {
             for other in ["b", "c"] {
                 let refused = Refusal::NotFrom {
@@ -634,7 +628,7 @@ mod tests {
         };
         let mut ask = |to| {
             let files = vec![file.clone()];
-            bus.sent(bus.ask(&of("a"), to, "?".into(), files, None, at(0)))
+            bus.sent(bus.ask(&of("a"), Ask::new(to, "?"), files, at(0)))
         };
         let (to_repo, to_operator) = (ask(Some(repo("b"))), ask(None));
         for (by, item, allowed) in [

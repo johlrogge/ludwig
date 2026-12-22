@@ -481,12 +481,10 @@ fn a_repo_listens_while_a_session_of_it_waits_for_its_next_message() {
 fn a_repo_asks_while_a_session_of_it_waits_for_the_answer() {
     let overview = Overview::new();
     let session = overview.door("a");
-    let question = overview.hub.ask(&session, None, "?".into(), vec![], None);
+    let question = overview.hub.ask(&session, Ask::new(None, "?"), vec![]);
     let question = question.unwrap();
     let to_repo = Some(name("utsikt"));
-    let other = overview
-        .hub
-        .ask(&session, to_repo, "?".into(), vec![], None);
+    let other = overview.hub.ask(&session, Ask::new(to_repo, "?"), vec![]);
     let other = other.unwrap();
     assert_eq!(overview.deck().asking, []);
     for item in [question, other] {

@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ::sessions::{SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
-use bus::{Answer, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
+use bus::{Answer, Ask, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
@@ -389,14 +389,10 @@ impl Hub {
     pub fn ask(
         &self,
         speaker: &Speaker,
-        to: Option<RepoName>,
-        text: String,
+        ask: Ask,
         files: Vec<File>,
-        issue: Option<IssueNumber>,
     ) -> Result<MessageId, HubError> {
-        self.send(files, |bus, files, now| {
-            bus.ask(speaker, to, text, files, issue, now)
-        })
+        self.send(files, |bus, files, now| bus.ask(speaker, ask, files, now))
     }
 
     pub fn show(
@@ -766,7 +762,7 @@ mod tests {
     fn everything_survives_a_restart() {
         let (log, files) = (MemoryLog::default(), MemoryStorage::default());
         let hub = open_with(log.clone(), files.clone());
-        let ask = |text: &str| hub.ask(&sender(), None, text.into(), vec![], None).unwrap();
+        let ask = |text: &str| hub.ask(&sender(), Ask::new(None, text), vec![]).unwrap();
         let (answered, put_off) = (ask("Which port?"), ask("Merge?"));
         hub.reply(answered, "5839".into()).unwrap();
         hub.later(put_off, true).unwrap();
@@ -813,7 +809,7 @@ mod tests {
         hub.say(&sender(), None, "Building".into(), None).unwrap();
         assert!(changed());
         let question = hub
-            .ask(&sender(), None, "Merge?".into(), vec![], None)
+            .ask(&sender(), Ask::new(None, "Merge?"), vec![])
             .unwrap();
         assert!(changed());
         hub.later(question, true).unwrap();
@@ -885,7 +881,7 @@ mod tests {
         let (hub, [a, b], _) = two_sessions(log.clone());
         let ask = |text: &str| {
             let to = Some(a.repo().clone());
-            hub.ask(&b, to, text.into(), vec![], None).unwrap()
+            hub.ask(&b, Ask::new(to, text), vec![]).unwrap()
         };
         let (taken, handed_out) = (ask("One?"), ask("Two?"));
         hub.next_message(&a).unwrap();
@@ -914,10 +910,8 @@ mod tests {
         let files = vec![file("one"), file("two")];
         let ask = hub.ask(
             &sender(),
-            Some(name("utsikt")),
-            "?".into(),
+            Ask::new(Some(name("utsikt")), "?"),
             files.clone(),
-            None,
         );
         let id = ask.unwrap();
         assert_eq!(hub.files(&sender(), id).unwrap(), files);
@@ -960,7 +954,7 @@ mod tests {
         let log = MemoryLog::default();
         let no_room_for_facts = open(FullLog);
         let no_room_for_files = open_with(log.clone(), FullStorage);
-        let ask = |hub: &Hub| hub.ask(&sender(), None, "Merge?".into(), vec![file("one")], None);
+        let ask = |hub: &Hub| hub.ask(&sender(), Ask::new(None, "Merge?"), vec![file("one")]);
         assert!(matches!(
             ask(&no_room_for_facts),
             Err(HubError::Log(LogError::Broken))
@@ -980,7 +974,7 @@ mod tests {
     fn a_refused_message_stores_no_files() {
         let files = MemoryStorage::default();
         let hub = open_with(MemoryLog::default(), files.clone());
-        let refused = hub.ask(&sender(), None, " ".into(), vec![file("one")], None);
+        let refused = hub.ask(&sender(), Ask::new(None, " "), vec![file("one")]);
         assert!(matches!(
             refused,
             Err(HubError::Refused(Refusal::EmptyText))
@@ -1167,7 +1161,7 @@ mod tests {
     }
 
     /// In the sample, the question 3 to the operator and the question 7 to mdma are about
-    /// ludwig's #13.
+    /// ludwig's #13, and the question 3 offers two answers.
     fn about_the_overview(fact: Fact) -> Fact {
         let (subject, value, at, source, operation) = fact.into_parts();
         let value = match value {
@@ -1177,13 +1171,19 @@ mod tests {
                 files,
                 to,
                 issue: None,
-            } if ["3", "7"].contains(&&*id.to_string()) => bus::Value::Question {
-                id,
-                text,
-                files,
-                to,
-                issue: Some("13".parse().unwrap()),
-            },
+                options,
+            } if ["3", "7"].contains(&&*id.to_string()) => {
+                let offered = ["Yes", "Not yet"].map(str::to_owned).into();
+                let offered = bus::Options::new(offered).unwrap();
+                bus::Value::Question {
+                    id,
+                    text,
+                    files,
+                    issue: Some("13".parse().unwrap()),
+                    options: if to.is_none() { offered } else { options },
+                    to,
+                }
+            }
             value => value,
         };
         Fact::new(subject, value, at, source, operation)
@@ -1329,7 +1329,7 @@ mod tests {
             scope.spawn(|| hub.refresh());
             was_asked.recv().unwrap();
             let question = hub
-                .ask(&sender(), None, "Merge?".into(), vec![], None)
+                .ask(&sender(), Ask::new(None, "Merge?"), vec![])
                 .unwrap();
             hub.reply(question, "Yes".into()).unwrap();
             assert!(hub.next_message(&sender()).is_none());

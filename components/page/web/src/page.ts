@@ -341,23 +341,27 @@ function waiting(state: State, { waiting }: Data): View<Action> {
 }
 
 function waitingItem(item: Item, work: Work): View<Action> {
-  const { id, session, proven, at, kind } = item;
+  const { id, session, proven, at, kind, options } = item;
   const { box, acts } = KINDS[kind];
   return h(
     "article",
     { key: id, class: "item" },
     byline(sender(session, proven), at),
     h("div", { id: `item-${id}`, class: "content" }, content(item)),
-    answerBox(id, box, acts, work),
+    answerBox(id, box, acts, work, options),
   );
 }
 
-/** The box and buttons for the item whose content has the id `item-<id>`. */
+/**
+ * The box and buttons for the item whose content has the id `item-<id>`, with a button
+ * for each answer it offers.
+ */
 function answerBox(
   id: number,
   label: string,
   acts: readonly LabelledAct[],
   work: Work,
+  options: readonly string[] = [],
 ): View<Action>[] {
   return [
     h("label", { for: `reply-${id}` }, label),
@@ -370,6 +374,7 @@ function answerBox(
       readonly: isBusy(work),
       on: { input: draft, keydown: replyOnCtrlEnter },
     }),
+    ...(options.length === 0 ? [] : [optionButtons(id, options, work)]),
     h(
       "div",
       { class: "acts" },
@@ -378,6 +383,32 @@ function answerBox(
     ),
     ...failure(work),
   ];
+}
+
+/** One button for each answer a question offers; a click answers with its text. */
+function optionButtons(
+  item: number,
+  options: readonly string[],
+  work: Work,
+): View<Action> {
+  return h(
+    "div",
+    { class: "options" },
+    options.map((text, n) =>
+      h(
+        "button",
+        {
+          key: `option-${n}`,
+          class: "option",
+          type: "button",
+          "aria-describedby": `item-${item}`,
+          disabled: isBusy(work),
+          on: { click: { type: "choose", item, text } },
+        },
+        text,
+      )
+    ),
+  );
 }
 
 function write(outgoing: Outgoing, { repos }: Data): View<Action> {

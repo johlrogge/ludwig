@@ -77,6 +77,8 @@ pub struct OpenItem {
     pub proven: bool,
     /// An issue of the repo it is from.
     pub issue: Option<IssueNumber>,
+    /// The answers a question offers, as the session wrote them; none for a document.
+    pub options: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -168,6 +170,7 @@ where
                 item: item(*id, message, message.at),
                 proven: message.proven,
                 issue: message.issue,
+                options: message.kind.options().to_vec(),
             })
             .collect()
     };
@@ -339,6 +342,7 @@ mod tests {
                         "session": "ludwig",
                         "proven": false,
                         "issue": null,
+                        "options": [],
                         "at": "21 Dec 12:03",
                         "text": "Is this the right vision?",
                         "files": [
@@ -355,6 +359,7 @@ mod tests {
                         "session": "ludwig",
                         "proven": false,
                         "issue": null,
+                        "options": [],
                         "at": "21 Dec 12:05",
                         "text": "",
                         "files": [
@@ -373,6 +378,7 @@ mod tests {
                         "session": "mdma",
                         "proven": false,
                         "issue": null,
+                        "options": [],
                         "at": "21 Dec 12:04",
                         "text": "Which port?",
                         "files": []
@@ -537,6 +543,36 @@ mod tests {
                 ("utsikt", dir)
             );
         }
+    }
+
+    #[test]
+    fn the_answers_a_question_offers_go_through_the_log_to_the_view() {
+        let speaker = believed(crate::Sender {
+            id: "a".parse().unwrap(),
+            dir: "/projects/a".into(),
+            repo: "a".parse().unwrap(),
+        });
+        let options = vec!["Yes".to_owned(), "<b>No</b>".to_owned()];
+        let ask = crate::Ask {
+            options: crate::Options::new(options.clone()).unwrap(),
+            ..crate::Ask::new(None, "Merge?")
+        };
+        let now = "2026-12-21T11:09:00Z".parse().unwrap();
+        let (_, facts) = Bus::default().ask(&speaker, ask, vec![], now).unwrap();
+        let lines: Vec<String> = facts.iter().map(|f| f.to_line().unwrap()).collect();
+        let question = lines.last().unwrap();
+        assert!(
+            question.contains(r#""options":["Yes","<b>No</b>"]"#),
+            "{question}"
+        );
+        let read = lines.iter().map(|line| Fact::from_line(line).unwrap());
+        let view = Bus::replay(read).view(&Utc);
+        assert_eq!(view.waiting[0].options, options);
+
+        let ask = crate::Ask::new(None, "?");
+        let (_, facts) = Bus::default().ask(&speaker, ask, vec![], now).unwrap();
+        let line = facts.last().unwrap().to_line().unwrap();
+        assert!(!line.contains("options"), "{line}");
     }
 
     #[test]
