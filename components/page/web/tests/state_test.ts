@@ -5,6 +5,7 @@ import {
   type Action,
   handingOf,
   init,
+  isOpened,
   type Request,
   type RunAct,
   runWorkOn,
@@ -707,4 +708,21 @@ Deno.test("each card has its own attempt", () => {
     handingOf(state, { repo: "ludwig", issue: 20 })?.phase,
     "sending",
   );
+});
+
+Deno.test("a card is closed until opened, by repo and number, across views", () => {
+  const card = (repo: string, issue: number) => ({ repo, issue });
+  const opened = (repo: string, issue: number, open: boolean): Action => ({
+    type: "opened",
+    card: card(repo, issue),
+    open,
+  });
+  assert.ok(!isOpened(after(arrived), card("beacon", 1)));
+  const state = after(arrived, opened("beacon", 1, true), arrived);
+  assert.ok(isOpened(state, card("beacon", 1)));
+  assert.ok(!isOpened(state, card("ludwig", 1)));
+  assert.ok(!isOpened(state, card("beacon", 2)));
+  const closed = update(state, opened("beacon", 1, false));
+  assert.deepEqual(closed.effects, []);
+  assert.ok(!isOpened(closed.state, card("beacon", 1)));
 });
