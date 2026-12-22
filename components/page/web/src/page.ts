@@ -266,7 +266,7 @@ const STAGES: Readonly<Record<Stage["state"], string>> = {
   doing: "Doing",
   handed: "Handed",
   next: "Next",
-  waiting: "Waiting",
+  waiting: "Blocked by needs",
 };
 
 function cardOf(
@@ -319,7 +319,7 @@ function cardOf(
       needs.length === 0 ? null : h(
         "p",
         { class: "needs" },
-        `Waits for ${needs.map(needOf).join(", ")}`,
+        `Needs ${needs.map(needOf).join(", ")}`,
       ),
       holdsUp.length === 0 ? null : h(
         "p",
@@ -332,7 +332,7 @@ function cardOf(
       waitsFor.length === 0 ? null : h(
         "p",
         { class: "count" },
-        `Waits for ${waitsFor.map((repo) => `repo ${repo}`).join(", ")}`,
+        `Asked ${waitsFor.join(", ")}, no answer yet`,
       ),
     ),
     failure({ attempt }),
@@ -354,7 +354,7 @@ function cardOf(
   );
 }
 
-/** "ludwig #30 Secrets (open)"; an unknown one has no title. */
+/** "ludwig #30 Secrets (open)"; an unknown one has no title. The one place that says it. */
 function needOf({ repo, number, title, state }: Need): string {
   return `${repo} #${number}${title === null ? "" : ` ${title}`} (${state})`;
 }

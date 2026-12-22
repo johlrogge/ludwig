@@ -747,9 +747,9 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "BLOCKED: The sandbox has no network, so the probe can't run",
         "#13 Overview of decks and cards",
         "Waiting for you: 1",
-        "Waits for repo mdma",
+        "Asked mdma, no answer yet",
         "#20 Measure sessions opened by hand",
-        "Waits for ludwig #1 Kick bike bus (done)",
+        "Needs ludwig #1 Kick bike bus (done)",
       ],
       buttons: ["Work on this"],
     },
@@ -783,7 +783,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "Not taken yet",
         "Holds up beacon #3 Show the battery",
         "#3 Show the battery",
-        "Waits for beacon #2 Read the sensors (open), utsikt #8 Typed events (open), mdma #4 (unknown)",
+        "Needs beacon #2 Read the sensors (open), utsikt #8 Typed events (open), mdma #4 (unknown)",
       ],
       buttons: ["Work on this"],
     },
@@ -799,7 +799,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
   const beacon = section(root, "overview").all("li").slice(-3);
   assert.deepEqual(
     beacon.map((card) => card.all("span")[0]!.text),
-    ["Doing", "Handed", "Waiting"],
+    ["Doing", "Handed", "Blocked by needs"],
   );
 });
 
@@ -865,7 +865,7 @@ Deno.test("each deck is named by its repo, and each button by its card", () => {
 
 /** What beacon's #3 waits for in the sample. */
 const WAITS =
-  "Waits for beacon #2 Read the sensors (open), utsikt #8 Typed events (open), mdma #4 (unknown)";
+  "Needs beacon #2 Read the sensors (open), utsikt #8 Typed events (open), mdma #4 (unknown)";
 
 Deno.test("work on this sends the card, and waits until the view shows it handed", () => {
   const { root, effects, dispatch } = open(arrived());
@@ -972,7 +972,7 @@ Deno.test("a card opens to show its text as it is, and stays open", () => {
     "BLOCKED: The sandbox has no network, so the probe can't run",
     "#13 Overview of decks and cards",
     "Waiting for you: 1",
-    "Waits for repo mdma",
+    "Asked mdma, no answer yet",
   ]);
 
   // What the browser does when the user opens it, by a click or the keyboard.
@@ -1067,11 +1067,11 @@ Deno.test("what a card waits for and holds up is text, and a cycle is marked", (
   assert.deepEqual(texts(linesIn(card)), [
     "#3 Show the battery",
     "In a cycle: it waits for itself",
-    "Waits for beacon #3 <b>Show</b> (open)",
+    "Needs beacon #3 <b>Show</b> (open)",
     "Holds up beacon #3 <b>Show</b>",
   ]);
   assert.deepEqual(card.all("b"), []);
-  assert.equal(card.all("span")[0]!.text, "Waiting");
+  assert.equal(card.all("span")[0]!.text, "Blocked by needs");
   const work = card.all("button")[0]!;
   assert.equal(work.text, "Work on this", "it can be handed");
   assert.ok(!isDisabled(work));
