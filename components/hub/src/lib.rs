@@ -8,9 +8,11 @@
 
 mod calls;
 mod decks;
+mod errands;
 mod graph;
 mod issues;
 mod progress;
+mod run;
 mod runs;
 mod sessions;
 mod view;
@@ -35,11 +37,15 @@ use tokio::sync::{Notify, watch};
 use calls::Calls;
 pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
 use decks::{Sources, presence};
+use errands::Errands;
+pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
 use graph::Graph;
 pub use graph::{HeldUp, Need, NeedState};
 use issues::Shelves;
 use progress::Progress;
 pub use progress::{DoingError, LONGEST_DOING, check_doing};
+use run::Doers;
+pub use run::{Job, RunError, on_a_thread};
 use runs::Runs;
 use sessions::Activities;
 pub use sessions::{Activity, Session};
@@ -75,6 +81,8 @@ pub enum HubError {
     Pair(#[from] PairError),
     #[error(transparent)]
     Device(#[from] UnknownDevice),
+    #[error(transparent)]
+    Run(#[from] RunError),
 }
 
 /// Why an issue was not handed to its repo.
@@ -120,6 +128,9 @@ struct Shared {
     looking_at_issues: Mutex<()>,
     /// Tells every look that waits of a new subscriber.
     visits: Notify,
+    /// What runs the commands that sessions ask for, and fetches their secrets: outside
+    /// the owner's lock, since a run takes its time.
+    doers: Doers,
 }
 
 /// Which looks count: those that began since the last time that one was given up.
@@ -149,6 +160,7 @@ struct Owner {
     calls: Calls,
     progress: Progress,
     devices: Devices,
+    errands: Errands,
     /// What is wrong with the page's door on the network now.
     network: Option<String>,
     /// The pairing code that can be used now. Never in the view, never stored.
@@ -189,6 +201,7 @@ impl Hub {
             .iter()
             .filter_map(bus::device_fact)
             .for_each(|fact| devices.apply(fact));
+        let errands = Errands::replay(&facts);
         let mut owner = Owner {
             bus: Bus::replay(facts),
             log: Box::new(log),
@@ -204,6 +217,7 @@ impl Hub {
             calls: Calls::default(),
             progress: Progress::default(),
             devices,
+            errands,
             network: None,
             pairing: Pairing::new(OsRandom),
             random: Box::new(OsRandom),
@@ -221,6 +235,7 @@ impl Hub {
             issue_files: Box::new(issues),
             looking_at_issues: Mutex::new(()),
             visits: Notify::new(),
+            doers: Doers::default(),
         })))
     }
 
@@ -791,6 +806,7 @@ impl Owner {
         for fact in facts.iter().filter_map(bus::device_fact) {
             self.devices.apply(fact);
         }
+        facts.iter().for_each(|fact| self.errands.apply(fact));
         self.bus.apply(facts);
         self.publish();
         Ok(())
@@ -814,6 +830,7 @@ impl Owner {
             calls: &self.calls,
             progress: &self.progress,
             devices: &self.devices,
+            errands: &self.errands,
             network: self.network.as_deref(),
             now: (self.now)(),
         }
@@ -1330,6 +1347,34 @@ mod tests {
             hosts: vec!["admin@mdma-stage2.local".parse().unwrap()],
             known_hosts: "/home/n/.ssh/known_hosts".into(),
         }];
+        // ludwig may run `ci <run>` when the operator says so, and `status` at any time.
+        let gh = |args: Vec<repos::Arg>, standing| {
+            let (secret, env) = (
+                "be8e0ad8-d545".parse().unwrap(),
+                "GH_TOKEN".parse().unwrap(),
+            );
+            let limit = std::time::Duration::from_secs(60);
+            repos::Command::for_tests(
+                "/nix/store/abc-gh/bin/gh",
+                args,
+                secret,
+                env,
+                standing,
+                limit,
+            )
+        };
+        let fixed = |arg: &str| repos::Arg::Fixed(arg.into());
+        let slot = repos::Arg::Slot {
+            label: "run".into(),
+            kind: repos::SlotKind::Number,
+        };
+        repos[0].commands = [
+            ("ci", gh(vec![fixed("run"), fixed("view"), slot], false)),
+            ("status", gh(vec![fixed("auth"), fixed("status")], true)),
+        ]
+        .into_iter()
+        .map(|(name, command)| (name.parse().unwrap(), command))
+        .collect();
         // Beacon wishes for red first, so kiosk gets a color that is still free.
         for at in [3, 4] {
             repos[at].color = Some(palette::Color::Red);
@@ -1384,7 +1429,16 @@ mod tests {
             issues,
             vec!["line 9: there is no directory /projects/gone".into()],
         )
-        .unwrap();
+        .unwrap()
+        .with_errands(
+            errand::MemoryErrands::default().then(Ok((0, b"Logged in".to_vec()))),
+            secrets::MemorySecrets::default().with(
+                &ludwig,
+                &"be8e0ad8-d545".parse().unwrap(),
+                b"ghp_SampleT0ken",
+            ),
+            |job| job(),
+        );
         for name in [&ludwig, &mdma] {
             hub.0.runner.start(name, Conversation::New).unwrap();
         }
@@ -1421,6 +1475,17 @@ mod tests {
         hub.doing(&of(&ludwig, "session-a"), probing).unwrap();
         hub.answer_to(&of(&ludwig, "session-a"), "3".parse().unwrap())
             .unwrap();
+        // Ludwig ran `status` for ludwig, which asks to run `ci 4021`.
+        let ludwig_session = Sender {
+            id: "session-a".parse().unwrap(),
+            dir: "/home/nannette/projects/ludwig".into(),
+            repo: ludwig.clone(),
+        };
+        let ludwig_session = hub
+            .admit(&Door::Of(ludwig.clone()), ludwig_session)
+            .unwrap();
+        hub.run(&ludwig_session, "status", vec![]).unwrap();
+        hub.run(&ludwig_session, "ci", vec!["4021".into()]).unwrap();
         // A phone is paired; a tablet was, and is revoked.
         for device in ["Tablet", "Phone"] {
             let code = hub.pairing_code().to_string();
@@ -1433,6 +1498,7 @@ mod tests {
         assert_eq!(shown, sample);
         let text = shown.to_string();
         assert!(!text.contains("be8e0ad8") && !text.contains("known_hosts"));
+        assert!(!text.contains("ghp_SampleT0ken") && !text.contains("Logged in"));
     }
 
     /// In the sample, the question 3 to the operator and the question 7 to mdma are about
@@ -2016,5 +2082,7 @@ mod tests {
 #[cfg(test)]
 mod overview_tests;
 
+#[cfg(test)]
+mod run_tests;
 #[cfg(test)]
 mod told_tests;

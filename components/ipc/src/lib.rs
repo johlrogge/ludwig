@@ -6,7 +6,7 @@ mod client;
 mod server;
 
 use attachment::{File, LIMIT};
-use bus::{Answer, Incoming, MessageId, RepoName, Sender};
+use bus::{Answer, ErrandId, Incoming, MessageId, RepoName, RunResult, Sender};
 use issue::IssueNumber;
 use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
@@ -110,6 +110,15 @@ pub enum Request {
         /// what was missed before it heard from the session.
         missed: Option<Missed>,
     },
+    /// Run one of the commands that the operator's list gives the session's repo, with
+    /// these values in its slots. Only a repo's own door takes it. The reply comes at once;
+    /// the run may first wait for the operator.
+    Run {
+        name: String,
+        values: Vec<String>,
+    },
+    /// Where a run of the session's repo stands. Its output is given once.
+    RunResult(ErrandId),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -124,6 +133,8 @@ pub enum Command {
     Stop { repo: RepoName, run: RunId },
     /// What Ludwig runs for the repo now.
     Run(RepoName),
+    /// The operator's yes or no to a run that a session asked for.
+    RunAnswer { id: ErrandId, run: bool },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +158,9 @@ pub enum Reply {
     Answer(Answer),
     Run(RunNow),
     Guide(Guide),
+    /// The run was asked for; it may wait for the operator.
+    RunStarted(ErrandId),
+    RunResult(RunResult),
     /// Nothing was done, and why.
     Refused(String),
 }
@@ -271,6 +285,8 @@ mod tests {
             },
             Request::Blocked { reason, issue } => Reply::Refused(format!("no: {reason} {issue:?}")),
             Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
+            Request::Run { .. } => Reply::RunStarted("1".parse().unwrap()),
+            Request::RunResult(_) => Reply::RunResult(RunResult::Open),
         }
     }
 
@@ -282,6 +298,7 @@ mod tests {
             },
             Command::Stop { run, .. } => Reply::Refused(format!("no: {}", run.0)),
             Command::Run(_) => Reply::Run(running()),
+            Command::RunAnswer { .. } => Reply::Done,
         }
     }
 
@@ -373,6 +390,32 @@ mod tests {
             assert_eq!(refused.to_string(), "no: run-1");
             assert_eq!(client.run(repo()).unwrap(), running());
         });
+    }
+
+    #[test]
+    fn what_a_run_printed_goes_as_base64() {
+        let done = Reply::RunResult(RunResult::Done {
+            exit: 1,
+            output: b"failed\n".to_vec(),
+            truncated: true,
+        });
+        let wire = serde_json::to_string(&done).unwrap();
+        assert_eq!(
+            wire,
+            r#"{"run_result":{"done":{"exit":1,"output":"ZmFpbGVkCg==","truncated":true}}}"#
+        );
+        assert_eq!(serde_json::from_str::<Reply>(&wire).unwrap(), done);
+        let run = Request::Run {
+            name: "ci".into(),
+            values: vec!["42".into()],
+        };
+        let wire = serde_json::to_string(&run).unwrap();
+        assert_eq!(wire, r#"{"run":{"name":"ci","values":["42"]}}"#);
+        let answer = serde_json::to_string(&Command::RunAnswer {
+            id: "3".parse().unwrap(),
+            run: false,
+        });
+        assert_eq!(answer.unwrap(), r#"{"run_answer":{"id":3,"run":false}}"#);
     }
 
     #[test]

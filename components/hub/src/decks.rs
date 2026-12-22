@@ -43,6 +43,8 @@ pub struct Deck {
     pub doing: Option<NowDoing>,
     /// The hosts that its session may reach by SSH, as `user@name`. Never the key.
     pub ssh: Vec<String>,
+    /// Its newest runs of commands with a secret, newest first.
+    pub runs: Vec<crate::RunLine>,
     pub issues: Issues,
 }
 
@@ -153,6 +155,7 @@ pub struct Sources<'a> {
     pub calls: &'a Calls,
     pub progress: &'a Progress,
     pub devices: &'a devices::Devices,
+    pub errands: &'a crate::errands::Errands,
     /// What is wrong with the page's door on the network now.
     pub network: Option<&'a str>,
     pub now: DateTime<Utc>,
@@ -253,6 +256,7 @@ where
         untaken: threads.untaken,
         doing: sources.doing_of(repo),
         ssh: ssh_hosts(sources, repo),
+        runs: sources.errands.recent(repo, zone, *now),
         blocked: block.map(|block| Blocked {
             reason: block.reason.clone(),
             at: show_time(block.at, zone),

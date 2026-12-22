@@ -87,7 +87,63 @@ export interface View {
   readonly sharedLimit: string;
   /** The devices that may use the page over the network, oldest first. */
   readonly devices: readonly Device[];
+  /**
+   * The runs that wait for the operator's yes or no, oldest first: questions from Ludwig,
+   * for the repo whose session asked. Answered only from this page or a terminal, never
+   * by a session.
+   */
+  readonly runs: readonly RunCard[];
 }
+
+/**
+ * A run of a command with a secret that waits for the operator: Run or Refuse. It can't
+ * be answered after `until`.
+ */
+export interface RunCard {
+  readonly id: number;
+  /** The repo whose session asked for it. */
+  readonly repo: string;
+  /** The command's name on the operator's list. */
+  readonly name: string;
+  /** What runs, exactly, the program first, with the session's values in the slots. */
+  readonly argv: readonly string[];
+  /** When it was asked, ready to show. */
+  readonly at: string;
+  /** The last moment it can be answered, ready to show. */
+  readonly until: string;
+  /** Null for a repo that isn't on the operator's list. */
+  readonly color: Color | null;
+}
+
+/** A run of a command with a secret, on its repo's deck. Never its output or secret. */
+export interface RunLine {
+  readonly id: number;
+  readonly name: string;
+  /** What runs, exactly, the program first. */
+  readonly argv: readonly string[];
+  /** When it was asked, ready to show. */
+  readonly at: string;
+  readonly stage: RunState;
+}
+
+export type RunState =
+  | { readonly state: "waiting" }
+  | { readonly state: "running" }
+  /** It ran, and exited with this code. */
+  | { readonly state: "exited"; readonly exit: number }
+  /** It did not end within its time limit, and was stopped. */
+  | { readonly state: "timedOut" }
+  /** What it printed held its secret, so none of it was given. */
+  | { readonly state: "withheld" }
+  /** It did not run, and why. */
+  | { readonly state: "notRun"; readonly why: string }
+  | { readonly state: "refused" }
+  /** Not answered within 30 minutes. */
+  | { readonly state: "expired" }
+  /** Ludwig restarted before it ended. */
+  | { readonly state: "unknown" }
+  /** It ended, but Ludwig could not record how. */
+  | { readonly state: "lost"; readonly why: string };
 
 /** A device that is paired. Never its key, nor a pairing code. */
 export interface Device {
@@ -339,6 +395,8 @@ export interface Deck {
    * that has the key. Empty if none. Never the key or its id.
    */
   readonly ssh: readonly string[];
+  /** Its newest runs of commands with a secret, newest first. */
+  readonly runs: readonly RunLine[];
   readonly issues: Issues;
 }
 

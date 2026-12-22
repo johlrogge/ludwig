@@ -126,7 +126,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ["Phone paired 21 Dec 12:12"],
     ["mdma (not verified) 21 Dec 12:04", "Which port?"],
     [
-      "ludwig 21 Dec 12:11",
+      "ludwig 21 Dec 12:12",
       "Working",
       "Building the page",
       "/home/nannette/projects/ludwig",
@@ -1017,7 +1017,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
       lines: [
         "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
         "ludwig",
-        "Waits for an answer. Last heard from 21 Dec 12:11",
+        "Waits for an answer. Last heard from 21 Dec 12:12",
         "now: Writing the probe (0m ago)",
         "Waiting for you: 2",
         "BLOCKED: The sandbox has no network, so the probe can't run",

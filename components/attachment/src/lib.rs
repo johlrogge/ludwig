@@ -56,11 +56,13 @@ pub fn attach(files: &[File]) -> Result<Vec<Attachment>, Unfit> {
         .collect()
 }
 
-fn to_base64<S: Serializer>(contents: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+/// Bytes as Base64, for `serialize_with`.
+pub fn to_base64<S: Serializer>(contents: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&STANDARD.encode(contents))
 }
 
-fn from_base64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+/// Bytes from Base64, for `deserialize_with`.
+pub fn from_base64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
     let text = String::deserialize(deserializer)?;
     STANDARD.decode(text).map_err(de::Error::custom)
 }

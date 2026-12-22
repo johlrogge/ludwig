@@ -10,6 +10,7 @@ attachment.workspace = true
 axum.workspace = true
 bus.workspace = true
 chrono.workspace = true
+errand.workspace = true
 fact-log.workspace = true
 file-store.workspace = true
 hicli.workspace = true
@@ -34,6 +35,7 @@ time = "0.3.55"
 
 [dev-dependencies]
 nng.workspace = true
+repos = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

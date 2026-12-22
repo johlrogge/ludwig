@@ -100,6 +100,60 @@ pub enum Value {
     DevicePaired { name: DeviceName, hash: TokenHash },
     /// The device that the fact is about may no longer.
     DeviceRevoked,
+    /// The session asked Ludwig to run one of its repo's commands, with exactly this argv,
+    /// the program first. `standing` if the list lets it run without the operator's yes.
+    RunAsked {
+        id: ErrandId,
+        repo: RepoName,
+        name: String,
+        argv: Vec<String>,
+        standing: bool,
+    },
+    /// The operator's yes or no to a run of the session's.
+    RunAnswered { id: ErrandId, run: bool },
+    /// How a run of the session's ended, from Ludwig itself.
+    RunEnded { id: ErrandId, outcome: RunOutcome },
+}
+
+/// How a run that Ludwig began ended. Never its output, which stays in memory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "t", content = "v")]
+pub enum RunOutcome {
+    /// The command's own exit code.
+    Exit(i32),
+    /// It did not end within its time limit, and was stopped.
+    TimedOut,
+    /// What it printed held its secret, so none of it is given.
+    Withheld,
+    /// It did not run, and why. Never the secret, nor its id.
+    NotRun(String),
+}
+
+/// A run of a command with a secret: one small number series of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ErrandId(u32);
+
+impl ErrandId {
+    pub const FIRST: Self = Self(1);
+
+    pub fn next(self) -> Self {
+        Self(self.0 + 1)
+    }
+}
+
+impl fmt::Display for ErrandId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for ErrandId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(id: &str) -> Result<Self, Self::Err> {
+        id.parse().map(Self)
+    }
 }
 
 /// What a fact says about a device, for [`devices::Devices`] to fold; `None` for the rest.
@@ -164,6 +218,8 @@ pub enum Source {
     /// A session that Ludwig started, through the door that only its repo has.
     Started,
     Operator,
+    /// Ludwig itself, such as how a run that it began ended.
+    Ludwig,
 }
 
 /// A Claude Code session, by the id Claude Code gives it.
@@ -276,5 +332,33 @@ mod tests {
         let fact = bus.of_device(again, "2026-12-22T11:05:00Z".parse().unwrap());
         assert_eq!(fact, facts[1]);
         assert_eq!(fact.source(), &Source::Operator);
+    }
+
+    #[test]
+    fn a_run_is_read_where_it_is_written_and_the_bus_leaves_it_to_the_hub() {
+        let lines = [
+            r#"["session-m",{"t":"Place","v":{"dir":"/projects/mdma","repo":"mdma"}},"2026-12-22T14:00:00Z","started","Assert"]"#,
+            r#"["session-m",{"t":"RunAsked","v":{"id":1,"repo":"mdma","name":"ci","argv":["/usr/bin/gh","run","view","42"],"standing":false}},"2026-12-22T14:00:00Z","started","Assert"]"#,
+            r#"["session-m",{"t":"RunAnswered","v":{"id":1,"run":true}},"2026-12-22T14:01:00Z","operator","Assert"]"#,
+            r#"["session-m",{"t":"RunEnded","v":{"id":1,"outcome":{"t":"Exit","v":0}}},"2026-12-22T14:01:00Z","ludwig","Assert"]"#,
+            r#"["session-m",{"t":"RunEnded","v":{"id":2,"outcome":{"t":"NotRun","v":"no token"}}},"2026-12-22T14:02:00Z","ludwig","Assert"]"#,
+            r#"["session-m",{"t":"RunEnded","v":{"id":3,"outcome":{"t":"Withheld"}}},"2026-12-22T14:02:00Z","ludwig","Assert"]"#,
+        ];
+        let facts: Vec<Fact> = lines
+            .map(|line| {
+                let fact = Fact::from_line(line).unwrap();
+                assert_eq!(fact.to_line().unwrap(), line);
+                fact
+            })
+            .into();
+        let bus = Bus::replay(facts.clone());
+        let last = bus.last_seen(&"session-m".parse().unwrap());
+        let asked = *facts[1].timestamp();
+        assert_eq!(
+            last,
+            Some(asked),
+            "only the session's own facts are signs of life"
+        );
+        assert_eq!(bus.repos().count(), 1);
     }
 }

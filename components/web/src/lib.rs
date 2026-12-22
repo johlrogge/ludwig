@@ -24,7 +24,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use bus::{MessageId, Refusal, RepoName};
 use devices::{DeviceId, DeviceName, PairError, Token};
-use hub::{Hub, HubError, View, WorkError};
+use hub::{Hub, HubError, RunError, View, WorkError};
 use issue::IssueNumber;
 use runner::{Conversation, RunId, RunnerError};
 use serde::de::DeserializeOwned;
@@ -585,6 +585,13 @@ fn status_of(error: &HubError) -> StatusCode {
         HubError::Pair(PairError::Expired | PairError::Spent) => StatusCode::GONE,
         HubError::Device(_) => StatusCode::NOT_FOUND,
         HubError::Log(_) | HubError::Files(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        HubError::Run(error) => match error {
+            RunError::NoCommand { .. } | RunError::Unknown(_) => StatusCode::NOT_FOUND,
+            RunError::NotOwnDoor | RunError::NotOf { .. } => StatusCode::FORBIDDEN,
+            RunError::BadArgs(_) | RunError::Unprintable(_) => StatusCode::BAD_REQUEST,
+            RunError::Going { .. } | RunError::NotWaiting(_) => StatusCode::CONFLICT,
+            RunError::Expired(_) => StatusCode::GONE,
+        },
     }
 }
 
