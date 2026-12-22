@@ -37,6 +37,10 @@ A message that begins with "Task from Ludwig's coordinator" is approved work: do
 
 Issues are files in `issues/`; the format is in `issues/README.md`. An issue lists what it waits for in `needs`: `12` in this repo, `repo#N` in another. When you find a prerequisite, file it as an issue of its own in the repo that owns it (in another repo: ask it with `ludwig ask --to <repo>` to file it, and use the number it answers with), add it to `needs`, and work on it first. Ludwig shows an issue as ready once all it needs is done.
 
+## Commands with a secret
+
+The operator's list may give your repo commands that need a secret, such as a token. `ludwig run` lists them: each with its arguments, `<…>` where you give a value, and whether it is standing. `ludwig run <name> [values…]` runs one, with a value for each slot and nothing else; a value that starts with `-`, or holds a line break or `=`, is refused. It runs outside your sandbox, in a box of its own, with the secret in its environment: you never see the secret. What it printed, its errors too, comes on stdout as it is, and the exit code is its own; output that holds the secret is withheld whole. A command that isn't standing waits for the operator to click Run on the page, for up to 30 minutes; one runs at a time for your repo. Exit code 125 means that Ludwig refused or failed, and stderr says why. Only a session that Ludwig started can run them.
+
 ## When Ludwig is down
 
 Agents never start, stop or restart Ludwig. `ludwig guide`, `ludwig inbox`, `ludwig answer` and `ludwig ask` wait by themselves until it is back, and say so on stderr: don't give up, and don't start it yourself. A command that only sends, or one with `--no-wait`, fails at once: run it again later.

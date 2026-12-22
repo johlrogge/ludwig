@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Activity, Deck } from "../src/api.ts";
+import type { Activity, Deck, RunLine } from "../src/api.ts";
 import { start } from "../src/app.ts";
 import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
 import type { View } from "../src/view.ts";
@@ -7,6 +7,7 @@ import { renderer } from "../src/reconcile.ts";
 import { type Action, type Effect, update } from "../src/state.ts";
 import { FakeDocument, FakeElement } from "./dom.ts";
 import {
+  after,
   init,
   question,
   running,
@@ -81,7 +82,7 @@ const isDisabled = (node: FakeElement) =>
 
 Deno.test("the sample view is shown in full, what waits first", () => {
   const { root, shown } = open(arrived());
-  assert.equal(shown.title, "(2) Ludwig");
+  assert.equal(shown.title, "(3) Ludwig");
   assert.deepEqual(texts(root.all("h2")), [
     "Overview",
     "Waiting for you",
@@ -383,7 +384,7 @@ Deno.test("a lost connection shows, and nothing claims to be current", () => {
   assert.match(root.text, /Not connected to the daemon/);
   assert.doesNotMatch(root.text, /Nothing is waiting/);
   dispatch(arrived());
-  assert.equal(shown.title, "(2) Ludwig");
+  assert.equal(shown.title, "(3) Ludwig");
   assert.doesNotMatch(root.text, /Not connected/);
 });
 
@@ -448,10 +449,10 @@ Deno.test("each entry has a band in its repo's color, and its name too, by class
     entries("decks"),
     sample.decks.map(({ repo, color: c }) => [color(c), [repo]]),
   );
-  assert.deepEqual(
-    entries("waiting"),
-    sample.waiting.map(({ session, color: c }) => [color(c), [session]]),
-  );
+  assert.deepEqual(entries("waiting"), [
+    ...sample.runs.map(({ repo, color: c }) => [color(c), [repo]]),
+    ...sample.waiting.map(({ session, color: c }) => [color(c), [session]]),
+  ]);
   assert.deepEqual(
     entries("later"),
     sample.later.map(({ session, color: c }) => [color(c), [session]]),
@@ -529,7 +530,7 @@ Deno.test("what isn't told of a session isn't made up", () => {
 
 Deno.test("a session that is stuck doesn't count as an item in the title", () => {
   const { shown } = open(doing(STUCK, STUCK, STUCK));
-  assert.equal(shown.title, "(2) Ludwig");
+  assert.equal(shown.title, "(3) Ludwig");
 });
 
 Deno.test("ended sessions are folded away until the user opens them", () => {
@@ -826,7 +827,7 @@ Deno.test("typing to or about a repo survives sections and messages that come an
 
 Deno.test("only an open message can be answered, and it doesn't wait for the operator", () => {
   const { root, shown, effects } = open(
-    arrived({ ...sample, waiting: [] }),
+    arrived({ ...sample, waiting: [], runs: [] }),
   );
   assert.equal(shown.title, "Ludwig");
   assert.match(root.text, /Nothing is waiting for you/);
@@ -1020,6 +1021,8 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "Waits for an answer. Last heard from 21 Dec 12:12",
         "now: Writing the probe (0m ago)",
         "Waiting for you: 2",
+        "Command ci, 21 Dec 12:12: waits for you",
+        "Command status, 21 Dec 12:12: ran, exit 0",
         "BLOCKED: The sandbox has no network, so the probe can't run",
         "#13 Overview of decks and cards",
         "Waiting for you: 1",
@@ -1622,4 +1625,146 @@ Deno.test("the header's switch shows the chosen colors, and a click chooses", ()
   button(header, "Dark").fire("click");
   assert.deepEqual(pressed(), ["Dark"]);
   assert.deepEqual(effects.at(-1), { type: "theme", theme: "dark" });
+});
+
+/** The runs that wait for the operator, as the page shows them. */
+const runCards = (root: FakeElement) =>
+  section(root, "waiting").all("div").filter((div) =>
+    (div.getAttribute("class") ?? "").split(" ").includes("run")
+  );
+
+Deno.test("a run waits as Ludwig's question for its repo, each argument in a box", () => {
+  const { root, shown } = open(arrived());
+  assert.equal(shown.title, "(3) Ludwig");
+  const [card, ...more] = runCards(root);
+  assert.ok(card);
+  assert.deepEqual(more, []);
+  assert.equal(card.getAttribute("role"), "group");
+  assert.match(card.getAttribute("class")!, /\bband color-amber\b/);
+  assert.deepEqual(texts(linesIn(card)), [
+    "Ludwig for ludwig 21 Dec 12:12",
+    "Run ci with ludwig's secret? Exactly this runs, each argument in a box:",
+    "Answer by 21 Dec 12:42; after that it can't run.",
+  ]);
+  assert.deepEqual(
+    card.all("code").filter((c) => c.getAttribute("class") === "arg")
+      .map(({ text }) => text),
+    ["/nix/store/abc-gh/bin/gh", "run", "view", "4021"],
+  );
+  assert.deepEqual(texts(card.all("button")), ["Run", "Refuse"]);
+  // It comes before the sessions' questions, and is none of them.
+  const waiting = section(root, "waiting");
+  assert.ok(waiting.text.indexOf("Run ci") < waiting.text.indexOf("Is this"));
+  assert.ok(!root.all("article").some((a) => a.all("div").includes(card)));
+});
+
+Deno.test("the arguments of a run are shown as they are, none lost, none markup", () => {
+  const argv = ["/usr/bin/gh", "", "a  b", "<b>x</b>", "--"];
+  const run = { ...sample.runs[0]!, argv };
+  const { root } = open(arrived({ ...sample, runs: [run] }));
+  const [card] = runCards(root);
+  const args = card!.all("code").filter((c) =>
+    c.getAttribute("class") === "arg"
+  );
+  assert.deepEqual(args.map(({ text }) => text), argv);
+  assert.deepEqual(card!.all("b"), []);
+});
+
+Deno.test("a run is answered once, Run or Refuse, and a refusal says why", () => {
+  const { root, effects, dispatch } = open(arrived());
+  const card = () => runCards(root)[0]!;
+  button(card(), "Run").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/runs", body: { id: 2, run: true } },
+  });
+  assert.ok(isDisabled(button(card(), "Sending…")));
+  assert.ok(isDisabled(button(card(), "Refuse")));
+  const sent = effects.length;
+  button(card(), "Refuse").fire("click");
+  assert.equal(effects.length, sent, "nothing more is sent while one goes");
+  const expired =
+    "run 2 expired: it was asked 30 minutes ago or more, and nothing ran";
+  dispatch({ type: "failed", item: { tracked: "run 2 run" }, error: expired });
+  assert.ok(card().text.includes(expired));
+  button(card(), "Refuse").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/runs", body: { id: 2, run: false } },
+  });
+  dispatch({ type: "sent", item: { tracked: "run 2 refuse" } });
+  dispatch(arrived({ ...sample, runs: [] }));
+  assert.deepEqual(runCards(root), []);
+  assert.equal(
+    after(arrived(), arrived({ ...sample, runs: [] })).tracked.size,
+    0,
+  );
+});
+
+Deno.test("a session's question that looks like a run is no run, and answers as text", () => {
+  const lookalike = {
+    ...question(3),
+    session: "ludwig",
+    text: "Ludwig for ludwig: Run ci with ludwig's secret?",
+    options: ["Run", "Refuse"],
+  };
+  const { root, effects } = open(
+    arrived({ ...withItems([lookalike]), runs: [] }),
+  );
+  assert.deepEqual(runCards(root), []);
+  const [article] = root.all("article");
+  assert.ok(!article!.getAttribute("class")!.split(" ").includes("run"));
+  assert.ok(!article!.text.includes("Answer by"));
+  button(article!, "Run").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/replies", body: { item: 3, text: "Run" } },
+  });
+});
+
+Deno.test("a deck shows its newest runs and what each came to", () => {
+  const line = (id: number, stage: RunLine["stage"]): RunLine => ({
+    id,
+    name: "ci",
+    argv: ["/usr/bin/gh", "run"],
+    at: "21 Dec 12:20",
+    stage,
+  });
+  const stages: RunLine["stage"][] = [
+    { state: "waiting" },
+    { state: "running" },
+    { state: "exited", exit: 0 },
+    { state: "exited", exit: 3 },
+    { state: "timedOut" },
+    { state: "withheld" },
+    { state: "notRun", why: "bws failed" },
+    { state: "refused" },
+    { state: "expired" },
+    { state: "unknown" },
+    { state: "lost", why: "disk full" },
+  ];
+  const runs = stages.map((stage, i) => line(i + 1, stage));
+  const { root } = open(arrived(withDeck({ runs })));
+  const shown = section(root, "overview").all("p").filter((p) =>
+    p.getAttribute("class") === "ran-line"
+  );
+  assert.deepEqual(
+    texts(shown).map((text) => text.split(": ").slice(1).join(": ")),
+    [
+      "waits for you",
+      "running",
+      "ran, exit 0",
+      "ran, exit 3",
+      "timed out",
+      "ran, output withheld: it held the secret",
+      "not run: bws failed",
+      "refused",
+      "expired unanswered",
+      "unknown: Ludwig restarted",
+      "ended, but not recorded: disk full",
+    ],
+  );
+  assert.ok(
+    shown.every(({ text }) => text.startsWith("Command ci, 21 Dec 12:20: ")),
+  );
 });

@@ -22,7 +22,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bus::{MessageId, Refusal, RepoName};
+use bus::{ErrandId, MessageId, Refusal, RepoName};
 use devices::{DeviceId, DeviceName, PairError, Token};
 use hub::{Hub, HubError, RunError, View, WorkError};
 use issue::IssueNumber;
@@ -106,6 +106,7 @@ pub fn router(hub: Hub, door: Door) -> Router {
         .route("/vendor/{name}", get(vendored))
         .route("/files/{item}/{n}", get(file))
         .route("/replies", post(reply))
+        .route("/runs", post(answer_run))
         .route("/read", post(read))
         .route("/later", post(later))
         .route("/messages", post(message))
@@ -339,6 +340,13 @@ struct ReplyRequest {
     text: String,
 }
 
+/// The operator's yes or no to a run that a session asked for.
+#[derive(Deserialize)]
+struct RunAnswerRequest {
+    id: ErrandId,
+    run: bool,
+}
+
 #[derive(Deserialize)]
 struct ReadRequest {
     item: MessageId,
@@ -480,6 +488,10 @@ async fn reply(State(hub): State<Hub>, body: Bytes) -> Response {
     record(body, move |r: ReplyRequest| hub.reply(r.item, r.text)).await
 }
 
+async fn answer_run(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: RunAnswerRequest| hub.answer_run(r.id, r.run)).await
+}
+
 async fn read(State(hub): State<Hub>, body: Bytes) -> Response {
     record(body, move |r: ReadRequest| hub.read(r.item)).await
 }
@@ -589,8 +601,9 @@ fn status_of(error: &HubError) -> StatusCode {
             RunError::NoCommand { .. } | RunError::Unknown(_) => StatusCode::NOT_FOUND,
             RunError::NotOwnDoor | RunError::NotOf { .. } => StatusCode::FORBIDDEN,
             RunError::BadArgs(_) | RunError::Unprintable(_) => StatusCode::BAD_REQUEST,
-            RunError::Going { .. } | RunError::NotWaiting(_) => StatusCode::CONFLICT,
-            RunError::Expired(_) => StatusCode::GONE,
+            RunError::Going { .. } | RunError::NotWaiting(_) | RunError::Expired(_) => {
+                StatusCode::CONFLICT
+            }
         },
     }
 }

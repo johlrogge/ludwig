@@ -544,3 +544,21 @@ fn output_is_dropped_after_10_minutes() {
     assert_eq!(fixture.result(first), failed(gone));
     assert_eq!(fixture.deck(), vec![RunState::Exited { exit: 0 }; 2]);
 }
+
+#[test]
+fn a_repo_lists_its_own_commands_through_its_own_door() {
+    let fixture = Fixture::new(vec![]);
+    let names = |speaker: &Speaker| -> Vec<String> {
+        let listed = fixture.hub.commands_of(speaker).unwrap();
+        listed.iter().map(|(name, _)| name.to_string()).collect()
+    };
+    assert_eq!(names(&fixture.mdma()), ["ci", "status"]);
+    let utsikt = fixture.session("utsikt", &Door::Of(name("utsikt")));
+    assert_eq!(names(&utsikt), Vec::<String>::new());
+    let shared = fixture.session("mdma", &Door::Shared);
+    assert_eq!(
+        refusal(fixture.hub.commands_of(&shared)),
+        "only a session that Ludwig started runs commands, through the socket that only its \
+         repo has"
+    );
+}

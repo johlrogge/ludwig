@@ -509,6 +509,12 @@ export interface ReplyRequest {
   readonly text: string;
 }
 
+/** The operator's answer to a run that waits for it: run it, or refuse it. */
+export interface RunAnswerRequest {
+  readonly id: number;
+  readonly run: boolean;
+}
+
 export interface ReadRequest {
   readonly item: number;
 }

@@ -559,6 +559,52 @@ li {
   border-style: dashed;
 }
 
+/*
+ * A run of a command with a secret, which Ludwig asks about for a repo: framed all round in
+ * the color of what is the operator's to act on, which no session's question has, and its
+ * arguments each in a box of its own.
+ */
+.item.run {
+  border-width: 0.1875rem;
+  border-left-width: 0.375rem;
+  border-color: var(--action);
+}
+
+.run .ludwig {
+  padding: 0 0.375rem;
+  background: var(--action);
+  color: var(--action-text);
+  border-radius: 0.25rem;
+  font-weight: 700;
+}
+
+.argv {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  margin: 0.5rem 0;
+}
+
+.argv .arg {
+  min-width: 1.5rem;
+  padding: 0.125rem 0.375rem;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run .until,
+.ran-line {
+  font-size: 0.8125rem;
+}
+
+.run .refuse {
+  background: var(--field);
+  color: var(--action);
+}
+
 .named {
   color: var(--repo-ink);
 }

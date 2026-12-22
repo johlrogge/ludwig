@@ -230,6 +230,18 @@ impl Hub {
         )
     }
 
+    /// The commands that the operator's list gives the speaker's repo, by name, as the
+    /// daemon read it.
+    pub fn commands_of(&self, speaker: &Speaker) -> Result<Vec<(CommandName, Command)>, HubError> {
+        if !speaker.is_proven() {
+            return Err(RunError::NotOwnDoor.into());
+        }
+        let repos = self.0.runner.repos();
+        let listed = repos.iter().find(|r| r.name == *speaker.repo());
+        let commands = listed.map(|repo| repo.commands.clone()).unwrap_or_default();
+        Ok(commands.into_iter().collect())
+    }
+
     /// The command of the repo on the operator's list, as the daemon read it.
     fn command(&self, repo: &RepoName, name: &str) -> Option<&Command> {
         let name = CommandName::from_str(name).ok()?;

@@ -7,6 +7,7 @@ mod lan;
 mod paths;
 mod patience;
 mod quote;
+mod run;
 mod seen;
 mod serve;
 mod sessions;
@@ -25,6 +26,7 @@ use paths::Paths;
 use guide::*;
 use hook::*;
 use inbox::*;
+use run::*;
 use serve::*;
 use sessions::*;
 use talk::*;
@@ -61,7 +63,7 @@ fn render(issues: &[Issue], include_done: bool) -> String {
 }
 
 fn app() -> App<(), Ctx> {
-    app! { globals: pure(()), commands: [guide, hook, say, doing, ask, show, blocked, unblocked, answer, inbox, reply, start, join, stop, serve, issues] }
+    app! { globals: pure(()), commands: [guide, hook, say, doing, ask, show, blocked, unblocked, answer, run, inbox, reply, start, join, stop, serve, issues] }
         .about("ludwig: coordinate Claude Code work across repos")
         .version(env!("CARGO_PKG_VERSION"))
 }

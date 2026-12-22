@@ -12,6 +12,7 @@ import type {
   ReplyRequest,
   RevokeRequest,
   Run,
+  RunAnswerRequest,
   Stage,
   StartRequest,
   StopRequest,
@@ -63,7 +64,7 @@ export interface State {
   readonly pairing: Pairing;
   /**
    * Requests whose only result is how far they came, by the key of their subject, until
-   * the view shows them done: revoking a device.
+   * the view shows them done: revoking a device, answering a run.
    */
   readonly tracked: ReadonlyMap<string, Progress>;
   /** How this browser shows the page's colors; its own choice, never the daemon's. */
@@ -163,7 +164,8 @@ export type Request =
   | { readonly path: "/start"; readonly body: StartRequest }
   | { readonly path: "/stop"; readonly body: StopRequest }
   | { readonly path: "/work"; readonly body: WorkRequest }
-  | { readonly path: "/revoke"; readonly body: RevokeRequest };
+  | { readonly path: "/revoke"; readonly body: RevokeRequest }
+  | { readonly path: "/runs"; readonly body: RunAnswerRequest };
 
 /** A managed repo. */
 export interface RepoSubject {
@@ -251,6 +253,8 @@ export type Action =
   }
   | { readonly type: "closePairing" }
   | { readonly type: "revoke"; readonly device: number }
+  /** The operator's yes or no to a run of a command with a secret. */
+  | { readonly type: "answerRun"; readonly id: number; readonly run: boolean }
   | { readonly type: "theme"; readonly theme: Theme };
 
 export type Effect =
@@ -456,6 +460,7 @@ export function runRequest(
 }
 
 export function subjectOf({ body }: Request): Subject {
+  if ("id" in body) return answering(body.id, body.run);
   if ("item" in body) return body.item;
   if ("device" in body) return revoking(body.device);
   if ("issue" in body) return { repo: body.repo, issue: body.issue };
@@ -652,6 +657,15 @@ export function update(state: State, action: Action): Step<State, Effect> {
         effects: [{ type: "send", request }],
       };
     }
+    case "answerRun": {
+      const { id, run } = action;
+      const request = answerRequest(state, id, run);
+      if (request === null) return still(state);
+      return {
+        state: withTracked(state, answering(id, run), { phase: "sending" }),
+        effects: [{ type: "send", request }],
+      };
+    }
     case "theme": {
       const { theme } = action;
       if (theme === state.theme) return still(state);
@@ -758,6 +772,36 @@ export function revokeRequest(state: State, device: number): Request | null {
     : { path: "/revoke", body: { device } };
 }
 
+/** What answering a run is about: its yes and its no are told apart. */
+export function answering(id: number, run: boolean): Tracked {
+  return { tracked: `run ${id} ${run ? "run" : "refuse"}` };
+}
+
+/** How far the answer to a run came, or null when it isn't under way. */
+export function answeringOf(
+  state: State,
+  id: number,
+  run: boolean,
+): Progress | null {
+  return state.tracked.get(answering(id, run).tracked) ?? null;
+}
+
+/**
+ * The request to answer a run that the view shows waiting, or null while either answer to
+ * it is under way.
+ */
+export function answerRequest(
+  state: State,
+  id: number,
+  run: boolean,
+): Request | null {
+  const waits = state.view?.runs.some((card) => card.id === id) ?? false;
+  const busy = [true, false].some((either) =>
+    isBusy({ attempt: answeringOf(state, id, either) })
+  );
+  return !waits || busy ? null : { path: "/runs", body: { id, run } };
+}
+
 /** Sets how far a tracked request came; a response for one that isn't kept changes nothing. */
 function withTracked(
   state: State,
@@ -769,9 +813,17 @@ function withTracked(
   return { ...state, tracked: new Map(state.tracked).set(tracked, progress) };
 }
 
-/** What the next view still shows to be done: a device it no longer lists is revoked. */
+/**
+ * What the next view still shows to be done: a device it no longer lists is revoked, a
+ * run it no longer shows waiting is answered.
+ */
 function trackedIn(state: State, next: View): State["tracked"] {
-  const open = new Set(next.devices.map(({ id }) => revoking(id).tracked));
+  const open = new Set([
+    ...next.devices.map(({ id }) => revoking(id).tracked),
+    ...next.runs.flatMap(({ id }) =>
+      [true, false].map((run) => answering(id, run).tracked)
+    ),
+  ]);
   return new Map([...state.tracked].filter(([key]) => open.has(key)));
 }
 

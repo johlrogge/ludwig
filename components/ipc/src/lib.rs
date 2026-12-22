@@ -119,6 +119,9 @@ pub enum Request {
     },
     /// Where a run of the session's repo stands. Its output is given once.
     RunResult(ErrandId),
+    /// The commands that the operator's list gives the session's repo. Only a repo's own
+    /// door takes it.
+    Commands,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,6 +164,8 @@ pub enum Reply {
     /// The run was asked for; it may wait for the operator.
     RunStarted(ErrandId),
     RunResult(RunResult),
+    /// The commands of the session's repo, by name.
+    Commands(Vec<Listed>),
     /// Nothing was done, and why.
     Refused(String),
 }
@@ -180,6 +185,30 @@ pub struct Guide {
     pub text: String,
     /// Changes whenever the text does.
     pub version: String,
+}
+
+/// A command that a repo may run with a secret, as the operator's list has it. Never the
+/// secret, nor its id or variable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Listed {
+    pub name: String,
+    /// Where the program is, which runs.
+    pub program: String,
+    pub args: Vec<ListedArg>,
+    /// Runs without the operator saying yes each time.
+    pub standing: bool,
+}
+
+/// An argument of a [`Listed`] command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ListedArg {
+    /// Given as it is.
+    Fixed(String),
+    /// A slot for a number, with its label.
+    Number(String),
+    /// A slot for one of these.
+    Choice(Vec<String>),
 }
 
 /// What Ludwig runs for a repo now.
@@ -287,6 +316,7 @@ mod tests {
             Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
             Request::Run { .. } => Reply::RunStarted("1".parse().unwrap()),
             Request::RunResult(_) => Reply::RunResult(RunResult::Open),
+            Request::Commands => Reply::Commands(vec![]),
         }
     }
 
@@ -388,6 +418,12 @@ mod tests {
             assert_eq!(refused.to_string(), "no: it runs");
             let refused = client.stop(repo(), RunId("run-1".into())).unwrap_err();
             assert_eq!(refused.to_string(), "no: run-1");
+            let run = client.run_command(sender(), "ci".into(), vec!["42".into()]);
+            let run = run.unwrap();
+            assert_eq!(run, "1".parse().unwrap());
+            assert_eq!(client.run_result(sender(), run).unwrap(), RunResult::Open);
+            assert_eq!(client.commands(sender()).unwrap(), []);
+            client.answer_run(run, true).unwrap();
             assert_eq!(client.run(repo()).unwrap(), running());
         });
     }

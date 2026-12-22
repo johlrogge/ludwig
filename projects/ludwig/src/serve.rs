@@ -12,7 +12,7 @@ use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
-use ipc::{Call, Command, Reply, Request, Responder, RunNow, Sent, Server};
+use ipc::{Call, Command, Listed, ListedArg, Reply, Request, Responder, RunNow, Sent, Server};
 use issue::DirFiles;
 use repos::{NameError, Private};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
@@ -401,7 +401,30 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
         } => done(hub.told(speaker, reported, sequence, missed)?),
         Request::Run { name, values } => Reply::RunStarted(hub.run(speaker, &name, values)?),
         Request::RunResult(id) => Reply::RunResult(hub.run_result(speaker, id)?),
+        Request::Commands => Reply::Commands(listed(hub.commands_of(speaker)?)),
     })
+}
+
+/// The commands as a session sees them: never their secrets, nor where they go.
+fn listed(commands: Vec<(repos::CommandName, repos::Command)>) -> Vec<Listed> {
+    let arg = |arg: &repos::Arg| match arg {
+        repos::Arg::Fixed(fixed) => ListedArg::Fixed(fixed.clone()),
+        repos::Arg::Slot {
+            label,
+            kind: repos::SlotKind::Number,
+        } => ListedArg::Number(label.clone()),
+        repos::Arg::Slot {
+            kind: repos::SlotKind::Choice(choices),
+            ..
+        } => ListedArg::Choice(choices.clone()),
+    };
+    let listed = |(name, command): (repos::CommandName, repos::Command)| Listed {
+        name: name.to_string(),
+        program: command.program().display().to_string(),
+        args: command.args().iter().map(arg).collect(),
+        standing: command.standing(),
+    };
+    commands.into_iter().map(listed).collect()
 }
 
 fn obey(hub: &Hub, command: Command) -> Result<Reply, HubError> {
@@ -665,6 +688,19 @@ mod tests {
         );
         let result = || reply(&hub, &own, call(&sender, Request::RunResult(id)));
         assert_eq!(result(), Reply::RunResult(bus::RunResult::Open));
+        let listed = Listed {
+            name: "ci".into(),
+            program: "/usr/bin/gh".into(),
+            args: vec![ListedArg::Fixed("status".into())],
+            standing: false,
+        };
+        let commands = reply(&hub, &own, call(&sender, Request::Commands));
+        assert_eq!(commands, Reply::Commands(vec![listed]));
+        let Reply::Refused(why) = reply(&hub, &Door::Shared, call(&sender, Request::Commands))
+        else {
+            panic!("the commands were listed through the shared socket");
+        };
+        assert!(why.contains("only its repo has"), "{why}");
 
         let answer = Call::Operator(Command::RunAnswer { id, run: true });
         assert_eq!(
