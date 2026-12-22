@@ -674,15 +674,49 @@ Deno.test("an item is put off and taken back with its draft", () => {
   assert.ok(!isDisabled(button(root, "Send answer")));
 });
 
-Deno.test("Ctrl+Enter sends, Enter alone doesn't", () => {
-  const { root, effects } = open(arrived());
-  const [box] = root.all("textarea");
-  const sends = () => effects.filter((effect) => effect.type === "send").length;
-  box!.type("yes");
-  box!.fire("keydown", { key: "Enter", ctrlKey: false });
-  assert.equal(sends(), 0);
-  box!.fire("keydown", { key: "Enter", ctrlKey: true });
-  assert.equal(sends(), 1);
+/** A keydown of Enter with the modifiers given held, and no others. */
+const enter = (
+  held: Partial<
+    Record<"ctrlKey" | "metaKey" | "altKey" | "shiftKey", boolean>
+  > = {},
+) => ({
+  key: "Enter",
+  ctrlKey: false,
+  metaKey: false,
+  altKey: false,
+  shiftKey: false,
+  ...held,
+});
+
+Deno.test("Ctrl+Enter or Cmd+Enter sends, Enter alone doesn't", () => {
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+    const { root, effects } = open(arrived());
+    const [box] = root.all("textarea");
+    const sends = () => effects.filter(({ type }) => type === "send").length;
+    box!.type("yes");
+    box!.fire("keydown", enter());
+    box!.fire("keydown", enter({ ...mod, shiftKey: true }));
+    assert.equal(sends(), 0);
+    box!.fire("keydown", enter(mod));
+    assert.equal(sends(), 1);
+    assert.deepEqual(effects.at(-1), {
+      type: "send",
+      request: { path: "/replies", body: { item: 3, text: "yes" } },
+    });
+  }
+});
+
+Deno.test("answering by keyboard leaves the focus in the next question's box", () => {
+  const { doc, root, dispatch } = open(
+    arrived(withItems([question(3), question(4)])),
+  );
+  const [first, second] = root.all("textarea");
+  first!.type("yes");
+  first!.fire("keydown", enter({ ctrlKey: true }));
+  dispatch({ type: "sent", item: 3 });
+  dispatch(arrived(withItems([question(4)])));
+  assert.deepEqual(root.all("textarea").slice(0, 1), [second]);
+  assert.equal(doc.activeElement, second);
 });
 
 Deno.test("text for an item that closed elsewhere is shown until dismissed", () => {
@@ -745,16 +779,19 @@ Deno.test("a message is written to any repo and sent with the button", () => {
   assert.equal(section(root, "write").all("p").length, 0);
 });
 
-Deno.test("Ctrl+Enter sends a message from both of its fields", () => {
-  for (const name of ["to", "text"]) {
-    const { root, effects } = open(arrived());
-    boxNamed(root, "to").type("mdma");
-    boxNamed(root, "text").type("Hello");
-    const sends = () => effects.filter(({ type }) => type === "send").length;
-    boxNamed(root, name).fire("keydown", { key: "Enter", ctrlKey: false });
-    assert.equal(sends(), 0);
-    boxNamed(root, name).fire("keydown", { key: "Enter", ctrlKey: true });
-    assert.equal(sends(), 1);
+Deno.test("Ctrl+Enter or Cmd+Enter sends a message from both of its fields", () => {
+  for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+    for (const name of ["to", "text"]) {
+      const { root, effects } = open(arrived());
+      boxNamed(root, "to").type("mdma");
+      boxNamed(root, "text").type("Hello");
+      const sends = () => effects.filter(({ type }) => type === "send").length;
+      boxNamed(root, name).fire("keydown", enter());
+      boxNamed(root, name).fire("keydown", enter({ ...mod, altKey: true }));
+      assert.equal(sends(), 0);
+      boxNamed(root, name).fire("keydown", enter(mod));
+      assert.equal(sends(), 1);
+    }
   }
 });
 
