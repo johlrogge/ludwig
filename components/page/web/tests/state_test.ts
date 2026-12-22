@@ -102,6 +102,22 @@ for (const [name, request] of REQUESTS) {
   });
 }
 
+Deno.test("an offered answer is sent as it is, in place of what was typed", () => {
+  const choose: Action = { type: "choose", item: 3, text: "Not yet" };
+  const step = update(after(arrived, draft(3, "half an ans")), choose);
+  assert.deepEqual(step.effects, [{
+    type: "send",
+    request: { path: "/replies", body: { item: 3, text: "Not yet" } },
+  }]);
+  assert.equal(workOn(step.state, 3).text, "Not yet");
+  assert.equal(workOn(step.state, 3).attempt?.act, "reply");
+  assert.deepEqual(update(step.state, choose).effects, [], "once");
+  const busy = update(after(arrived, draft(3, "yes"), act("putOff")), choose);
+  assert.deepEqual(busy.effects, []);
+  assert.equal(workOn(busy.state, 3).text, "yes", "the draft stays while busy");
+  assert.deepEqual(update(after(nothingOpen), choose).effects, []);
+});
+
 Deno.test("a blank reply is not sent", () => {
   assert.deepEqual(update(after(arrived), act("reply")).effects, []);
   const blank = after(arrived, draft(3, " \n"));

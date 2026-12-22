@@ -149,10 +149,38 @@ Deno.test("a question can be answered, a document read or replied to", () => {
   assert.deepEqual(
     root.all("article").map((item) => texts(item.all("button"))),
     [
-      ["Send answer", "Later"],
+      ["Yes", "Not yet", "Send answer", "Later"],
       ["Mark as read", "Send reply", "Later"],
     ],
   );
+});
+
+Deno.test("an answer the question offers is a button that answers with its text", () => {
+  const options = ["<b>No</b>", "Yes, but\tlater"];
+  const { root, effects, dispatch } = open(
+    arrived(withItems([{ ...question(3), options }, question(4)])),
+  );
+  const [offering, plain] = root.all("article");
+  assert.deepEqual(texts(offering!.all("button")).slice(0, 2), options);
+  assert.deepEqual(root.all("b"), []);
+  assert.deepEqual(texts(plain!.all("button")), ["Send answer", "Later"]);
+
+  const [box] = root.all("textarea");
+  box!.type("half an ans");
+  button(offering!, "<b>No</b>").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/replies", body: { item: 3, text: "<b>No</b>" } },
+  });
+  assert.equal(button(offering!, "Sending…").getAttribute("class"), "reply");
+  assert.ok(offering!.all("button").every(isDisabled));
+  const sends = effects.length;
+  button(offering!, "Yes, but\tlater").fire("click");
+  assert.equal(effects.length, sends, "one answer at a time");
+
+  dispatch({ type: "failed", item: 3, error: "Disk full" });
+  assert.equal(box!.value, "<b>No</b>");
+  assert.ok(!isDisabled(button(offering!, "Yes, but\tlater")));
 });
 
 Deno.test("files open in a new tab, and a picture is shown in its link", () => {

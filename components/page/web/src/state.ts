@@ -125,6 +125,8 @@ export type Action =
   | { readonly type: "disconnected"; readonly retrying: boolean }
   | { readonly type: "draft"; readonly item: number; readonly text: string }
   | { readonly type: "act"; readonly item: number; readonly act: Act }
+  /** Answers with one of the answers the question offers, as if it were typed and sent. */
+  | { readonly type: "choose"; readonly item: number; readonly text: string }
   | {
     readonly type: "write";
     readonly change: Partial<Pick<Outgoing, "to" | "text">>;
@@ -366,6 +368,13 @@ export function update(state: State, action: Action): Step<State, Effect> {
         state: withWork(state, item, { attempt: { act, phase: "sending" } }),
         effects: [{ type: "send", request }],
       };
+    }
+    case "choose": {
+      const { item, text } = action;
+      const work = state.work[item];
+      if (!work || isBusy(work)) return still(state);
+      const typed = withWork(state, item, { text });
+      return update(typed, { type: "act", item, act: "reply" });
     }
     case "write":
       return still(withOutgoing(state, action.change));
