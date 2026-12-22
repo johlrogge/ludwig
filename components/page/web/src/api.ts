@@ -65,6 +65,26 @@ export interface View {
   readonly sharedLimit: string;
 }
 
+/**
+ * A repo's color: a name of the palette, never CSS. Every repo on the operator's list has one
+ * of its own while the palette lasts, the one `repos.json` gives it if no repo before it took
+ * that, otherwise one given out in list order; then they repeat, but never for neighbours on
+ * the list. Null where it stands for a repo that isn't listed, or for the operator: neutral.
+ * The page shows each as a band beside what is the repo's and as the color of its name, in a
+ * shade for each theme.
+ */
+export type Color =
+  | "red"
+  | "blue"
+  | "green"
+  | "orange"
+  | "violet"
+  | "teal"
+  | "pink"
+  | "olive"
+  | "sky"
+  | "amber";
+
 /** A repo with what Ludwig runs for it. */
 export interface Managed {
   readonly name: string;
@@ -134,6 +154,8 @@ export interface Message {
   readonly reply: MessageReply | null;
   /** An issue of the sending repo; for the operator's message, of the receiving repo. */
   readonly issue: number | null;
+  /** The sending repo's; null for the operator. */
+  readonly color: Color | null;
 }
 
 export interface MessageReply {
@@ -155,6 +177,8 @@ export interface Item {
   readonly id: number;
   /** The name of the session it comes from. */
   readonly session: string;
+  /** Its repo's. */
+  readonly color: Color | null;
   /**
    * Whether it is proven that `session` is right: it came through the socket that only that
    * repo's isolated session has. Otherwise it is what the sender claims.
@@ -188,6 +212,8 @@ export interface Session {
   readonly id: string;
   /** Its repo's name; the same for all the repo's worktrees. */
   readonly name: string;
+  /** Its repo's. */
+  readonly color: Color | null;
   readonly dir: string;
   /** When it was last heard from, ready to show, or null if it never was. */
   readonly lastSeen: string | null;
@@ -219,6 +245,8 @@ export type Activity =
 /** A repo and the issues that aren't done in it. */
 export interface Deck {
   readonly repo: string;
+  /** Null for a repo that isn't on the operator's list. */
+  readonly color: Color | null;
   /**
    * "runs" if Ludwig's run of it runs or Claude Code lists a session of it; "unknown" if
    * neither can be told.
@@ -331,6 +359,8 @@ export interface HistoryEntry {
   readonly kind: "status" | "question" | "document";
   readonly id: number;
   readonly session: string;
+  /** Its repo's. */
+  readonly color: Color | null;
   /** When a status was sent, or an item closed, ready to show. */
   readonly at: string;
   readonly text: string;

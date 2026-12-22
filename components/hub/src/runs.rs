@@ -1,12 +1,15 @@
 //! What is known of the sessions that Ludwig runs, from the looks so far.
 
 use bus::RepoName;
+use bus::view::Colors;
 use chrono::{DateTime, Utc};
 use repos::Repo;
 use runner::{Found, Run, Runner, UnitsError};
 
 pub struct Runs {
     pub known: Vec<Known>,
+    /// The color of each listed repo, given out once, when the list is read.
+    pub colors: Colors,
     /// What the operator runs to join a session.
     pub ludwig: String,
     /// What is wrong for as long as the daemon runs.
@@ -50,8 +53,12 @@ impl Runs {
             run: None,
             stale: false,
         });
+        let listed = runner.repos();
+        let wishes: Vec<_> = listed.iter().map(|repo| repo.color).collect();
+        let names = listed.iter().map(|repo| repo.name.clone());
         Self {
             known: known.collect(),
+            colors: names.zip(palette::assign(&wishes)).collect(),
             ludwig: runner.ludwig().display().to_string(),
             lasting,
             doors: Vec::new(),

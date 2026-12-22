@@ -739,11 +739,12 @@ impl Bus {
     }
 
     /// What the page shows, with times in `zone`.
-    pub fn view<Z: TimeZone>(&self, zone: &Z) -> View
+    /// `colors` are those of the listed repos.
+    pub fn view<Z: TimeZone>(&self, zone: &Z, colors: &view::Colors) -> View
     where
         Z::Offset: std::fmt::Display,
     {
-        view::derive(self, zone)
+        view::derive(self, zone, colors)
     }
 }
 

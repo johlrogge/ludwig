@@ -1110,6 +1110,10 @@ mod tests {
             hosts: vec!["admin@mdma-stage2.local".parse().unwrap()],
             known_hosts: "/home/n/.ssh/known_hosts".into(),
         });
+        // Beacon wishes for red first, so kiosk gets a color that is still free.
+        for at in [3, 4] {
+            repos[at].color = Some(palette::Color::Red);
+        }
         let sessions = MemorySessions::default();
         let what = Some("permission prompt".into());
         sessions.now_run(listed(vec![

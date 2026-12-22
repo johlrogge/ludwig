@@ -3,12 +3,13 @@ import type { View } from "../src/api.ts";
 import sample from "./view.json" with { type: "json" };
 
 /**
- * JSON imports widen "question" to string, so kinds, states and a deck's session are
- * checked at run time.
+ * JSON imports widen "question" to string, so kinds, states, colors and a deck's session
+ * are checked at run time.
  */
 type Widened<T> = T extends readonly (infer E)[] ? readonly Widened<E>[]
   : T extends object ? {
       [K in keyof T]: K extends "kind" | "state" | "session" ? string
+        : K extends "color" ? string | null
         : Widened<T[K]>;
     }
   : T;
@@ -74,6 +75,14 @@ Deno.test("the sample view has the shape the page expects", () => {
   assert.deepEqual(
     [...new Set(needs.map(({ state }) => state))].sort(),
     ["done", "open", "unknown"],
+  );
+  assert.deepEqual(
+    decks.map(({ color }) => color),
+    ["blue", "green", "orange", "red", "violet"],
+  );
+  assert.deepEqual(
+    messages.map(({ from, color }) => from === null ? color : "listed"),
+    messages.map(({ from }) => from === null ? null : "listed"),
   );
   assert.deepEqual(
     decks.map(({ ssh }) => ssh),

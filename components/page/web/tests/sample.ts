@@ -15,6 +15,7 @@ export const question = (id: number): Item => ({
   kind: "question",
   id,
   session: "mdma",
+  color: "orange",
   proven: true,
   at: "21 Dec 12:04",
   text: `Question ${id}`,

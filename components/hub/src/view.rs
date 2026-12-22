@@ -77,7 +77,7 @@ impl View {
         let problems: Vec<_> = runs.problems().chain(activities.problems()).collect();
         Self {
             bus: bus
-                .view(zone)
+                .view(zone, &runs.colors)
                 .with_sessions(|heard| activities.with(heard, bus, runs)),
             decks: decks(sources, zone),
             managed: runs

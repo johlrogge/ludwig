@@ -143,7 +143,10 @@ mod tests {
             "an issue of another repo"
         );
         assert_eq!(bus.threads(&repo("a")).for_you, 2);
-        assert_eq!(bus.view(&Utc).waiting[0].issue, issue("13"));
+        assert_eq!(
+            bus.view(&Utc, &Default::default()).waiting[0].issue,
+            issue("13")
+        );
 
         bus.apply(bus.later(question, true, at(1)).unwrap());
         assert_eq!(thread(&bus, "a", "13").for_you, 1, "put off, still open");
@@ -175,7 +178,10 @@ mod tests {
         };
         assert_eq!(waits(&bus), [repo("utsikt")], "a status waits for nothing");
         assert_eq!(thread(&bus, "utsikt", "8"), Thread::default());
-        assert_eq!(bus.view(&Utc).messages[1].issue, issue("8"));
+        assert_eq!(
+            bus.view(&Utc, &Default::default()).messages[1].issue,
+            issue("8")
+        );
         let answer = bus.reply_from(&of("utsikt"), question, "80".into(), at(1));
         bus.apply(answer.unwrap());
         assert_eq!(waits(&bus), []);

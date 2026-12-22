@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(ids.map(|id| id.to_string()), ["1", "2", "3", "4"]);
         bus.apply(bus.reply(ids[0], "5839".into(), at(1)).unwrap());
 
-        let view = bus.view(&Utc);
+        let view = bus.view(&Utc, &Default::default());
         assert_eq!((view.waiting, view.later), (vec![], vec![]));
         assert_eq!(view.history, []);
         assert!(view.sessions.iter().all(|s| s.status.is_none()));
@@ -450,10 +450,13 @@ mod tests {
     fn a_session_can_reply_to_the_operator_once() {
         let mut bus = Bus::default();
         let id = bus.writes("b");
-        assert!(!bus.view(&Utc).messages[0].open, "nothing needs an answer");
+        assert!(
+            !bus.view(&Utc, &Default::default()).messages[0].open,
+            "nothing needs an answer"
+        );
         bus.apply(bus.reply_from(&of("b"), id, "On it".into(), at(1)).unwrap());
 
-        let message = &bus.view(&Utc).messages[0];
+        let message = &bus.view(&Utc, &Default::default()).messages[0];
         let reply = message.reply.as_ref().unwrap();
         assert_eq!(
             (&reply.from, reply.text.as_str()),
@@ -491,7 +494,10 @@ mod tests {
         bus.asks("a", "b");
         let moved = through(&Door::Shared, "a", "c");
         bus.apply(bus.arrive(&moved, at(1)));
-        assert_eq!(bus.view(&Utc).messages[0].from, Some(repo("a")));
+        assert_eq!(
+            bus.view(&Utc, &Default::default()).messages[0].from,
+            Some(repo("a"))
+        );
         assert_eq!(bus.arrive(&moved, at(1)), [], "nothing new");
         let repos: Vec<_> = bus.repos().collect();
         assert_eq!(repos, [&repo("c"), &repo("a")], "b was never heard from");
@@ -565,7 +571,7 @@ mod tests {
                 bus.reply_from(&speaks("b"), to_repo, "80".into(), at(1))
                     .unwrap(),
             );
-            let view = bus.view(&Utc);
+            let view = bus.view(&Utc, &Default::default());
             assert_eq!(view.waiting[0].proven, proven);
             assert_eq!(view.messages[0].proven, proven);
             assert_eq!(view.messages[0].reply.as_ref().unwrap().proven, proven);
@@ -584,7 +590,7 @@ mod tests {
         let question = bus.asks("a", "b");
         bus.writes("b");
         bus.apply(bus.reply(question, "80".into(), at(1)).unwrap());
-        let messages = bus.view(&Utc).messages;
+        let messages = bus.view(&Utc, &Default::default()).messages;
         assert!(messages[0].proven && !messages[1].proven);
         assert!(messages[1].reply.as_ref().unwrap().proven);
     }
@@ -595,7 +601,7 @@ mod tests {
         let question = bus.sent(bus.ask(&started("a"), Ask::new(None, "?"), vec![], at(0)));
         let posing = through(&Door::Shared, "a", "c");
         bus.apply(bus.arrive(&posing, at(1)));
-        let item = &bus.view(&Utc).waiting[0];
+        let item = &bus.view(&Utc, &Default::default()).waiting[0];
         assert_eq!((&*item.item.session, item.proven), ("a", true));
         assert!(bus.answer_to(&of("a"), question).is_ok());
         assert!(bus.answer_to(&of("c"), question).is_err());
