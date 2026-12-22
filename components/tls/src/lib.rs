@@ -6,8 +6,9 @@
 //! before it expires: at the next start, or when [`Certificate::renew_at`] is called, which
 //! the server's configuration picks up at once. Nothing here knows what the server is for.
 //!
-//! The files, in the directory given: `ca.crt` (to install on each device), `ca.key`,
-//! `server.crt` and `server.key`. The keys are only for the owner to read.
+//! The files, in the directory given: `ca.crt` (to install on each device), `ca.key`, and
+//! `server.pem`, the server's certificate and its key in one file, so that they are always
+//! written together. The keys are only for the owner to read.
 
 use std::fmt;
 use std::fs::{self, DirBuilder, OpenOptions};
@@ -41,8 +42,8 @@ pub const RENEW_BEFORE: Duration = Duration::days(30);
 
 const CA_CERT: &str = "ca.crt";
 const CA_KEY: &str = "ca.key";
-const SERVER_CERT: &str = "server.crt";
-const SERVER_KEY: &str = "server.key";
+const SERVER: &str = "server.pem";
+const KEY_BEGINS: &str = "-----BEGIN PRIVATE KEY-----";
 
 /// What a server needs, and what a device needs to trust it.
 pub struct Tls {
@@ -54,6 +55,9 @@ pub struct Tls {
     pub ca_pem: String,
     /// What `config` serves, and renews it.
     pub certificate: Certificate,
+    /// Whether an authority was there, and another one was made in its place: every device
+    /// must install the new one.
+    pub replaced: bool,
 }
 
 /// The server certificate that a configuration from [`load_or_make`] serves. Clones are
@@ -164,9 +168,9 @@ pub fn load_or_make_at(dir: &Path, names: &[String], now: OffsetDateTime) -> Res
         .mode(0o700)
         .create(dir)
         .map_err(|cause| io_error(dir, cause))?;
-    let ca = match Ca::load(dir)? {
-        Some(ca) if ca.fits(names) => ca,
-        _ => Ca::make(dir, names, now)?,
+    let (ca, replaced) = match Ca::load(dir)? {
+        Some(ca) if ca.fits(names) => (ca, false),
+        old => (Ca::make(dir, names, now)?, old.is_some()),
     };
     let server = match Server::load(dir, &ca)? {
         Some(server) if server.fits(names, now) => server,
@@ -188,6 +192,7 @@ pub fn load_or_make_at(dir: &Path, names: &[String], now: OffsetDateTime) -> Res
         fingerprint,
         ca_pem,
         certificate,
+        replaced,
     })
 }
 
@@ -333,18 +338,26 @@ struct Server {
 }
 
 impl Server {
-    /// `None` if there is none, or it isn't from `ca`.
+    /// `None` if there is none that can be used: none at all, one that can't be read, one
+    /// whose key isn't its own, or one that isn't from `ca`. Then a new one is made.
     fn load(dir: &Path, ca: &Ca) -> Result<Option<Self>, TlsError> {
-        let path = dir.join(SERVER_CERT);
-        let key_path = dir.join(SERVER_KEY);
-        let (Some(pem), Some(key)) = (read(&path)?, read(&key_path)?) else {
+        let path = dir.join(SERVER);
+        let Some(text) = read(&path)? else {
             return Ok(None);
         };
-        let key = KeyPair::from_pem(&key).map_err(|e| bad(&key_path, e))?;
-        let der = der_of(&path, &pem)?;
-        let cert = parse(&path, &der)?;
+        let Some(at) = text.find(KEY_BEGINS) else {
+            return Ok(None);
+        };
+        let (pem, key) = text.split_at(at);
+        let (Ok(key), Ok(der)) = (KeyPair::from_pem(key), der_of(&path, pem)) else {
+            return Ok(None);
+        };
+        let Ok(cert) = parse(&path, &der) else {
+            return Ok(None);
+        };
         let from_ca = parse(&dir.join(CA_CERT), &ca.der)?;
-        if cert.verify_signature(Some(from_ca.public_key())).is_err() {
+        let own_key = cert.public_key().raw == key.subject_public_key_info();
+        if !own_key || cert.verify_signature(Some(from_ca.public_key())).is_err() {
             return Ok(None);
         }
         let mut names: Vec<String> = match cert.subject_alternative_name() {
@@ -397,8 +410,9 @@ impl Server {
         params.not_before = now - Duration::hours(1);
         params.not_after = now + SERVER_LIFETIME;
         let cert = params.signed_by(&key, &ca.issuer()?)?;
-        write_private(&dir.join(SERVER_KEY), &key.serialize_pem())?;
-        write(&dir.join(SERVER_CERT), &cert.pem())?;
+        let both = format!("{}{}", cert.pem(), key.serialize_pem());
+        debug_assert!(both.contains(KEY_BEGINS), "rcgen writes PKCS#8");
+        write_private(&dir.join(SERVER), &both)?;
         let mut names = names.to_vec();
         names.sort();
         names.dedup();

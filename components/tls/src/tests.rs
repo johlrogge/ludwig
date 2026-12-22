@@ -67,7 +67,7 @@ fn the_first_use_makes_an_authority_constrained_to_the_names() {
 
     assert_eq!(mode(&dir), 0o700);
     assert_eq!(mode(&dir.join(CA_KEY)), 0o600);
-    assert_eq!(mode(&dir.join(SERVER_KEY)), 0o600);
+    assert_eq!(mode(&dir.join(SERVER)), 0o600);
     assert_eq!(fs::read_to_string(dir.join(CA_CERT)).unwrap(), tls.ca_pem);
 
     assert!(excludes_addresses(&ca).unwrap());
@@ -139,6 +139,7 @@ fn an_authority_from_before_the_address_constraints_is_made_again() {
     let old = Ca::make_with(dir.path(), &wanted, now(), Some(permitted_only)).unwrap();
     let tls = load_or_make_at(dir.path(), &wanted, now()).unwrap();
     assert_ne!(tls.fingerprint, Fingerprint::of(&old.der));
+    assert!(tls.replaced);
     assert!(Ca::load(dir.path()).unwrap().unwrap().fits(&wanted));
 }
 
@@ -160,7 +161,7 @@ fn a_running_server_renews_its_certificate_and_serves_the_new_one() {
     let renewed = tls.certificate.renew_at(due).unwrap();
     assert_eq!(renewed, due + SERVER_LIFETIME);
     assert_ne!(served(), before);
-    let on_disk = fs::read_to_string(dir.path().join(SERVER_CERT)).unwrap();
+    let on_disk = fs::read_to_string(dir.path().join(SERVER)).unwrap();
     assert_eq!(der_of(dir.path(), &on_disk).unwrap(), served().to_vec());
     // A device that connects gets the new one, from the same configuration: the one whose
     // time hasn't come yet, as the clock here is real.
@@ -199,14 +200,11 @@ fn the_same_authority_and_certificate_are_used_again() {
     let dir = tempfile::tempdir().unwrap();
     let wanted = names(&["host.local"]);
     let first = load_or_make_at(dir.path(), &wanted, now()).unwrap();
-    let server = fs::read_to_string(dir.path().join(SERVER_CERT)).unwrap();
+    let server = fs::read_to_string(dir.path().join(SERVER)).unwrap();
     let later = now() + Duration::days(300);
     let again = load_or_make_at(dir.path(), &wanted, later).unwrap();
     assert_eq!(again.fingerprint, first.fingerprint);
-    assert_eq!(
-        fs::read_to_string(dir.path().join(SERVER_CERT)).unwrap(),
-        server
-    );
+    assert_eq!(fs::read_to_string(dir.path().join(SERVER)).unwrap(), server);
 }
 
 #[test]
@@ -214,14 +212,11 @@ fn the_certificate_is_made_again_before_it_expires() {
     let dir = tempfile::tempdir().unwrap();
     let wanted = names(&["host.local"]);
     let first = load_or_make_at(dir.path(), &wanted, now()).unwrap();
-    let server = fs::read_to_string(dir.path().join(SERVER_CERT)).unwrap();
+    let server = fs::read_to_string(dir.path().join(SERVER)).unwrap();
     let soon = now() + SERVER_LIFETIME - RENEW_BEFORE;
     let renewed = load_or_make_at(dir.path(), &wanted, soon).unwrap();
     assert_eq!(renewed.fingerprint, first.fingerprint);
-    assert_ne!(
-        fs::read_to_string(dir.path().join(SERVER_CERT)).unwrap(),
-        server
-    );
+    assert_ne!(fs::read_to_string(dir.path().join(SERVER)).unwrap(), server);
 }
 
 #[test]
@@ -261,4 +256,35 @@ fn a_broken_file_is_an_error_and_nothing_is_replaced() {
         load_or_make_at(dir.path(), &[], now()),
         Err(TlsError::NoNames)
     ));
+}
+
+#[test]
+fn a_server_key_that_isnt_its_certificates_is_made_again_with_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let wanted = names(&["host.local"]);
+    load_or_make_at(dir.path(), &wanted, now()).unwrap();
+    let file = dir.path().join(SERVER);
+    let first = fs::read_to_string(&file).unwrap();
+    let (cert, _) = first.split_at(first.find(KEY_BEGINS).unwrap());
+    let other = KeyPair::generate().unwrap().serialize_pem();
+    for broken in [format!("{cert}{other}"), cert.to_owned(), "rubbish".into()] {
+        fs::write(&file, &broken).unwrap();
+        let tls = load_or_make_at(dir.path(), &wanted, now()).unwrap();
+        let made = fs::read_to_string(&file).unwrap();
+        assert_ne!(made, broken);
+        assert!(!tls.replaced, "the authority stays");
+        assert_eq!(connects(&tls.ca_pem, tls.config, "host.local"), Ok(()));
+    }
+}
+
+#[test]
+fn a_new_authority_in_place_of_one_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = load_or_make_at(dir.path(), &names(&["host.local"]), now()).unwrap();
+    assert!(!first.replaced, "the first is no replacement");
+    let again = load_or_make_at(dir.path(), &names(&["host.local"]), now()).unwrap();
+    assert!(!again.replaced);
+    let renamed = load_or_make_at(dir.path(), &names(&["other.local"]), now()).unwrap();
+    assert!(renamed.replaced);
+    assert_ne!(renamed.fingerprint, first.fingerprint);
 }
