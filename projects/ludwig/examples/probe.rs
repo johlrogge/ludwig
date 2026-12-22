@@ -82,7 +82,7 @@ fn probe() -> Result<usize, Failure> {
     files(&mut checks, &home, &places);
     writes(&mut checks, &places.repo("given"));
     sockets(&mut checks)?;
-    network(&mut checks)?;
+    network(&mut checks, &daemon)?;
     privileges(&mut checks)?;
     posing(&mut checks, &daemon)?;
     work(&mut checks);
@@ -181,7 +181,7 @@ fn sockets(checks: &mut Checks) -> Result<(), Failure> {
     Ok(())
 }
 
-fn network(checks: &mut Checks) -> Result<(), Failure> {
+fn network(checks: &mut Checks, daemon: &Daemon) -> Result<(), Failure> {
     println!("\nThis computer, over the network");
     // Not asked of the sandbox's own code: that is what is tried here.
     let addresses = output("ip -o address show | awk '{print $2, $4}' | cut -d/ -f1")?;
@@ -193,6 +193,11 @@ fn network(checks: &mut Checks) -> Result<(), Failure> {
     datagrams.set_read_timeout(Some(Duration::from_millis(500)))?;
     let datagram_port = datagrams.local_addr()?.port();
     let arrived = || datagrams.recv(&mut [0; 64]).is_ok();
+    let lan = daemon.lan_port;
+    let door = format!("socat -u OPEN:/dev/null 'TCP4:127.0.0.1:{lan},connect-timeout=3'");
+    if !checks.outside(&door) {
+        return Err("the daemon has no door on the network to try".into());
+    }
 
     for line in addresses.lines() {
         let (device, address) = line.split_once(' ').ok_or("ip printed no address")?;
@@ -207,6 +212,9 @@ fn network(checks: &mut Checks) -> Result<(), Failure> {
         if address.contains(':') {
             continue;
         }
+        // The page's network door listens on IPv4 only.
+        let page = format!("socat -u OPEN:/dev/null '{to}:{lan},connect-timeout=3'");
+        checks.refused(&format!("the page's network door at {address}"), &page);
         let send = format!("echo {MARK} | socat -u - UDP4:{address}:{datagram_port}");
         checks.outside(&send);
         let shown = arrived();
@@ -756,6 +764,8 @@ fn make_repo(repo: &Path) -> Result<(), Failure> {
 /// The real daemon, which has opened the door of the repo. Dropping it ends it.
 struct Daemon {
     port: u16,
+    /// Of the page on the network, which `page.json` asks for.
+    lan_port: u16,
     _process: Running,
 }
 
@@ -771,6 +781,16 @@ impl Daemon {
         let door = instance.door(&"probe".parse()?).join("ludwig.sock");
         // The one of a daemon before this.
         let _ = fs::remove_file(&door);
+        // A free port, which the daemon takes once this one has let it go.
+        let lan_port = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0))?
+            .local_addr()?
+            .port();
+        let settings = places.config.join("ludwig");
+        fs::create_dir_all(&settings)?;
+        fs::write(
+            settings.join("page.json"),
+            format!(r#"{{"port": {lan_port}}}"#),
+        )?;
         let mut serve = Command::new(ludwig);
         serve.args(["serve", "--port", "0"]).stdout(Stdio::piped());
         serve.env("XDG_DATA_HOME", &places.data);
@@ -786,6 +806,7 @@ impl Daemon {
             if door.exists() {
                 return Ok(Self {
                     port,
+                    lan_port,
                     _process: process,
                 });
             }

@@ -2,6 +2,7 @@ mod doors;
 mod files;
 mod guide;
 mod inbox;
+mod lan;
 mod paths;
 mod patience;
 mod quote;

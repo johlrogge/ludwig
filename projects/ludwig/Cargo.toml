@@ -17,14 +17,19 @@ hub.workspace = true
 ipc.workspace = true
 issue.workspace = true
 repos.workspace = true
+rustix = { workspace = true, features = ["system"] }
 runner.workspace = true
 sandbox.workspace = true
 secrets.workspace = true
 sessions.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
+tls.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "signal", "sync", "time"] }
 web.workspace = true
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+serde.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 nng.workspace = true

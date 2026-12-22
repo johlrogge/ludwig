@@ -10,7 +10,7 @@ publish = false
 
 [workspace.dependencies]
 attachment = { path = "components/attachment" }
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio"] }
 base64 = "0.22"
 bus = { path = "components/bus" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
@@ -39,6 +39,7 @@ stainless-facts = "0.7"
 subtle = "2.6"
 tempfile = "3"
 thiserror = "2"
+tls = { path = "components/tls" }
 tokio = { version = "1", default-features = false }
 tokio-stream = { version = "0.1", default-features = false, features = ["sync"] }
 web = { path = "components/web" }

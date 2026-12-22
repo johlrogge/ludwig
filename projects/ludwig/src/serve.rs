@@ -20,13 +20,14 @@ use secrets::Bws;
 use sessions::{ClaudeCode, Watch};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
 use crate::doors::Doors;
 use crate::guide;
+use crate::lan;
 
 const DEFAULT_PORT: u16 = 5839;
 
@@ -68,7 +69,12 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let log = FileLog::open(&data_dir)?;
     let files = FileStore::new(DirStorage::open(&data_dir)?);
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let (runner, problems) = runner(ctx, &path)?;
+    let (runner, mut problems) = runner(ctx, &path)?;
+    let lan = lan::open(&ctx.paths.page_file()?, &data_dir.join("tls")).await;
+    let lan = lan.unwrap_or_else(|problem| {
+        problems.push(problem);
+        None
+    });
     let watch = Watch::new(ClaudeCode::find(&path), repo_in);
     // Only the directories on the operator's list are read, never one that a session names.
     let hub = Hub::open(
@@ -104,16 +110,26 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         }
     });
 
-    let (stop_web, web_stopped) = oneshot::channel::<()>();
-    let door = web::Door::Local {
-        port,
-        network: None,
+    let (stop_web, web_stopped) = watch::channel(());
+    let stopped = move || {
+        let mut stopped = web_stopped.clone();
+        async move {
+            let _ = stopped.changed().await;
+        }
     };
+    let network = lan.as_ref().map(|lan| lan.network.clone());
+    let door = web::Door::Local { port, network };
     let web = axum::serve(listener, web::router(hub.clone(), door));
-    let web = web.with_graceful_shutdown(async {
-        let _ = web_stopped.await;
-    });
-    let web = tokio::spawn(web.into_future());
+    let mut webs = vec![tokio::spawn(
+        web.with_graceful_shutdown(stopped()).into_future(),
+    )];
+    let lan_url = lan.as_ref().map(|lan| lan.url.clone());
+    if let Some(lan) = lan {
+        let web = axum::serve(lan.listener, web::router(hub.clone(), lan.door));
+        webs.push(tokio::spawn(
+            web.with_graceful_shutdown(stopped()).into_future(),
+        ));
+    }
 
     let looks = [
         tokio::spawn(look_at_runs(hub.clone(), doors)),
@@ -122,6 +138,9 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     ];
 
     println!("Ludwig is at http://127.0.0.1:{port}/");
+    if let Some(url) = lan_url {
+        println!("and, for paired devices, on the network at {url}");
+    }
     tokio::select! {
         _ = interrupt.recv() => {}
         _ = terminate.recv() => {}
@@ -138,10 +157,22 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     stop_ipc.stop();
     hub.close();
     drop(stop_web);
-    if let Ok(ended) = tokio::time::timeout(GRACE, web).await {
-        ended??;
+    let webs = all_ended(webs);
+    if let Ok(ended) = tokio::time::timeout(GRACE, webs).await {
+        for web in ended {
+            web??;
+        }
     }
     Ok(ipc.await??)
+}
+
+/// Every one of them, once all have ended.
+async fn all_ended<T>(handles: Vec<JoinHandle<T>>) -> Vec<Result<T, JoinError>> {
+    let mut ended = Vec::with_capacity(handles.len());
+    for handle in handles {
+        ended.push(handle.await);
+    }
+    ended
 }
 
 /// What starts the sessions, and what stands in its way. The rest works without it.
