@@ -1,0 +1,21 @@
+[package]
+name = "errand"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "One run of a listed command with one secret, outside the session's sandbox"
+
+[dependencies]
+base64.workspace = true
+program.workspace = true
+sandbox.workspace = true
+secrets.workspace = true
+thiserror.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

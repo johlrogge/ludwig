@@ -34,7 +34,9 @@ pub fn repo_of(dir: &Path) -> Result<RepoName, NameError> {
         Err(CallError::Failed { why, .. }) if is_outside_git(&why) => last_part(dir),
         Err(CallError::Failed { why, .. }) => return Err(NameError::Git(why)),
         Err(CallError::NotRun { cause, .. }) => return Err(NameError::NoGit(cause)),
-        Err(e @ CallError::TimedOut { .. }) => return Err(NameError::Git(e.to_string())),
+        Err(e @ (CallError::TimedOut { .. } | CallError::TooLong { .. })) => {
+            return Err(NameError::Git(e.to_string()));
+        }
     };
     name.parse().map_err(|_| NameError::NoName(dir.to_owned()))
 }

@@ -108,7 +108,9 @@ fn said(error: CallError) -> String {
     match error {
         CallError::Failed { status, .. } => format!("bws failed, with {status}"),
         // Ludwig's own words.
-        error @ (CallError::NotRun { .. } | CallError::TimedOut { .. }) => error.to_string(),
+        error @ (CallError::NotRun { .. }
+        | CallError::TimedOut { .. }
+        | CallError::TooLong { .. }) => error.to_string(),
     }
 }
 
