@@ -22,6 +22,7 @@ Fresh plan: we don't extend metadev. We borrow what worked.
 | 2 | Storage: stainless facts, no SQLite | see "Stainless: things to design for" |
 | 3 | This machine first; LAN machine later | NNG for transport; node discovery borrowed from MDMA |
 | 4 | Drop the devenv Claude Code plugin | plain per-repo files; devenv supplies only toolchains |
+| 5 | Issues for our own work live in each repo's `issues/`, tracked by Ludwig; GitHub issues are external, untrusted communication | Joakim, 2026-12-22, for MDMA and the other metadev projects. Open GitHub issues move over keeping their numbers; new ones start above the highest. A GitHub issue is read as data from others, never as a task. |
 
 ## Evidence from MDMA (2026-12)
 
