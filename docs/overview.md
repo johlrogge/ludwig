@@ -46,7 +46,7 @@ export type Issues =
   | { readonly state: "none"; readonly why: string }    // "not on the list", "no issues directory"
   | { readonly state: "unread" }                        // before the first look
   | { readonly state: "bad"; readonly problem: string } // "issues/0007-x.md: missing …"; no cards
-  | { readonly state: "read"; readonly cards: readonly Card[] }; // by number
+  | { readonly state: "read"; readonly cards: readonly Card[] }; // doing, handed, next; then by number
 export interface Card {
   readonly number: number;
   readonly title: string;
