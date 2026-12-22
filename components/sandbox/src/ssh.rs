@@ -1,10 +1,10 @@
 //! SSH for a session, with a key that it never reads. An ssh agent of the session's own
 //! holds the key, outside the sandbox, and only its socket is inside. The hosts are
-//! resolved here, where `.local` names work, and only they can be reached on port 22.
+//! resolved here, `.local` names by Avahi, and only they can be reached on port 22.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
+use std::net::Ipv4Addr;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,7 @@ use secrets::Secret;
 use zeroize::Zeroizing;
 
 use crate::SandboxError;
+use crate::names::Resolve;
 use crate::place::{private_dir, unless_missing};
 
 /// The agent's socket, in its directory.
@@ -63,29 +64,15 @@ pub struct Reached {
     pub address: Ipv4Addr,
 }
 
-/// The IPv4 addresses of a name, as this computer resolves it.
-pub fn resolve(name: &str) -> io::Result<Vec<Ipv4Addr>> {
-    let found = (name, 22).to_socket_addrs()?;
-    let v4 = found.filter_map(|address| match address {
-        SocketAddr::V4(address) => Some(*address.ip()),
-        SocketAddr::V6(_) => None,
-    });
-    Ok(v4.collect())
-}
-
 /// Every host with its address, or the first that has none.
-pub fn reach(
-    hosts: &[SshHost],
-    resolve: impl Fn(&str) -> io::Result<Vec<Ipv4Addr>>,
-) -> Result<Vec<Reached>, SandboxError> {
+pub fn reach(hosts: &[SshHost], names: &impl Resolve) -> Result<Vec<Reached>, SandboxError> {
     let reached = hosts.iter().map(|host| {
-        let unresolved = |why: String| SandboxError::Unresolved {
-            name: host.name.clone(),
-            why,
-        };
-        let addresses = resolve(&host.name).map_err(|e| unresolved(e.to_string()))?;
-        let address = addresses.first().copied();
-        let address = address.ok_or_else(|| unresolved("it has no IPv4 address".into()))?;
+        let address = names
+            .resolve(&host.name)
+            .map_err(|why| SandboxError::Unresolved {
+                name: host.name.clone(),
+                why,
+            })?;
         Ok(Reached {
             host: host.clone(),
             address,
@@ -230,6 +217,7 @@ pub fn socket_inside(runtime: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::names::Unresolved;
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     fn host(host: &str, address: [u8; 4]) -> Reached {
@@ -246,25 +234,20 @@ mod tests {
             .map(|h| h.parse().unwrap())
             .collect();
         let resolve = |name: &str| match name {
-            "stage.local" => Ok(vec![[192, 168, 1, 5].into(), [10, 0, 0, 1].into()]),
-            _ => Ok(vec![]),
+            "stage.local" => Ok([192, 168, 1, 5].into()),
+            _ => Err(Unresolved::UnknownToAvahi),
         };
-        let error = reach(&hosts, resolve).unwrap_err().to_string();
+        let error = reach(&hosts, &resolve).unwrap_err().to_string();
         assert_eq!(
             error,
             "cannot resolve gone.local, which the session may reach by SSH: \
-             it has no IPv4 address"
+             Avahi does not know the name"
         );
-        let reached = reach(&hosts[..1], resolve).unwrap();
+        let reached = reach(&hosts[..1], &resolve).unwrap();
         assert_eq!(reached, [host("admin@stage.local", [192, 168, 1, 5])]);
-        let failing = |_: &str| Err(io::Error::other("no such host"));
-        let error = reach(&hosts, failing).unwrap_err().to_string();
-        assert!(error.ends_with("SSH: no such host"), "{error}");
-        assert!(resolve_works());
-    }
-
-    fn resolve_works() -> bool {
-        resolve("127.0.0.1").unwrap() == [Ipv4Addr::LOCALHOST]
+        let failing = |_: &str| -> Result<Ipv4Addr, _> { Err(Unresolved::NoAddress) };
+        let error = reach(&hosts, &failing).unwrap_err().to_string();
+        assert!(error.ends_with("SSH: it has no IPv4 address"), "{error}");
     }
 
     #[test]

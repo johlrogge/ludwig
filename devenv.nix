@@ -18,6 +18,7 @@
     pkgs.passt # its network
     pkgs.nftables # what closes that network to this computer's own services
     pkgs.openssh # the ssh agent of such a session, which holds a key it never reads
+    pkgs.avahi # resolves the .local names of hosts that sessions reach by SSH
     pkgs.bws # Bitwarden Secrets Manager, where the secrets that sessions use come from
   ];
 
