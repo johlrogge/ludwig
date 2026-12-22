@@ -43,6 +43,9 @@ pub struct Blocked {
     /// When it was said.
     pub at: String,
     pub issue: Option<IssueNumber>,
+    /// Whether it is proven that a session of the repo said it: it came through the socket
+    /// that only that repo's session has.
+    pub proven: bool,
 }
 
 /// Whether a session of a repo runs.
@@ -171,6 +174,7 @@ where
             reason: block.reason.clone(),
             at: show_time(block.at, zone),
             issue: block.issue,
+            proven: block.proven,
         }),
         issues,
     }

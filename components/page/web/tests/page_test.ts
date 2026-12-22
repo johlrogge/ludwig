@@ -763,7 +763,7 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
   const reason = "<b>No</b> network & <img src=x onerror=alert(1)>";
   const cards = sample.decks.find(({ repo }) => repo === "beacon")!.issues;
   const { root } = open(arrived(withDeck({
-    blocked: { reason, at: "21 Dec 12:20", issue: 2 },
+    blocked: { reason, at: "21 Dec 12:20", issue: 2, proven: true },
     issues: cards.state === "read"
       ? {
         ...cards,
@@ -783,6 +783,14 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
   assert.deepEqual(
     deck.all("li").map((li) => li.all("p")[0]!.getAttribute("class")),
     ["title", "blocked", "title"],
+  );
+
+  const claimed = { reason, at: "21 Dec 12:20", issue: null, proven: false };
+  const { root: unproven } = open(arrived(withDeck({ blocked: claimed })));
+  const said = section(unproven, "overview").all("p")[0]!;
+  assert.equal(
+    said.text,
+    `BLOCKED (not verified) since 21 Dec 12:20: ${reason}`,
   );
 
   const { root: unblocked } = open(arrived(withDeck({ blocked: null })));

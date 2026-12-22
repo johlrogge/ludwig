@@ -166,6 +166,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
           ` since ${blocked.at}`,
         ].join(""),
         blocked.reason,
+        blocked.proven,
       ),
       h("p", { id, class: "repo" }, repo),
       h("p", { class: "heard" }, headline(deck)),
@@ -180,12 +181,20 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
   );
 }
 
-/** Above everything else on a deck or card; the reason is the repo's text, never markup. */
-function blockedLine(about: string, reason: string): View<Action> {
+/**
+ * Above everything else on a deck or card; the reason is the repo's text, never markup. One
+ * that only a session's own word says is of the repo is marked so.
+ */
+function blockedLine(
+  about: string,
+  reason: string,
+  proven = true,
+): View<Action> {
   return h(
     "p",
     { class: "blocked" },
     h("span", { class: "flag" }, "BLOCKED"),
+    proven ? null : h("span", { class: "claimed" }, " (not verified)"),
     `${about}: ${reason}`,
   );
 }

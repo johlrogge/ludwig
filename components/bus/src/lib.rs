@@ -268,7 +268,7 @@ impl Bus {
                 self.heard_from(&session, place_of(&value), proven, at)
             }
         };
-        self.fold_block(repo.as_ref(), &value, at);
+        self.fold_block(repo.as_ref(), proven, &value, at);
         let message = |session, repo, text, kind, issue| Message {
             session,
             repo,

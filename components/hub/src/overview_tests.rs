@@ -527,6 +527,7 @@ fn a_block_shows_on_the_deck_and_on_the_card_of_its_issue_until_it_ends() {
         reason: reason.into(),
         at: "21 Dec 11:03".into(),
         issue: Some(number("11")),
+        proven: true,
     });
     assert_eq!(overview.deck().blocked, shown);
     let cards = vec![(number("10"), None), (number("11"), Some(reason.into()))];
@@ -563,6 +564,7 @@ fn the_coordinator_hears_of_a_block_at_once() {
     let deck = view.decks.iter().find(|deck| deck.repo == name("mdma"));
     let blocked = deck.unwrap().blocked.clone().unwrap();
     assert_eq!(blocked.reason, "Stuck on a prompt");
+    assert!(!blocked.proven, "through the shared socket");
 
     let told = hub.next_message(&overview.door("session-a")).unwrap();
     assert_eq!(told.from, Some(name("mdma")));

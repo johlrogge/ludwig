@@ -240,6 +240,11 @@ export interface Blocked {
   readonly at: string;
   /** An issue of the repo that it is about, or null. */
   readonly issue: number | null;
+  /**
+   * Whether it is proven that a session of the repo said it: it came through the socket that
+   * only that repo's session has. Otherwise any session may have claimed the repo.
+   */
+  readonly proven: boolean;
 }
 
 /** What is known of a repo's issues. */
