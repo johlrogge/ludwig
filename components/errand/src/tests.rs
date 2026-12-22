@@ -105,6 +105,29 @@ fn a_secret_that_the_cap_splits_is_withheld() {
 }
 
 #[test]
+fn cut_output_is_withheld_as_unchecked_when_the_secret_is_too_long_to_check() {
+    // 6 bytes for each of the secret's, and 4, fit in the margin up to 10922 bytes.
+    let long = vec![b'k'; MARGIN / 6 + 1];
+    let errands = printing(&vec![b'a'; CAP + 10]);
+    let error = run(&errands, "GH_TOKEN", &long).unwrap_err();
+    assert_eq!(error, ErrandError::Unchecked);
+    let why = "its output passed 1 MiB, and the secret is too long to check across the cut, \
+               so the output is withheld";
+    assert_eq!(error.to_string(), why);
+    let whole = printing(&vec![b'a'; CAP]);
+    assert!(
+        run(&whole, "GH_TOKEN", &long).is_ok(),
+        "output that wasn't cut is checked"
+    );
+    let short = &long[..MARGIN / 6];
+    let errands = printing(&vec![b'a'; CAP + 10]);
+    assert!(
+        run(&errands, "GH_TOKEN", short).is_ok(),
+        "the longest that can be checked"
+    );
+}
+
+#[test]
 fn output_is_cut_at_the_cap() {
     let errands = printing(&vec![b'a'; CAP + 10]);
     let ran = run(&errands, "GH_TOKEN", SECRET).unwrap();

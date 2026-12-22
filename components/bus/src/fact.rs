@@ -125,6 +125,9 @@ pub enum RunOutcome {
     TimedOut,
     /// What it printed held its secret, so none of it is given.
     Withheld,
+    /// What it printed was cut, and its secret is too long to tell whether the cut split
+    /// it, so none of it is given.
+    Unchecked,
     /// It did not run, and why. Never the secret, nor its id.
     NotRun(String),
 }
@@ -343,6 +346,7 @@ mod tests {
             r#"["session-m",{"t":"RunEnded","v":{"id":1,"outcome":{"t":"Exit","v":0}}},"2026-12-22T14:01:00Z","ludwig","Assert"]"#,
             r#"["session-m",{"t":"RunEnded","v":{"id":2,"outcome":{"t":"NotRun","v":"no token"}}},"2026-12-22T14:02:00Z","ludwig","Assert"]"#,
             r#"["session-m",{"t":"RunEnded","v":{"id":3,"outcome":{"t":"Withheld"}}},"2026-12-22T14:02:00Z","ludwig","Assert"]"#,
+            r#"["session-m",{"t":"RunEnded","v":{"id":4,"outcome":{"t":"Unchecked"}}},"2026-12-22T14:03:00Z","ludwig","Assert"]"#,
         ];
         let facts: Vec<Fact> = lines
             .map(|line| {

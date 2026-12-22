@@ -219,6 +219,7 @@ impl Hub {
                 },
                 Stage::Ended(RunOutcome::TimedOut) => failed(&ErrandError::TimedOut.to_string()),
                 Stage::Ended(RunOutcome::Withheld) => failed(&ErrandError::Withheld.to_string()),
+                Stage::Ended(RunOutcome::Unchecked) => failed(&ErrandError::Unchecked.to_string()),
                 Stage::Ended(RunOutcome::NotRun(why)) => {
                     failed(&ErrandError::NotRun(why.clone()).to_string())
                 }
@@ -308,6 +309,7 @@ impl Hub {
             Ok(ran) => (RunOutcome::Exit(ran.exit), Some(ran)),
             Err(ErrandError::TimedOut) => (RunOutcome::TimedOut, None),
             Err(ErrandError::Withheld) => (RunOutcome::Withheld, None),
+            Err(ErrandError::Unchecked) => (RunOutcome::Unchecked, None),
             Err(ErrandError::NotRun(why)) => (RunOutcome::NotRun(why), None),
         }
     }

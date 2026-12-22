@@ -43,6 +43,13 @@ pub enum ErrandError {
     /// What it printed held the secret, so none of it is given.
     #[error("the command printed its secret, so its output is withheld")]
     Withheld,
+    /// What it printed was cut, and whether the cut split the secret can't be told.
+    #[error(
+        "its output passed {mib} MiB, and the secret is too long to check across the cut, \
+         so the output is withheld",
+        mib = CAP >> 20
+    )]
+    Unchecked,
     #[error("the command did not run: {0}")]
     NotRun(String),
 }
@@ -89,11 +96,13 @@ fn finish(
     secret: &Secret,
 ) -> Result<Ran, ErrandError> {
     let holds = match truncated {
-        false => withhold::holds(&output, secret.bytes()),
+        false => Some(withhold::holds(&output, secret.bytes())),
         true => withhold::holds_cut(&output, beyond, MARGIN, secret.bytes()),
     };
-    if holds {
-        return Err(ErrandError::Withheld);
+    match holds {
+        Some(true) => return Err(ErrandError::Withheld),
+        None => return Err(ErrandError::Unchecked),
+        Some(false) => {}
     }
     let output = std::mem::take(&mut *output);
     Ok(Ran {

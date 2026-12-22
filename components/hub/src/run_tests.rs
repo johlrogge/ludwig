@@ -646,3 +646,17 @@ fn a_run_that_expired_before_a_restart_stays_expired() {
         "its wait ended with the restart"
     );
 }
+
+#[test]
+fn cut_output_that_cant_be_checked_is_withheld_as_such() {
+    let long = vec![b'k'; errand::MARGIN];
+    let secrets = MemorySecrets::default().with(&name("mdma"), &secret_id(), &long);
+    let printed = vec![b'a'; errand::CAP + 1];
+    let fixture = Fixture::with(MemoryLog::default(), vec![Ok((0, printed))], secrets);
+    let run = fixture.run("status", &[]).unwrap();
+    fixture.work();
+    let why = "its output passed 1 MiB, and the secret is too long to check across the cut, \
+               so the output is withheld";
+    assert_eq!(fixture.result(run), failed(why));
+    assert_eq!(fixture.deck(), [RunState::Unchecked]);
+}

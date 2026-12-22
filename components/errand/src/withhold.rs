@@ -37,17 +37,17 @@ pub fn holds(output: &[u8], secret: &[u8]) -> bool {
 const SHORTEST_START: usize = 4;
 
 /// Whether output that was cut after `kept` holds `secret`, given what came right after the
-/// cut, `beyond`: whole across the cut, or begun at the end of `kept`. If `beyond` is too
-/// short to hold every form of the secret twice over, it can't be told, and that counts as
-/// holding it.
-pub fn holds_cut(kept: &[u8], beyond: &[u8], margin: usize, secret: &[u8]) -> bool {
+/// cut, `beyond`: whole across the cut, or begun at the end of `kept`. `None` if it can't
+/// be told: `beyond` may be up to `margin` long, too short to hold every form of the secret
+/// twice over.
+pub fn holds_cut(kept: &[u8], beyond: &[u8], margin: usize, secret: &[u8]) -> Option<bool> {
     if 2 * longest_form(secret) + 4 > margin {
-        return true;
+        return None;
     }
     let mut both = Zeroizing::new(Vec::with_capacity(kept.len() + beyond.len()));
     both.extend_from_slice(kept);
     both.extend_from_slice(beyond);
-    holds(&both, secret) || ends_with_a_start(kept, secret)
+    Some(holds(&both, secret) || ends_with_a_start(kept, secret))
 }
 
 /// The longest that a form of the secret is: percent-encoded, every byte as `%XY`.
@@ -293,14 +293,17 @@ mod tests {
                 let (kept, rest) = printed.split_at(cut);
                 let beyond = &rest[..rest.len().min(MARGIN)];
                 assert!(
-                    holds_cut(kept, beyond, MARGIN, SECRET),
+                    holds_cut(kept, beyond, MARGIN, SECRET) == Some(true),
                     "{} cut at {cut}",
                     String::from_utf8_lossy(&form)
                 );
                 // Even when nothing came after the cut to look at.
                 let started = start.is_some_and(|start| cut >= 300 + start);
                 if started && cut < 300 + form.len() {
-                    assert!(holds_cut(kept, b"", MARGIN, SECRET), "cut at {cut}");
+                    assert!(
+                        holds_cut(kept, b"", MARGIN, SECRET) == Some(true),
+                        "cut at {cut}"
+                    );
                 }
             }
         }
@@ -309,21 +312,23 @@ mod tests {
     #[test]
     fn cut_output_without_the_secret_is_kept_unless_it_cant_be_told() {
         let kept = vec![b'a'; 1000];
-        assert!(!holds_cut(&kept, &[b'a'; 1000], 4096, SECRET));
-        assert!(
-            !holds_cut(b"ends with ghp", b"", 4096, SECRET),
+        assert_eq!(holds_cut(&kept, &[b'a'; 1000], 4096, SECRET), Some(false));
+        assert_eq!(
+            holds_cut(b"ends with ghp", b"", 4096, SECRET),
+            Some(false),
             "too short to tell"
         );
-        assert!(holds_cut(b"ends with ghp_", b"", 4096, SECRET));
-        assert!(holds_cut(b"ends with ghp_s3cr3t%", b"", 4096, SECRET));
-        assert!(holds_cut(b"ends with ghp_s3cr3t%3", b"", 4096, SECRET));
+        assert!(holds_cut(b"ends with ghp_", b"", 4096, SECRET) == Some(true));
+        assert!(holds_cut(b"ends with ghp_s3cr3t%", b"", 4096, SECRET) == Some(true));
+        assert!(holds_cut(b"ends with ghp_s3cr3t%3", b"", 4096, SECRET) == Some(true));
         assert!(
-            !holds_cut(b"ends with ghp%", b"", 4096, SECRET),
+            holds_cut(b"ends with ghp%", b"", 4096, SECRET) == Some(false),
             "too short to tell"
         );
         let margin = 2 * longest_form(SECRET) + 3;
-        assert!(
+        assert_eq!(
             holds_cut(&kept, &[b'a'; 1000], margin, SECRET),
+            None,
             "too long to tell"
         );
     }

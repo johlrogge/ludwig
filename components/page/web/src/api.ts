@@ -135,6 +135,8 @@ export type RunState =
   | { readonly state: "timedOut" }
   /** What it printed held its secret, so none of it was given. */
   | { readonly state: "withheld" }
+  /** What it printed was cut, and too long a secret to check across the cut, so none of it was given. */
+  | { readonly state: "unchecked" }
   /** It did not run, and why. */
   | { readonly state: "notRun"; readonly why: string }
   | { readonly state: "refused" }

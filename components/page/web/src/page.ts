@@ -618,6 +618,8 @@ function outcomeOf(stage: RunState): string {
       return "timed out";
     case "withheld":
       return "ran, output withheld: it held the secret";
+    case "unchecked":
+      return "ran, output withheld: it was cut, and the secret is too long to check across the cut";
     case "notRun":
       return `not run: ${stage.why}`;
     case "refused":

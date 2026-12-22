@@ -277,6 +277,8 @@ pub enum RunState {
     TimedOut,
     /// What it printed held its secret.
     Withheld,
+    /// What it printed was cut, and couldn't be checked for the secret across the cut.
+    Unchecked,
     NotRun {
         why: String,
     },
@@ -300,6 +302,7 @@ impl RunState {
             Stage::Ended(RunOutcome::Exit(exit)) => Self::Exited { exit: *exit },
             Stage::Ended(RunOutcome::TimedOut) => Self::TimedOut,
             Stage::Ended(RunOutcome::Withheld) => Self::Withheld,
+            Stage::Ended(RunOutcome::Unchecked) => Self::Unchecked,
             Stage::Ended(RunOutcome::NotRun(why)) => Self::NotRun { why: why.clone() },
             Stage::Refused => Self::Refused,
             Stage::Expired => Self::Expired,
