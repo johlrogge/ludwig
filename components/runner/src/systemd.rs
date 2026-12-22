@@ -465,6 +465,7 @@ mod tests {
             read: vec![],
             memory: Bytes::gb(16),
             ssh: None,
+            color: None,
         };
         let session = session.iter().map(OsString::from).collect();
         let args = unit(&instance, Path::new("/nix/dtach"), &repo, session);
@@ -681,6 +682,7 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
             read: vec![],
             memory: Bytes::gb(8),
             ssh: None,
+            color: None,
         };
         let start = |root: &Path, dir| {
             let error = units(root).start(&repo(dir), Conversation::New);

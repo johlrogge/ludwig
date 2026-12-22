@@ -1,12 +1,15 @@
 //! What is known of the sessions that Ludwig runs, from the looks so far.
 
 use bus::RepoName;
+use bus::view::Colors;
 use chrono::{DateTime, Utc};
 use repos::Repo;
 use runner::{Found, Run, Runner, UnitsError};
 
 pub struct Runs {
     pub known: Vec<Known>,
+    /// The color of each listed repo, given out once, when the list is read.
+    pub colors: Colors,
     /// What the operator runs to join a session.
     pub ludwig: String,
     /// What is wrong for as long as the daemon runs.
@@ -43,15 +46,27 @@ pub struct Known {
 
 impl Runs {
     /// Before the first look.
-    pub fn new(runner: &Runner, lasting: Vec<String>) -> Self {
+    pub fn new(runner: &Runner, mut lasting: Vec<String>) -> Self {
         let known = runner.repos().iter().map(|repo| Known {
             name: repo.name.clone(),
             listed: Some(repo.clone()),
             run: None,
             stale: false,
         });
+        let listed = runner.repos();
+        let names: Vec<_> = listed.iter().map(|repo| repo.name.to_string()).collect();
+        let wishes = names.iter().map(String::as_str);
+        let wishes: Vec<_> = wishes.zip(listed.iter().map(|repo| repo.color)).collect();
+        let given = palette::assign(&wishes);
+        lasting.extend(given.refused.iter().map(|refused| {
+            let color = refused.color;
+            let (repo, holder) = (&names[refused.repo], &names[refused.holder]);
+            format!("{repo} wishes for {color}; {holder} has it")
+        }));
+        let names = listed.iter().map(|repo| repo.name.clone());
         Self {
             known: known.collect(),
+            colors: names.zip(given.colors).collect(),
             ludwig: runner.ludwig().display().to_string(),
             lasting,
             doors: Vec::new(),
@@ -213,5 +228,31 @@ mod tests {
         assert!(runs.ended_after(&mdma, at(4)), "gone from the list");
         assert!(!runs.ended_after(&mdma, at(9)), "said after it ended");
         assert!(!runs.ended_after(&name("utsikt"), at(4)), "never run");
+    }
+
+    #[test]
+    fn a_wish_for_a_color_that_another_has_is_a_lasting_problem() {
+        use palette::Color::{Red, Teal};
+        let repo = |of: &str, color| repos::Repo {
+            name: name(of),
+            dir: format!("/projects/{of}").into(),
+            read: vec![],
+            memory: Bytes::gb(8),
+            ssh: None,
+            color,
+        };
+        let repos = vec![
+            repo("ludwig", Some(Teal)),
+            repo("utsikt", Some(Teal)),
+            repo("mdma", Some(Red)),
+        ];
+        let mut runs = Runs::new(&Runner::new(repos, MemoryUnits::new(|| at(0))), vec![]);
+        let wished = ["utsikt wishes for teal; ludwig has it"];
+        assert_eq!(runs.problems().collect::<Vec<_>>(), wished);
+        runs.take_in(Ok(vec![]), at(1));
+        assert_eq!(runs.problems().collect::<Vec<_>>(), wished, "it lasts");
+        assert_eq!(runs.colors[&name("ludwig")], Teal);
+        assert_eq!(runs.colors[&name("mdma")], Red);
+        assert!(![Teal, Red].contains(&runs.colors[&name("utsikt")]));
     }
 }

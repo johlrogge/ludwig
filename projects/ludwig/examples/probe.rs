@@ -70,6 +70,7 @@ fn probe() -> Result<usize, Failure> {
         memory: Bytes::gb(8),
         name,
         ssh: None,
+        color: None,
     };
     let mut checks = Checks {
         sandbox: sandboxes.prepare(&repo, instance.places(&repo.name), None)?,
@@ -376,6 +377,7 @@ fn ssh(
             hosts: vec!["git@github.com".parse()?],
             known_hosts,
         }),
+        color: None,
         name,
     };
     fs::create_dir_all(&repo.dir)?;

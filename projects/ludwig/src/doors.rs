@@ -129,6 +129,7 @@ mod tests {
             read: vec![],
             memory: Bytes::gb(8),
             ssh: None,
+            color: None,
         });
         Runner::new(repos.collect(), units.clone())
     }

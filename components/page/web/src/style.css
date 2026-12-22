@@ -11,6 +11,17 @@
   --action-text: #ffffff;
   --bad-bg: #fbe3e1;
   --bad: #a3221a;
+  /* The repos' palette, each readable as text on every background here (#35). */
+  --repo-red: #c21725;
+  --repo-blue: #0267c7;
+  --repo-green: #047f21;
+  --repo-orange: #9f5102;
+  --repo-violet: #7d40c8;
+  --repo-teal: #097974;
+  --repo-pink: #b51c79;
+  --repo-olive: #6d6e04;
+  --repo-sky: #027493;
+  --repo-amber: #896105;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -26,6 +37,16 @@
     --action-text: #10151c;
     --bad-bg: #451d1a;
     --bad: #ffb0a8;
+    --repo-red: #ffa098;
+    --repo-blue: #91c1ff;
+    --repo-green: #59de65;
+    --repo-orange: #ffa666;
+    --repo-violet: #c9acff;
+    --repo-teal: #02d9d1;
+    --repo-pink: #ff98ca;
+    --repo-olive: #c5c605;
+    --repo-sky: #42cffe;
+    --repo-amber: #f4b00c;
   }
 }
 
@@ -424,6 +445,90 @@ summary {
 li {
   padding: 0.375rem 0;
   border-top: 1px solid var(--line);
+}
+
+/* A repo's color: a band beside what is its own, and its name. Neutral off the list. */
+.color-none {
+  --repo: var(--line);
+  --repo-ink: var(--text);
+}
+
+.color-red {
+  --repo: var(--repo-red);
+  --repo-ink: var(--repo-red);
+}
+
+.color-blue {
+  --repo: var(--repo-blue);
+  --repo-ink: var(--repo-blue);
+}
+
+.color-green {
+  --repo: var(--repo-green);
+  --repo-ink: var(--repo-green);
+}
+
+.color-orange {
+  --repo: var(--repo-orange);
+  --repo-ink: var(--repo-orange);
+}
+
+.color-violet {
+  --repo: var(--repo-violet);
+  --repo-ink: var(--repo-violet);
+}
+
+.color-teal {
+  --repo: var(--repo-teal);
+  --repo-ink: var(--repo-teal);
+}
+
+.color-pink {
+  --repo: var(--repo-pink);
+  --repo-ink: var(--repo-pink);
+}
+
+.color-olive {
+  --repo: var(--repo-olive);
+  --repo-ink: var(--repo-olive);
+}
+
+.color-sky {
+  --repo: var(--repo-sky);
+  --repo-ink: var(--repo-sky);
+}
+
+.color-amber {
+  --repo: var(--repo-amber);
+  --repo-ink: var(--repo-amber);
+}
+
+.band {
+  padding-left: 0.625rem;
+  border-left: 0.25rem solid var(--repo);
+}
+
+.deck.band {
+  padding-left: 0.75rem;
+  border-left: 0.375rem solid var(--repo);
+}
+
+/*
+ * What waits for the operator keeps its own frame, yellow and thick on the left, dashed when
+ * the connection is lost; the repo's band runs just inside it.
+ */
+.item.band {
+  padding-left: 1.25rem;
+  border-left: 0.375rem solid var(--ask-line);
+  box-shadow: inset 0.375rem 0 0 var(--repo);
+}
+
+[data-connection="lost"] .item.band {
+  border-style: dashed;
+}
+
+.named {
+  color: var(--repo-ink);
 }
 
 .dir {

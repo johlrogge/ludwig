@@ -4,6 +4,7 @@
       "kind": "question",
       "id": 3,
       "session": "ludwig",
+      "color": "amber",
       "at": "21 Dec 12:03",
       "text": "Is this the right vision?",
       "files": [
@@ -24,6 +25,7 @@
       "kind": "document",
       "id": 5,
       "session": "ludwig",
+      "color": "amber",
       "at": "21 Dec 12:05",
       "text": "",
       "files": [
@@ -43,6 +45,7 @@
       "kind": "question",
       "id": 4,
       "session": "mdma",
+      "color": "sky",
       "at": "21 Dec 12:04",
       "text": "Which port?",
       "files": [],
@@ -55,6 +58,7 @@
     {
       "id": "session-a",
       "name": "ludwig",
+      "color": "amber",
       "dir": "/home/nannette/projects/ludwig",
       "lastSeen": "21 Dec 12:11",
       "status": "Building the page",
@@ -66,6 +70,7 @@
     {
       "id": "session-b",
       "name": "mdma",
+      "color": "sky",
       "dir": "/home/nannette/projects/mdma",
       "lastSeen": "21 Dec 12:09",
       "status": null,
@@ -78,6 +83,7 @@
     {
       "id": "session-e",
       "name": "kiosk",
+      "color": "violet",
       "dir": "/projects/kiosk",
       "lastSeen": null,
       "status": null,
@@ -90,6 +96,7 @@
     {
       "id": "session-c",
       "name": "utsikt",
+      "color": "teal",
       "dir": "/projects/utsikt",
       "lastSeen": null,
       "status": null,
@@ -101,6 +108,7 @@
     {
       "id": "session-d",
       "name": "ludwig",
+      "color": "amber",
       "dir": "/projects/ludwig",
       "lastSeen": "21 Dec 12:00",
       "status": null,
@@ -115,6 +123,7 @@
       "kind": "document",
       "id": 6,
       "session": "mdma",
+      "color": "sky",
       "at": "21 Dec 12:07",
       "text": "The release notes",
       "files": [
@@ -130,6 +139,7 @@
       "kind": "question",
       "id": 1,
       "session": "ludwig",
+      "color": "amber",
       "at": "21 Dec 12:06",
       "text": "Merge the page branch?",
       "files": [],
@@ -139,6 +149,7 @@
       "kind": "status",
       "id": 2,
       "session": "ludwig",
+      "color": "amber",
       "at": "21 Dec 12:02",
       "text": "Building the page",
       "files": [],
@@ -150,6 +161,7 @@
       "id": 10,
       "from": null,
       "to": "beacon",
+      "color": null,
       "at": "21 Dec 12:12",
       "text": "work on #2 (Read the sensors)",
       "files": [],
@@ -163,6 +175,7 @@
       "id": 9,
       "from": null,
       "to": "utsikt",
+      "color": null,
       "at": "21 Dec 12:10",
       "text": "Start with the README",
       "files": [],
@@ -176,6 +189,7 @@
       "id": 8,
       "from": "mdma",
       "to": "ludwig",
+      "color": "sky",
       "at": "21 Dec 12:09",
       "text": "Which version runs?",
       "files": [],
@@ -194,6 +208,7 @@
       "id": 7,
       "from": "ludwig",
       "to": "mdma",
+      "color": "amber",
       "at": "21 Dec 12:08",
       "text": "Can you use this view?",
       "files": [
@@ -291,11 +306,12 @@
       }
     }
   ],
-  "problem": "line 9: there is no directory /projects/gone\nutsikt: no answer\nbeacon: systemctl gave MemoryMax as \"\"",
+  "problem": "line 9: there is no directory /projects/gone\nkiosk wishes for red; beacon has it\nutsikt: no answer\nbeacon: systemctl gave MemoryMax as \"\"",
   "sharedLimit": "20 GB",
   "decks": [
     {
       "repo": "ludwig",
+      "color": "amber",
       "session": "runs",
       "lastSeen": "21 Dec 12:11",
       "listening": false,
@@ -357,6 +373,7 @@
     },
     {
       "repo": "utsikt",
+      "color": "teal",
       "session": "runs",
       "lastSeen": null,
       "listening": true,
@@ -393,6 +410,7 @@
     },
     {
       "repo": "mdma",
+      "color": "sky",
       "session": "runs",
       "lastSeen": "21 Dec 12:09",
       "listening": false,
@@ -410,6 +428,7 @@
     },
     {
       "repo": "beacon",
+      "color": "red",
       "session": "none",
       "lastSeen": null,
       "listening": false,
@@ -496,6 +515,7 @@
     },
     {
       "repo": "kiosk",
+      "color": "violet",
       "session": "unknown",
       "lastSeen": null,
       "listening": false,

@@ -416,6 +416,79 @@ Deno.test("who it is from is marked where nothing proves it, and only there", ()
   assert.equal(marks(false), 4);
 });
 
+Deno.test("each entry has a band in its repo's color, and its name too, by class only", () => {
+  const { root } = open(arrived(sample));
+  const classes = (node: FakeElement) =>
+    (node.getAttribute("class") ?? "").split(" ");
+  const every = (node: FakeElement): FakeElement[] => [
+    node,
+    ...node.children.flatMap((c) => c instanceof FakeElement ? every(c) : []),
+  ];
+  /** Each banded entry of a section, as its color and the names in it. */
+  const entries = (section: string) => {
+    const found = every(root).find((n) => classes(n).includes(section));
+    assert.ok(found, section);
+    return every(found).filter((n) => classes(n).includes("band")).map((n) => [
+      classes(n).find((c) => c.startsWith("color-")),
+      every(n).filter((m) => classes(m).includes("named")).map((m) => m.text),
+    ]);
+  };
+  const color = (c: string | null) => `color-${c ?? "none"}`;
+
+  assert.deepEqual(
+    entries("decks"),
+    sample.decks.map(({ repo, color: c }) => [color(c), [repo]]),
+  );
+  assert.deepEqual(
+    entries("waiting"),
+    sample.waiting.map(({ session, color: c }) => [color(c), [session]]),
+  );
+  assert.deepEqual(
+    entries("later"),
+    sample.later.map(({ session, color: c }) => [color(c), [session]]),
+  );
+  assert.deepEqual(
+    entries("history"),
+    sample.history.map(({ session, color: c }) => [color(c), [session]]),
+  );
+  const runs = sample.sessions.filter(({ activity }) =>
+    activity.state === "unknown" ? activity.ran : activity.state !== "ended"
+  );
+  const folded = sample.sessions.filter((s) => !runs.includes(s));
+  assert.deepEqual(
+    entries("sessions"),
+    [...runs, ...folded].map(({ name, color: c }) => [color(c), [name]]),
+  );
+  assert.deepEqual(
+    entries("messages"),
+    sample.messages.map(({ from, color: c }) => [
+      color(c),
+      [from === null ? "You" : `repo ${from}`],
+    ]),
+  );
+  assert.ok(sample.messages.some(({ color }) => color === null));
+  assert.ok(every(root).length > 100);
+  const styled = every(root).filter((n) => n.getAttribute("style") !== null);
+  assert.deepEqual(styled, [], "no CSS comes with the view");
+});
+
+Deno.test("a repo off the list, or the operator, has the neutral band", () => {
+  const { root } = open(arrived({
+    ...withItems([{ ...question(1), color: null }]),
+    decks: [{ ...sample.decks[0]!, color: null }],
+  }));
+  for (const tag of ["article", "section"]) {
+    const node = root.all(tag).find((n) =>
+      (n.getAttribute("class") ?? "").includes("band")
+    );
+    assert.ok(node, tag);
+    assert.ok(
+      node.getAttribute("class")!.split(" ").includes("color-none"),
+      tag,
+    );
+  }
+});
+
 /** The sample with sessions that do this, called "0", "1" and so on. */
 const doing = (...activities: Activity[]): Action =>
   arrived({

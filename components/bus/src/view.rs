@@ -1,14 +1,19 @@
 //! What the page shows of the bus. The types mirror `components/page/web/src/api.ts`; the
 //! hub adds the rest of its `View`.
 
+use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use attachment::{Attachment, FileKind};
 use chrono::{DateTime, TimeZone, Utc};
 use issue::IssueNumber;
+use palette::Color;
 use serde::Serialize;
 
 use crate::{Bus, Kind, MessageId, Place, RepoName, SessionId, State};
+
+/// The color of each repo on the operator's list. The others have none.
+pub type Colors = BTreeMap<RepoName, Color>;
 
 /// `S` is what is told of a session: more than the bus knows, for the page.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,6 +61,8 @@ pub struct Message {
     pub reply: Option<MessageReply>,
     /// An issue of the sending repo; for the operator's message, of the receiving one.
     pub issue: Option<IssueNumber>,
+    /// The sending repo's; `None` for the operator and for a repo that isn't listed.
+    pub color: Option<Color>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -89,6 +96,8 @@ pub struct Item {
     pub at: String,
     pub text: String,
     pub files: Vec<FileLink>,
+    /// Its repo's; `None` for a repo that isn't listed or isn't known.
+    pub color: Option<Color>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -122,6 +131,8 @@ pub struct Session {
     pub last_seen: String,
     pub status: Option<String>,
     pub waiting: usize,
+    /// Its repo's; `None` for a repo that isn't listed or isn't known.
+    pub color: Option<Color>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -139,28 +150,34 @@ where
     at.with_timezone(zone).format("%-d %b %H:%M").to_string()
 }
 
-pub(crate) fn derive<Z: TimeZone>(bus: &Bus, zone: &Z) -> View
+pub(crate) fn derive<Z: TimeZone>(bus: &Bus, zone: &Z, colors: &Colors) -> View
 where
     Z::Offset: Display,
 {
     let show = |at| show_time(at, zone);
-    let item = |id: MessageId, message: &crate::Message, at| Item {
-        kind: match message.kind {
-            Kind::Status => MessageKind::Status,
-            Kind::Question { .. } => MessageKind::Question,
-            Kind::Document { .. } => MessageKind::Document,
-        },
-        id,
-        session: message.repo.as_ref().map_or_else(
-            || {
-                let session = bus.session(&message.session);
-                session.map_or_else(String::new, |s| name(&s.place))
+    let color_of = |repo: Option<&RepoName>| repo.and_then(|repo| colors.get(repo)).copied();
+    let item = |id: MessageId, message: &crate::Message, at| {
+        let session = bus.session(&message.session);
+        let repo = message.repo.as_ref();
+        // What an old log didn't say is the repo that its session later said it is in.
+        let place = session.map(|session| &session.place);
+        let repo = repo.or_else(|| place.and_then(|place| place.repo.as_ref()));
+        Item {
+            kind: match message.kind {
+                Kind::Status => MessageKind::Status,
+                Kind::Question { .. } => MessageKind::Question,
+                Kind::Document { .. } => MessageKind::Document,
             },
-            RepoName::to_string,
-        ),
-        at: show(at),
-        text: message.text.clone(),
-        files: links(id, message.kind.files()),
+            id,
+            session: message
+                .repo
+                .as_ref()
+                .map_or_else(|| place.map_or_else(String::new, name), RepoName::to_string),
+            at: show(at),
+            text: message.text.clone(),
+            files: links(id, message.kind.files()),
+            color: color_of(repo),
+        }
     };
     let open = |put_off| {
         bus.messages
@@ -195,6 +212,7 @@ where
                     .find(|m| m.kind == Kind::Status)
                     .map(|m| m.text.clone()),
                 waiting: messages().filter(|m| is_open(m, false)).count(),
+                color: color_of(session.place.repo.as_ref()),
             }
         })
         .collect();
@@ -237,6 +255,7 @@ where
                 proven: reply.is_proven(),
             }),
             issue: message.issue,
+            color: color_of(message.sender()),
         })
         .collect();
 
@@ -331,13 +350,14 @@ mod tests {
 
     #[test]
     fn an_old_log_gives_the_view_it_always_gave() {
-        let view = Bus::replay(facts()).view(&cet());
+        let view = Bus::replay(facts()).view(&cet(), &Colors::new());
         assert_eq!(
             serde_json::to_value(view).unwrap(),
             json!({
                 "waiting": [
                     {
                         "kind": "question",
+                        "color": null,
                         "id": 3,
                         "session": "ludwig",
                         "proven": false,
@@ -355,6 +375,7 @@ mod tests {
                     },
                     {
                         "kind": "document",
+                        "color": null,
                         "id": 5,
                         "session": "ludwig",
                         "proven": false,
@@ -374,6 +395,7 @@ mod tests {
                 "later": [
                     {
                         "kind": "question",
+                        "color": null,
                         "id": 4,
                         "session": "mdma",
                         "proven": false,
@@ -391,7 +413,8 @@ mod tests {
                         "dir": "/home/nannette/projects/mdma",
                         "lastSeen": "21 Dec 12:06",
                         "status": null,
-                        "waiting": 0
+                        "waiting": 0,
+                        "color": null
                     },
                     {
                         "id": "session-a",
@@ -399,12 +422,14 @@ mod tests {
                         "dir": "/home/nannette/projects/ludwig",
                         "lastSeen": "21 Dec 12:05",
                         "status": "Building the page",
-                        "waiting": 2
+                        "waiting": 2,
+                        "color": null
                     }
                 ],
                 "history": [
                     {
                         "kind": "document",
+                        "color": null,
                         "id": 6,
                         "session": "mdma",
                         "at": "21 Dec 12:07",
@@ -420,6 +445,7 @@ mod tests {
                     },
                     {
                         "kind": "question",
+                        "color": null,
                         "id": 1,
                         "session": "ludwig",
                         "at": "21 Dec 12:06",
@@ -429,6 +455,7 @@ mod tests {
                     },
                     {
                         "kind": "status",
+                        "color": null,
                         "id": 2,
                         "session": "ludwig",
                         "at": "21 Dec 12:02",
@@ -462,7 +489,7 @@ mod tests {
     #[test]
     fn an_empty_log_is_an_empty_view() {
         assert_eq!(
-            serde_json::to_value(Bus::default().view(&Utc)).unwrap(),
+            serde_json::to_value(Bus::default().view(&Utc, &Colors::new())).unwrap(),
             json!({
                 "waiting": [], "later": [], "sessions": [], "history": [],
                 "messages": [], "repos": []
@@ -477,7 +504,7 @@ mod tests {
         let now = "2026-12-21T11:09:00Z".parse().unwrap();
         bus.apply(bus.reply(id, "5839".into(), now).unwrap());
 
-        let view = bus.view(&cet());
+        let view = bus.view(&cet(), &Colors::new());
         assert_eq!(view.later, []);
         assert_eq!(
             view.sessions[0].last_seen, "21 Dec 12:06",
@@ -497,7 +524,7 @@ mod tests {
         let now = "2026-12-21T11:09:00Z".parse().unwrap();
         bus.apply(bus.later("4".parse().unwrap(), false, now).unwrap());
 
-        let view = bus.view(&cet());
+        let view = bus.view(&cet(), &Colors::new());
         assert_eq!(view.later, []);
         let waiting: Vec<String> = view.waiting.iter().map(|i| i.item.id.to_string()).collect();
         assert_eq!(waiting, ["3", "4", "5"]);
@@ -514,7 +541,10 @@ mod tests {
         });
         let now = "2026-12-21T11:09:00Z".parse().unwrap();
         bus.apply(bus.arrive(&sender, now));
-        assert_eq!(bus.view(&Utc).repos, [sender.repo().clone()]);
+        assert_eq!(
+            bus.view(&Utc, &Colors::new()).repos,
+            [sender.repo().clone()]
+        );
     }
 
     #[test]
@@ -528,7 +558,7 @@ mod tests {
                 r#"["a",{{"t":"Directory","v":"{dir}"}},"2026-12-21T11:01:00Z","session","Assert"]"#
             );
             let mut bus = Bus::replay(parse(&line));
-            assert_eq!(bus.view(&Utc).sessions[0].name, name);
+            assert_eq!(bus.view(&Utc, &Colors::new()).sessions[0].name, name);
 
             let sender = believed(crate::Sender {
                 id: "a".parse().unwrap(),
@@ -537,7 +567,7 @@ mod tests {
             });
             let now = "2026-12-21T11:09:00Z".parse().unwrap();
             bus.apply(bus.arrive(&sender, now));
-            let session = &bus.view(&Utc).sessions[0];
+            let session = &bus.view(&Utc, &Colors::new()).sessions[0];
             assert_eq!(
                 (session.name.as_str(), session.dir.as_str()),
                 ("utsikt", dir)
@@ -566,7 +596,7 @@ mod tests {
             "{question}"
         );
         let read = lines.iter().map(|line| Fact::from_line(line).unwrap());
-        let view = Bus::replay(read).view(&Utc);
+        let view = Bus::replay(read).view(&Utc, &Colors::new());
         assert_eq!(view.waiting[0].options, options);
 
         let ask = crate::Ask::new(None, "?");
@@ -576,14 +606,42 @@ mod tests {
     }
 
     #[test]
+    fn what_comes_from_a_listed_repo_has_its_color_and_the_rest_none() {
+        let bus = Bus::replay(facts().chain(parse(NEW_LOG)));
+        let colors = Colors::from([("ludwig".parse().unwrap(), Color::Teal)]);
+        let view = bus.view(&Utc, &colors);
+        let teal = |name: &str| (name == "ludwig").then_some(Color::Teal);
+        let items = view.waiting.iter().chain(&view.later).map(|i| &i.item);
+        let items = items.chain(view.history.iter().map(|entry| &entry.item));
+        let items: Vec<_> = items.map(|i| (i.session.as_str(), i.color)).collect();
+        assert!(items.contains(&("ludwig", Some(Color::Teal))), "{items:?}");
+        assert!(items.contains(&("mdma", None)), "{items:?}");
+        for (session, color) in items {
+            assert_eq!(color, teal(session), "{session}");
+        }
+        for session in &view.sessions {
+            assert_eq!(session.color, teal(&session.name), "{}", session.name);
+        }
+        assert!(!view.messages.is_empty());
+        for message in &view.messages {
+            let from = message.from.as_ref().map(ToString::to_string);
+            assert_eq!(
+                message.color,
+                teal(from.as_deref().unwrap_or("")),
+                "{from:?}"
+            );
+        }
+    }
+
+    #[test]
     fn only_a_line_from_a_repos_own_door_proves_anything() {
-        let view = Bus::replay(facts().chain(parse(NEW_LOG))).view(&Utc);
+        let view = Bus::replay(facts().chain(parse(NEW_LOG))).view(&Utc, &Colors::new());
         assert!(view.waiting.iter().all(|item| !item.proven));
         let claimed = view.messages.iter().filter(|m| m.from.is_some());
         assert!(claimed.clone().count() > 0 && claimed.clone().all(|m| !m.proven));
 
         let bus = Bus::replay(facts().chain(parse(NEW_LOG)).chain(parse(STARTED_LOG)));
-        let view = bus.view(&Utc);
+        let view = bus.view(&Utc, &Colors::new());
         let last = view.waiting.last().unwrap();
         assert_eq!((&*last.item.session, last.proven), ("utsikt", true));
         let reply = view.messages[0].reply.as_ref().unwrap();

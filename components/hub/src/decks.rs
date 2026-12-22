@@ -7,6 +7,7 @@ use bus::view::show_time;
 use bus::{Bus, MessageId, RepoName};
 use chrono::{DateTime, TimeZone, Utc};
 use issue::{Issue, IssueNumber, Shelf, Status};
+use palette::Color;
 use runner::Run;
 use serde::Serialize;
 
@@ -20,6 +21,8 @@ use crate::sessions::Activities;
 #[serde(rename_all = "camelCase")]
 pub struct Deck {
     pub repo: RepoName,
+    /// `None` for a repo that isn't listed.
+    pub color: Option<Color>,
     pub session: Presence,
     /// When a session of it was last heard from.
     pub last_seen: Option<String>,
@@ -193,6 +196,7 @@ where
     };
     Deck {
         repo: repo.clone(),
+        color: sources.runs.colors.get(repo).copied(),
         session,
         last_seen: bus.last_heard(repo).map(|at| show_time(at, zone)),
         listening: calls.listening(repo, *now),

@@ -4,6 +4,7 @@
 use bus::view::session_name;
 use bus::{Bus, RepoName, SessionId};
 use chrono::{DateTime, TimeDelta, Utc};
+use palette::Color;
 use runner::Run;
 use serde::Serialize;
 use sessions::{Doing, Look, Running, SessionsError};
@@ -21,6 +22,8 @@ pub struct Session {
     pub last_seen: Option<String>,
     pub status: Option<String>,
     pub waiting: usize,
+    /// Its repo's; `None` for a repo that isn't listed or isn't known.
+    pub color: Option<Color>,
     pub activity: Activity,
 }
 
@@ -142,6 +145,7 @@ impl Activities {
             last_seen: Some(session.last_seen),
             status: session.status,
             waiting: session.waiting,
+            color: session.color,
         }
     }
 
@@ -156,6 +160,11 @@ impl Activities {
             last_seen: None,
             status: None,
             waiting: 0,
+            color: running
+                .repo
+                .as_ref()
+                .and_then(|repo| runs.colors.get(repo))
+                .copied(),
         }
     }
 

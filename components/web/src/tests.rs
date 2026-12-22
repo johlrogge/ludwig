@@ -59,6 +59,7 @@ fn managing() -> (Hub, MemoryUnits) {
         read: vec![],
         memory: Bytes::gb(8),
         ssh: None,
+        color: None,
     };
     let units = MemoryUnits::new(now);
     let runner = Runner::new(vec![repo], units.clone());
@@ -527,6 +528,7 @@ async fn an_issue_is_handed_to_its_repo() {
         read: vec![],
         memory: Bytes::gb(8),
         ssh: None,
+        color: None,
     };
     let units = MemoryUnits::new(now);
     let hub = Hub::open(

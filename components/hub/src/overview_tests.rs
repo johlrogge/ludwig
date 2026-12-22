@@ -49,6 +49,7 @@ impl Overview {
             read: vec![],
             memory: Bytes::gb(8),
             ssh: None,
+            color: None,
         });
         let sessions = MemorySessions::default();
         let watch = Watch::new(sessions.clone(), |dir| {
@@ -443,6 +444,29 @@ fn a_repo_off_the_list_has_a_deck_once_it_is_heard_from() {
     assert_eq!(decks, ["ludwig", "mdma"]);
     let why = "not on the list".into();
     assert_eq!(view.decks[1].issues, Issues::None { why });
+    let colors: Vec<_> = view.decks.iter().map(|deck| deck.color).collect();
+    assert_eq!(colors, [Some(palette::Color::Amber), None]);
+    let sessions = view.bus.sessions.iter().map(|s| (s.name.as_str(), s.color));
+    assert_eq!(sessions.collect::<Vec<_>>(), [("mdma", None)]);
+}
+
+#[test]
+fn every_listed_repo_has_a_color_of_its_own_from_the_list() {
+    let overview = Overview::listing(&["ludwig", "utsikt", "mdma"]);
+    overview.hub.arrive(&overview.door("a")).unwrap();
+    let view = overview.hub.subscribe().unwrap().borrow().clone();
+    let colors: Vec<_> = view.decks.iter().map(|deck| deck.color).collect();
+    use palette::Color::{Amber, Sky, Teal};
+    assert_eq!(
+        colors,
+        [Some(Amber), Some(Teal), Some(Sky)],
+        "as their names give"
+    );
+    assert_eq!(
+        view.bus.sessions[0].color,
+        Some(Amber),
+        "a session of ludwig"
+    );
 }
 
 #[test]
