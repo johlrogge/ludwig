@@ -16,6 +16,7 @@ mod ssh;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,6 +93,12 @@ impl Tools {
         all.into_iter().find_map(|program| program.path().err())
     }
 
+    /// What an errand needs.
+    fn missing_for_errand(&self) -> Option<Missing> {
+        let all = [&self.pasta, &self.nft, &self.bwrap];
+        all.into_iter().find_map(|program| program.path().err())
+    }
+
     /// What a session with an ssh agent needs as well.
     fn missing_for_ssh(&self) -> Option<Missing> {
         let all = [&self.ssh_agent, &self.ssh_add, &self.ssh_keygen];
@@ -133,6 +140,10 @@ pub enum SandboxError {
     BadKey(String),
     #[error("ssh keys {first} and {again} in repos.json are the same key")]
     SameKey { first: usize, again: usize },
+    #[error("{} is not in /nix/store or /usr, which is all that an errand sees", .0.display())]
+    Unseen(PathBuf),
+    #[error("{} has a '=' in its name, which env would take for a variable", .0.display())]
+    Equals(PathBuf),
 }
 
 /// The places of one repo, which nothing else uses.
@@ -216,7 +227,7 @@ impl Sandboxes {
         }
 
         let agent = self.agent(&seen)?;
-        let around = self.around(&seen, &host(home)?)?;
+        let around = self.around(&seen, &host()?, home)?;
         let told = seen.told();
         let sandbox = Sandbox {
             agent: seen.keyed.map(|keyed| keyed.agent).zip(agent),
@@ -289,7 +300,7 @@ impl Sandboxes {
     }
 
     /// What goes before a command that is to run in the sandbox.
-    fn around(&self, seen: &Seen, host: &Host) -> Result<Vec<OsString>, SandboxError> {
+    fn around(&self, seen: &Seen, host: &Host, home: &Path) -> Result<Vec<OsString>, SandboxError> {
         let tools = &self.tools;
         let devenv = visible("devenv", tools.devenv.path()?)?;
         let mut args: Vec<OsString> = ["/bin/sh", "-c", guard::GUARDED].map(Into::into).into();
@@ -298,20 +309,72 @@ impl Sandboxes {
         // The operator's environment ends here: what sets the sandbox up can be looked at
         // from inside.
         args.extend(["env", "-i"].map(Into::into));
-        args.push(tools.pasta.path()?.into());
-        // No port leads from the sandbox to the host or back.
-        args.extend(["--config-net", "--no-map-gw", "--quiet"].map(Into::into));
-        args.extend(["-t", "none", "-u", "none", "-T", "none", "-U", "none"].map(Into::into));
-        args.extend(["--", "/bin/sh", "-c", CLOSED, "closed"].map(Into::into));
-        args.push(tools.nft.path()?.into());
-        args.push(
-            host.addresses
-                .filter(seen.ssh_addresses().as_deref())
-                .into(),
-        );
-        args.push(tools.bwrap.path()?.into());
-        args.extend(bubble::arguments(seen, host, &devenv));
+        let filter = host.addresses.filter(seen.ssh_addresses().as_deref());
+        args.extend(network(tools, filter)?);
+        args.extend(bubble::arguments(seen, host, home, &devenv));
         Ok(args)
+    }
+}
+
+/// A network of its own, closed by `filter`, up to bubblewrap's arguments.
+fn network(tools: &Tools, filter: String) -> Result<Vec<OsString>, Missing> {
+    let mut args: Vec<OsString> = vec![tools.pasta.path()?.into()];
+    // No port leads from the sandbox to the host or back.
+    args.extend(["--config-net", "--no-map-gw", "--quiet"].map(Into::into));
+    args.extend(["-t", "none", "-u", "none", "-T", "none", "-U", "none"].map(Into::into));
+    args.extend(["--", "/bin/sh", "-c", CLOSED, "closed"].map(Into::into));
+    args.push(tools.nft.path()?.into());
+    args.push(filter.into());
+    args.push(tools.bwrap.path()?.into());
+    Ok(args)
+}
+
+/// The box of one errand: a program that runs once, with a secret in its environment,
+/// outside every session's sandbox. Its network is a session's: the internet, and nothing
+/// on this computer.
+#[derive(Debug)]
+pub struct Errand {
+    line: Vec<OsString>,
+    path: PathBuf,
+}
+
+impl Errand {
+    /// For `program`, which must be in the store or `/usr`, where it is really.
+    pub fn new(tools: &Tools, program: &Path) -> Result<Self, SandboxError> {
+        if let Some(missing) = tools.missing_for_errand() {
+            return Err(missing.into());
+        }
+        let program = program.canonicalize()?;
+        if program.as_os_str().as_bytes().contains(&b'=') {
+            return Err(SandboxError::Equals(program));
+        }
+        let seen = ["/nix/store", "/usr"]
+            .iter()
+            .any(|dir| program.starts_with(dir));
+        let (true, Some(dir)) = (seen, program.parent()) else {
+            return Err(SandboxError::Unseen(program));
+        };
+        let path = dir.to_owned();
+        let host = host()?;
+        let mut line = network(tools, host.addresses.filter(None))?;
+        line.extend(bubble::errand_arguments(&host));
+        line.push(program.into());
+        Ok(Self { line, path })
+    }
+
+    /// The program with `args`, in its box. Its environment is empty but for `PATH`, which
+    /// is the program's own directory, `HOME` and `LANG`: what else it needs goes in with
+    /// [`Command::env`], never in an argument.
+    pub fn command(&self, args: &[String]) -> Command {
+        let [first, rest @ ..] = &self.line[..] else {
+            unreachable!("an errand has a box");
+        };
+        let mut command = Command::new(first);
+        command.args(rest).args(args).env_clear();
+        command.env("PATH", &self.path);
+        command.env("HOME", bubble::ERRAND_HOME);
+        command.env("LANG", "C.UTF-8");
+        command
     }
 }
 
@@ -386,7 +449,7 @@ fn visible(name: &'static str, path: &Path) -> Result<PathBuf, SandboxError> {
     Err(SandboxError::Hidden { name, path })
 }
 
-fn host(home: &Path) -> io::Result<Host> {
+fn host() -> io::Result<Host> {
     let own = fs::metadata("/proc/self")?;
     let (uid, gid) = (own.uid(), own.gid());
     let passwd = fs::read_to_string("/etc/passwd")?;
@@ -398,7 +461,6 @@ fn host(home: &Path) -> io::Result<Host> {
         user: user(&passwd, uid).unwrap_or_else(|| uid.to_string()),
         uid,
         gid,
-        home: home.to_owned(),
         links: ["bin", "sbin", "lib", "lib64"]
             .into_iter()
             .filter_map(link)
@@ -562,5 +624,50 @@ mod tests {
         let passwd = "root:x:0:0::/root:/bin/sh\nnannette:x:1000:1000::/home/n:/bin/zsh\n";
         assert_eq!(user(passwd, 1000).as_deref(), Some("nannette"));
         assert_eq!(user(passwd, 100), None);
+    }
+
+    #[test]
+    fn an_errand_runs_only_what_its_box_can_see() {
+        let tools = Tools::find(OsStr::new("/no/such/directory"));
+        let error = Errand::new(&tools, Path::new("/usr/bin/env")).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "pasta is not on the PATH of the ludwig daemon"
+        );
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path().join("bin");
+        fs::create_dir(&bin).unwrap();
+        let tools = Tools {
+            pasta: Program::find("env", OsStr::new("/usr/bin")),
+            nft: Program::find("env", OsStr::new("/usr/bin")),
+            bwrap: Program::find("env", OsStr::new("/usr/bin")),
+            ..Tools::find(OsStr::new("/no/such/directory"))
+        };
+        let program = root.path().join("bin/gh");
+        fs::write(&program, "").unwrap();
+        let error = Errand::new(&tools, &program).unwrap_err().to_string();
+        assert!(
+            error.ends_with("which is all that an errand sees"),
+            "{error}"
+        );
+        let named = bin.join("a=b");
+        fs::write(&named, "").unwrap();
+        let error = Errand::new(&tools, &named).unwrap_err().to_string();
+        assert!(error.contains("env would take for a variable"), "{error}");
+        // Where it is really counts.
+        symlink("/usr/bin/env", bin.join("linked")).unwrap();
+        let errand = Errand::new(&tools, &bin.join("linked")).unwrap();
+        let command = errand.command(&["-0".into()]);
+        let args: Vec<_> = command.get_args().collect();
+        let real = Path::new("/usr/bin/env").canonicalize().unwrap();
+        assert_eq!(args[args.len() - 2..], [real.as_os_str(), OsStr::new("-0")]);
+        let envs: Vec<_> = command.get_envs().collect();
+        let dir = real.parent().unwrap().as_os_str();
+        let expected = [
+            (OsStr::new("HOME"), Some(OsStr::new("/home/errand"))),
+            (OsStr::new("LANG"), Some(OsStr::new("C.UTF-8"))),
+            (OsStr::new("PATH"), Some(dir)),
+        ];
+        assert_eq!(envs, expected);
     }
 }
