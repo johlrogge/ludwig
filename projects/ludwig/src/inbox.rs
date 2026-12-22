@@ -12,6 +12,7 @@ use ipc::{Client, ClientError};
 
 use crate::Ctx;
 use crate::files::save_files;
+use crate::guide;
 use crate::patience::Patience;
 use crate::quote::{author, quote};
 use crate::talk::{Item, NoWait, POLL_INTERVAL, STILL_OPEN, Session, Text, client, sender};
@@ -35,6 +36,9 @@ pub struct Save(Option<MessageId>);
 /// opened himself. What they wrote is indented.
 /// The message is then taken: no other session gets it. With `--no-wait` and nothing
 /// there, the exit code is 3.
+///
+/// If Ludwig restarts during the wait with another guide than it had when the wait began,
+/// a message from Ludwig itself comes first: run `ludwig guide` again.
 #[command]
 pub fn inbox(
     session: Session,
@@ -88,11 +92,17 @@ fn receive(
         return Ok(Success::code(0));
     }
 
-    let next = || client.next_message(sender.clone());
     let next = if no_wait.0 {
-        next()?
+        client.next_message(sender.clone())?
     } else {
-        Some(wait_for(next, patience)?)
+        match wait_for_next(client, sender, patience)? {
+            Next::Message(message) => Some(message),
+            Next::GuideChanged => {
+                out.write_all(GUIDE_CHANGED.as_bytes())?;
+                out.flush()?;
+                return Ok(Success::code(0));
+            }
+        }
     };
     let Some(message) = next else {
         eprintln!("nothing new for {repo}");
@@ -108,6 +118,45 @@ fn receive(
         }
     })?;
     Ok(Success::code(0))
+}
+
+/// Ludwig's own message, which neither the operator nor a repo can write: what they write is
+/// indented, and their first line names them.
+const GUIDE_CHANGED: &str = "Message from Ludwig itself, not from the operator or a repo
+
+Ludwig was restarted and its guide changed: run `ludwig guide` again.
+";
+
+/// What a wait for the next message ends with.
+enum Next {
+    Message(Incoming),
+    /// Ludwig was down during the wait, and came back with another guide than it had when
+    /// the wait began.
+    GuideChanged,
+}
+
+/// The guide's version is the one at the first call that reached Ludwig. A daemon from
+/// before guides has none, so a restart to one that has one changes it.
+fn wait_for_next(
+    client: &Client,
+    sender: &Sender,
+    patience: &mut Patience,
+) -> Result<Next, ClientError> {
+    let known = patience.call(|| guide::version(client, sender))?;
+    let mut was_down = false;
+    let next = || {
+        if was_down {
+            let now = guide::version(client, sender)?;
+            was_down = false;
+            if now != known {
+                return Ok(Some(Next::GuideChanged));
+            }
+        }
+        let next = client.next_message(sender.clone());
+        was_down = next.as_ref().is_err_and(ClientError::is_down);
+        Ok(next?.map(Next::Message))
+    };
+    wait_for(next, patience)
 }
 
 /// Answer a question to this repo, or reply to a message from the operator
@@ -193,7 +242,9 @@ mod tests {
     use super::*;
     use crate::patience::tests::Seen;
     use crate::patience::{BACK, DOWN};
-    use crate::test_daemon::{Counted, daemon, message as sent_message, sender};
+    use crate::test_daemon::{
+        Canned, Counted, daemon, daemon_with, message as sent_message, sender,
+    };
     use bus::Answer;
     use std::cell::{Cell, RefCell};
     use std::sync::Arc;
@@ -487,5 +538,54 @@ Answer with: ludwig reply 7 \"…\"
             let expected = if room { vec![(message.id, 0)] } else { vec![] };
             assert_eq!(taken.into_inner(), expected);
         }
+    }
+
+    /// A daemon with the guide `before` and no message goes away in the first pause; one
+    /// with the guide `after` and a message is there from the next.
+    fn restarted(address: &str, before: Option<&str>, after: Option<&str>) -> (Vec<u8>, usize) {
+        let counted = Arc::new(Counted::default());
+        let canned = |guide: Option<&str>, message| Canned {
+            answer: Answer::Open { later: false },
+            guide: guide.map(str::to_owned),
+            message,
+        };
+        let first = daemon_with(address, canned(before, false), &counted);
+        let running = RefCell::new(Some(first));
+        let stopped = Cell::new(false);
+        let seen = Seen::default();
+        let mut patience = seen.patience_and(|| {
+            let mut running = running.borrow_mut();
+            if stopped.replace(true) {
+                running.get_or_insert_with(|| daemon_with(address, canned(after, true), &counted));
+            } else {
+                running.take().unwrap().stop();
+            }
+        });
+        let mut out = watched(|| {});
+        let received = receiving(address, false, false, &mut patience, &mut out);
+        drop(patience);
+        assert_eq!(received.unwrap(), Success::code(0));
+        assert_eq!(seen.take(), ["1s", DOWN, "500ms", BACK]);
+        running.take().unwrap().stop();
+        (out.written, counted.taken())
+    }
+
+    #[test]
+    fn a_restart_with_another_guide_is_told_before_any_message() {
+        for (before, after) in [(Some("1"), Some("2")), (None, Some("1"))] {
+            let address = format!("inproc://guide-changed-{before:?}");
+            let (written, taken) = restarted(&address, before, after);
+            assert_eq!(String::from_utf8(written).unwrap(), GUIDE_CHANGED);
+            assert_eq!(taken, 0, "the message waits for the next inbox");
+        }
+        let first_line = GUIDE_CHANGED.lines().next().unwrap();
+        assert!(first_line.contains("from Ludwig itself"), "{first_line}");
+    }
+
+    #[test]
+    fn a_restart_with_the_same_guide_is_not_told() {
+        let (written, taken) = restarted("inproc://guide-same", Some("1"), Some("1"));
+        assert_eq!(written, render(&sent_message()).as_bytes());
+        assert_eq!(taken, 1);
     }
 }

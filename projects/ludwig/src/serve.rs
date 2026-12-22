@@ -26,6 +26,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
 use crate::doors::Doors;
+use crate::guide;
 
 const DEFAULT_PORT: u16 = 5839;
 
@@ -310,6 +311,7 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
         Request::Unanswered => Reply::Inbox(hub.unanswered(speaker)),
         Request::Reply { item, text } => done(hub.reply_from(speaker, item, text)?),
         Request::Files(item) => Reply::Files(hub.files(speaker, item)?),
+        Request::Guide => Reply::Guide(guide::served()),
     })
 }
 
@@ -490,6 +492,8 @@ mod tests {
         assert_eq!(send(unblocked("13")), Reply::Unblocked { ended: true });
         let nothing = Reply::Unblocked { ended: false };
         assert_eq!(send(unblocked("14")), nothing, "nothing to refuse");
+
+        assert_eq!(send(Request::Guide), Reply::Guide(guide::served()));
     }
 
     #[test]

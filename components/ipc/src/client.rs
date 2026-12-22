@@ -8,7 +8,7 @@ use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
 use nng::{Error, Protocol, Socket};
 use runner::{Conversation, RunId};
 
-use crate::{Call, Command, MAX_MESSAGE, Reply, Request, RunNow, Sent, UNREADABLE};
+use crate::{Call, Command, Guide, MAX_MESSAGE, Reply, Request, RunNow, Sent, UNREADABLE};
 
 /// Most replies are immediate, so this only bounds a daemon that hangs.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -140,6 +140,14 @@ impl Client {
     /// Say that the session is there.
     pub fn arrive(&self, sender: Sender) -> Result<(), ClientError> {
         done(self.request(sender, Request::Arrive)?)
+    }
+
+    /// How sessions work with Ludwig, as the daemon that runs has it.
+    pub fn guide(&self, sender: Sender) -> Result<Guide, ClientError> {
+        match self.request(sender, Request::Guide)? {
+            Reply::Guide(guide) => Ok(guide),
+            other => Err(unexpected(other)),
+        }
     }
 
     /// The next message to the sender's repo, if there is one. The session that got it

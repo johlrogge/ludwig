@@ -94,6 +94,8 @@ pub enum Request {
     },
     /// The files of a message to or from the session's repo.
     Files(MessageId),
+    /// How sessions work with Ludwig, as the daemon that runs has it.
+    Guide,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +132,7 @@ pub enum Reply {
     /// Where a question or a document stands.
     Answer(Answer),
     Run(RunNow),
+    Guide(Guide),
     /// Nothing was done, and why.
     Refused(String),
 }
@@ -140,6 +143,15 @@ pub struct Sent {
     pub id: MessageId,
     /// The repos that were ever heard from; empty for a message to the operator.
     pub known_repos: Vec<RepoName>,
+}
+
+/// How sessions work with Ludwig.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Guide {
+    /// Markdown.
+    pub text: String,
+    /// Changes whenever the text does.
+    pub version: String,
 }
 
 /// What Ludwig runs for a repo now.
@@ -230,6 +242,7 @@ mod tests {
             Request::NextMessage | Request::Unanswered => Reply::Inbox(vec![]),
             Request::Files(_) => Reply::Files(vec![file(3)]),
             Request::Arrive | Request::Take(_) => Reply::Done,
+            Request::Guide => Reply::Guide(guide()),
             Request::Unblocked { issue } => Reply::Unblocked {
                 ended: issue.is_some(),
             },
@@ -246,6 +259,13 @@ mod tests {
             },
             Command::Stop { run, .. } => Reply::Refused(format!("no: {}", run.0)),
             Command::Run(_) => Reply::Run(running()),
+        }
+    }
+
+    fn guide() -> Guide {
+        Guide {
+            text: "# Working with Ludwig".into(),
+            version: "abc".into(),
         }
     }
 
@@ -296,6 +316,7 @@ mod tests {
             let refused = client.ask(sender(), ask, vec![]).unwrap_err();
             assert_eq!(refused.to_string(), r#"no: ["Yes", "No"]"#);
             client.arrive(sender()).unwrap();
+            assert_eq!(client.guide(sender()).unwrap(), guide());
             let refused = client
                 .blocked(sender(), "No network".into(), issue)
                 .unwrap_err();
