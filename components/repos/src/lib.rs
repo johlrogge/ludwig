@@ -128,16 +128,19 @@ struct Entry {
 }
 
 /// The operator's list; an empty one if there is no file. `path` is the daemon's `PATH`,
-/// where the commands' programs are found.
+/// where the commands' programs are found, and `data` Ludwig's data, where the sessions'
+/// homes are: no program runs from there either.
 pub fn read(
     file: &Path,
     home: Option<&Path>,
     private: &Private,
     path: &OsStr,
+    data: &Path,
 ) -> Result<List, ReposError> {
     let allowed = |dir: &Path| Ok(private.resolve(dir).map(drop)?);
+    let own = [data.to_owned()];
     match std::fs::read_to_string(file) {
-        Ok(text) => parse(&text, home, name_at, allowed, &OnPath(path)),
+        Ok(text) => parse(&text, home, name_at, allowed, &OnPath(path), &own),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(List::default()),
         Err(e) => Err(ReposError::Read(e)),
     }
@@ -163,20 +166,23 @@ fn name_at(dir: &Path) -> Result<RepoName, EntryError> {
 }
 
 /// `name_of` tells which repo a directory is in, `allowed` whether a session may have it,
-/// and `lookup` where programs and directories really are.
+/// `lookup` where programs and directories really are, and `own` where else a session can
+/// write.
 fn parse(
     text: &str,
     home: Option<&Path>,
     name_of: impl Fn(&Path) -> Result<RepoName, EntryError>,
     allowed: impl Fn(&Path) -> Result<(), EntryError>,
     lookup: &impl Lookup,
+    own: &[PathBuf],
 ) -> Result<List, ReposError> {
     let File { repos, unknown } = serde_json::from_str(text)?;
     let mut list = List {
         repos: Vec::new(),
         problems: unknown.into_keys().map(BadEntry::Setting).collect(),
     };
-    let guarded = guarded(&repos, home);
+    let mut guarded = guarded(&repos, home);
+    guarded.extend_from_slice(own);
     let places = Places {
         lookup,
         guarded: &guarded,
@@ -304,7 +310,14 @@ mod tests {
             false => Ok(()),
         };
         let home = Some(Path::new("/home/nannette"));
-        parse(text, home, name_of, allowed, twin)
+        parse(
+            text,
+            home,
+            name_of,
+            allowed,
+            twin,
+            &[PathBuf::from("/data/ludwig")],
+        )
     }
 
     fn repo(name: &str, dir: &str, memory: Bytes) -> Repo {
@@ -655,6 +668,19 @@ mod tests {
     }
 
     #[test]
+    fn a_program_in_ludwig_s_data_is_refused() {
+        let twin = Twin::default().with_at("gh", "/data/ludwig/homes/one/gh", "/nix/gh");
+        let list = r#"{ "repos": [
+            { "dir": "/x/one", "commands": { "c": { "program": "gh", "secret": "s", "env": "T" } } }
+        ] }"#;
+        let list = parse_with(list, &twin).unwrap();
+        assert!(list.repos.is_empty());
+        let problem = &problems(&list)[0];
+        let why = "entry 1: commands: c: gh is /data/ludwig/homes/one/gh, in /data/ludwig,";
+        assert!(problem.starts_with(why), "{problem}");
+    }
+
+    #[test]
     fn a_program_in_a_bad_entry_s_directory_is_refused_too() {
         let twin = Twin::default().with("gh", "/x/bad/gh");
         let list = r#"{ "repos": [
@@ -704,6 +730,7 @@ mod tests {
             |_| Ok("a".parse().unwrap()),
             |_| Ok(()),
             &Twin::default(),
+            &[],
         )
         .unwrap();
         assert_eq!(list.repos.len(), 1);
@@ -715,20 +742,27 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("repos.json");
         let private = Private::new(Some(root.path()), []);
-        let none = read(&file, None, &private, OsStr::new("")).unwrap();
+        let none = read(&file, None, &private, OsStr::new(""), Path::new("/data")).unwrap();
         assert!(none.repos.is_empty() && none.problems.is_empty());
 
         let entries = r#"{ "repos": [{ "dir": "~/gone" }, { "dir": "~/notes" }] }"#;
         std::fs::write(&file, entries).unwrap();
         let dir = root.path().join("notes");
         std::fs::create_dir(&dir).unwrap();
-        let list = read(&file, Some(root.path()), &private, OsStr::new("")).unwrap();
+        let list = read(
+            &file,
+            Some(root.path()),
+            &private,
+            OsStr::new(""),
+            Path::new("/data"),
+        )
+        .unwrap();
         assert_eq!(list.repos[0].name.to_string(), "notes");
         assert_eq!(list.repos[0].dir, dir);
         assert!(problems(&list)[0].starts_with("entry 1: there is no directory"));
 
         assert!(matches!(
-            read(&dir, None, &private, OsStr::new("")),
+            read(&dir, None, &private, OsStr::new(""), Path::new("/data")),
             Err(ReposError::Read(_))
         ));
     }

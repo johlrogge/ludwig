@@ -169,6 +169,27 @@ impl Command {
         self.timeout
     }
 
+    /// A command as if the list had it, for other crates' tests: with the `test-support`
+    /// feature only, so no daemon makes one past the checks of [`resolve`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn for_tests(
+        program: impl Into<PathBuf>,
+        args: Vec<Arg>,
+        secret: SecretId,
+        env: EnvName,
+        standing: bool,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            program: program.into(),
+            args,
+            secret,
+            env,
+            standing,
+            timeout,
+        }
+    }
+
     /// The arguments with the session's values in the slots: one value for each slot, in
     /// order.
     pub fn bind(&self, values: Vec<String>) -> Result<Argv, BadArgs> {
@@ -269,18 +290,26 @@ pub enum BadValue {
 
 /// Where programs and directories really are: the daemon's PATH and files, or a twin.
 pub(crate) trait Lookup {
-    /// The real path, links resolved, of the program that `name` finds on PATH.
-    fn program(&self, name: &str) -> Option<PathBuf>;
+    /// The program that `name` finds on PATH, where PATH has it and where it really is,
+    /// links resolved.
+    fn program(&self, name: &str) -> Option<Found>;
     /// The real path of `dir`, links resolved, if it is there.
     fn real(&self, dir: &Path) -> Option<PathBuf>;
+}
+
+pub(crate) struct Found {
+    pub written: PathBuf,
+    pub real: PathBuf,
 }
 
 /// The daemon's own.
 pub(crate) struct OnPath<'a>(pub &'a std::ffi::OsStr);
 
 impl Lookup for OnPath<'_> {
-    fn program(&self, name: &str) -> Option<PathBuf> {
-        program::on_path(name, self.0)?.canonicalize().ok()
+    fn program(&self, name: &str) -> Option<Found> {
+        let written = program::on_path(name, self.0)?;
+        let real = written.canonicalize().ok()?;
+        Some(Found { written, real })
     }
 
     fn real(&self, dir: &Path) -> Option<PathBuf> {
@@ -372,13 +401,15 @@ fn command(
         ));
     }
     let found = lookup.program(&program);
-    let found =
+    let Found { written, real } =
         found.ok_or_else(|| format!("{program} is not on the PATH of the ludwig daemon"))?;
-    if let Some(dir) = guarded.iter().find(|dir| found.starts_with(dir)) {
-        let (found, dir) = (found.display(), dir.display());
-        return Err(format!(
-            "{program} is {found}, in {dir}, where a session can change it"
-        ));
+    for path in [&written, &real] {
+        if let Some(dir) = guarded.iter().find(|dir| path.starts_with(dir)) {
+            let (path, dir) = (path.display(), dir.display());
+            return Err(format!(
+                "{program} is {path}, in {dir}, where a session can change it"
+            ));
+        }
     }
     let args: Vec<Arg> = args.into_iter().map(|ArgEntry(arg)| arg).collect();
     args.iter().try_for_each(check)?;
@@ -387,7 +418,7 @@ fn command(
         return Err(format!("timeout is 1 to {MAX_TIMEOUT} seconds"));
     }
     Ok(Command {
-        program: found,
+        program: real,
         args,
         secret,
         env,
@@ -436,13 +467,18 @@ pub(crate) mod tests {
     /// Programs where the test says, and links that lead from one directory to another.
     #[derive(Default)]
     pub(crate) struct Twin {
-        programs: Vec<(&'static str, PathBuf)>,
+        programs: Vec<(&'static str, PathBuf, PathBuf)>,
         links: Vec<(PathBuf, PathBuf)>,
     }
 
     impl Twin {
-        pub(crate) fn with(mut self, name: &'static str, real: &str) -> Self {
-            self.programs.push((name, real.into()));
+        pub(crate) fn with(self, name: &'static str, real: &str) -> Self {
+            self.with_at(name, real, real)
+        }
+
+        /// Found on PATH at `written`, which leads to `real`.
+        pub(crate) fn with_at(mut self, name: &'static str, written: &str, real: &str) -> Self {
+            self.programs.push((name, written.into(), real.into()));
             self
         }
 
@@ -453,9 +489,12 @@ pub(crate) mod tests {
     }
 
     impl Lookup for Twin {
-        fn program(&self, name: &str) -> Option<PathBuf> {
-            let found = self.programs.iter().find(|(n, _)| *n == name);
-            found.map(|(_, real)| real.clone())
+        fn program(&self, name: &str) -> Option<Found> {
+            let found = self.programs.iter().find(|(n, ..)| *n == name);
+            found.map(|(_, written, real)| Found {
+                written: written.clone(),
+                real: real.clone(),
+            })
         }
 
         fn real(&self, dir: &Path) -> Option<PathBuf> {
@@ -471,25 +510,22 @@ pub(crate) mod tests {
     }
 
     fn gh() -> Command {
-        Command {
-            program: "/nix/store/x-gh/bin/gh".into(),
-            args: vec![
-                Arg::Fixed("run".into()),
-                Arg::Fixed("view".into()),
-                Arg::Slot {
-                    label: "run".into(),
-                    kind: SlotKind::Number,
-                },
-                Arg::Slot {
-                    label: "log|log-failed".into(),
-                    kind: SlotKind::Choice(vec!["log".into(), "log-failed".into()]),
-                },
-            ],
-            secret: "s1".parse().unwrap(),
-            env: "GH_TOKEN".parse().unwrap(),
-            standing: false,
-            timeout: Duration::from_secs(60),
-        }
+        let args = vec![
+            Arg::Fixed("run".into()),
+            Arg::Fixed("view".into()),
+            Arg::Slot {
+                label: "run".into(),
+                kind: SlotKind::Number,
+            },
+            Arg::Slot {
+                label: "log|log-failed".into(),
+                kind: SlotKind::Choice(vec!["log".into(), "log-failed".into()]),
+            },
+        ];
+        let secret = "s1".parse().unwrap();
+        let env = "GH_TOKEN".parse().unwrap();
+        let program = "/nix/store/x-gh/bin/gh";
+        Command::for_tests(program, args, secret, env, false, Duration::from_secs(60))
     }
 
     fn values(values: &[&str]) -> Vec<String> {
@@ -604,7 +640,7 @@ pub(crate) mod tests {
     }
 
     fn resolved(json: &str, twin: &Twin) -> Result<BTreeMap<CommandName, Command>, String> {
-        let guarded = ["/projects/one", "/home/n/given"].map(PathBuf::from);
+        let guarded = ["/projects/one", "/home/n/given", "/data/ludwig"].map(PathBuf::from);
         resolve(entry(json), twin, &guarded)
     }
 
@@ -642,6 +678,18 @@ pub(crate) mod tests {
                     .with("gh", "/data/one/gh")
                     .link("/projects/one", "/data/one"),
                 "commands: c: gh is /data/one/gh, in /data/one, where",
+            ),
+            (
+                Twin::default().with_at("gh", "/projects/one/bin/gh", "/nix/store/x-gh/bin/gh"),
+                "commands: c: gh is /projects/one/bin/gh, in /projects/one, where",
+            ),
+            (
+                Twin::default().with_at("gh", "/data/ludwig/homes/one/bin/gh", "/nix/gh"),
+                "commands: c: gh is /data/ludwig/homes/one/bin/gh, in /data/ludwig, where",
+            ),
+            (
+                Twin::default().with_at("gh", "/usr/bin/gh", "/data/ludwig/homes/one/gh"),
+                "commands: c: gh is /data/ludwig/homes/one/gh, in /data/ludwig, where",
             ),
             (Twin::default(), "commands: c: gh is not on the PATH"),
         ] {
@@ -711,10 +759,12 @@ pub(crate) mod tests {
         let mode = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(&real, mode).unwrap();
         std::os::unix::fs::symlink(&real, bin.join("gh")).unwrap();
-        let path = std::env::join_paths(["relative".into(), bin]).unwrap();
+        let path = std::env::join_paths(["relative".into(), bin.clone()]).unwrap();
         let lookup = OnPath(&path);
-        assert_eq!(lookup.program("gh"), Some(real.canonicalize().unwrap()));
-        assert_eq!(lookup.program("gone"), None);
+        let found = lookup.program("gh").unwrap();
+        assert_eq!(found.written, bin.join("gh"));
+        assert_eq!(found.real, real.canonicalize().unwrap());
+        assert!(lookup.program("gone").is_none());
         assert_eq!(lookup.real(&root.path().join("gone")), None);
     }
 }
