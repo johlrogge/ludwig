@@ -32,6 +32,56 @@ pub fn holds(output: &[u8], secret: &[u8]) -> bool {
     encoded.any(|core| !core.is_empty() && contains(output, &core))
 }
 
+/// The shortest start of a form of the secret that the end of cut output may not have: a
+/// shorter one is too common to tell, and tells too little.
+const SHORTEST_START: usize = 4;
+
+/// Whether output that was cut after `kept` holds `secret`, given what came right after the
+/// cut, `beyond`: whole across the cut, or begun at the end of `kept`. If `beyond` is too
+/// short to hold every form of the secret twice over, it can't be told, and that counts as
+/// holding it.
+pub fn holds_cut(kept: &[u8], beyond: &[u8], margin: usize, secret: &[u8]) -> bool {
+    if 2 * longest_form(secret) + 4 > margin {
+        return true;
+    }
+    let mut both = Zeroizing::new(Vec::with_capacity(kept.len() + beyond.len()));
+    both.extend_from_slice(kept);
+    both.extend_from_slice(beyond);
+    holds(&both, secret) || ends_with_a_start(kept, secret)
+}
+
+/// The longest that a form of the secret is: percent-encoded, every byte as `%XY`.
+fn longest_form(secret: &[u8]) -> usize {
+    3 * secret.len()
+}
+
+/// Whether `output` ends with the start of a form of the secret, of at least
+/// [`SHORTEST_START`] bytes.
+fn ends_with_a_start(output: &[u8], secret: &[u8]) -> bool {
+    let tail = &output[output.len().saturating_sub(longest_form(secret))..];
+    let lower = Zeroizing::new(tail.to_ascii_lowercase());
+    let decoded = [false, true].map(|plus| percent_decoded(tail, plus));
+    let engines = [STANDARD_NO_PAD, URL_SAFE_NO_PAD];
+    let cores = engines
+        .iter()
+        .flat_map(|engine| (0..3).map(|at| base64(engine, secret, at)));
+    let starts = |text: &[u8], form: &[u8]| {
+        (SHORTEST_START.min(form.len())..=form.len()).any(|k| k > 0 && text.ends_with(&form[..k]))
+    };
+    // Every byte escaped, which decoding the tail can't tell from a broken escape.
+    let digits = hex(secret);
+    let mut escaped = Zeroizing::new(Vec::with_capacity(longest_form(secret)));
+    for pair in digits.chunks(2) {
+        escaped.push(b'%');
+        escaped.extend_from_slice(pair);
+    }
+    starts(tail, secret)
+        || starts(&lower, &hex(secret))
+        || starts(&lower, &escaped)
+        || decoded.iter().any(|decoded| starts(decoded, secret))
+        || cores.into_iter().any(|core| starts(tail, &core))
+}
+
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     needle.len() <= haystack.len() && haystack.windows(needle.len()).any(|part| part == needle)
 }
@@ -180,6 +230,64 @@ mod tests {
         assert!(
             base64(&STANDARD_NO_PAD, b"x", 1).is_empty(),
             "too short to tell"
+        );
+    }
+
+    /// Every form of the secret that `holds` finds, as the output would have it, and whether
+    /// it begins with the secret's own characters: base64 after other bytes begins with
+    /// theirs.
+    fn forms() -> Vec<(Vec<u8>, bool)> {
+        let percent: String = SECRET.iter().map(|b| format!("%{b:02X}")).collect();
+        let mut forms = vec![
+            (SECRET.to_vec(), true),
+            (hex(SECRET).to_vec(), true),
+            (hex(SECRET).to_ascii_uppercase(), true),
+            (percent.into_bytes(), true),
+        ];
+        for engine in [STANDARD, URL_SAFE] {
+            for before in 0..3 {
+                let data = [vec![b'u'; before], SECRET.to_vec()].concat();
+                forms.push((engine.encode(&data).into_bytes(), before == 0));
+            }
+        }
+        forms
+    }
+
+    #[test]
+    fn a_secret_that_the_cut_splits_is_found_on_either_side() {
+        const MARGIN: usize = 4096;
+        for (form, own_start) in forms() {
+            let printed = [vec![b'.'; 300], form.clone(), vec![b'.'; 300]].concat();
+            for cut in 290..300 + form.len() + 10 {
+                let (kept, rest) = printed.split_at(cut);
+                let beyond = &rest[..rest.len().min(MARGIN)];
+                assert!(
+                    holds_cut(kept, beyond, MARGIN, SECRET),
+                    "{} cut at {cut}",
+                    String::from_utf8_lossy(&form)
+                );
+                // Even when nothing came after the cut to look at.
+                let started = own_start && cut >= 300 + SHORTEST_START && cut < 300 + form.len();
+                if started {
+                    assert!(holds_cut(kept, b"", MARGIN, SECRET), "cut at {cut}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cut_output_without_the_secret_is_kept_unless_it_cant_be_told() {
+        let kept = vec![b'a'; 1000];
+        assert!(!holds_cut(&kept, &[b'a'; 1000], 4096, SECRET));
+        assert!(
+            !holds_cut(b"ends with ghp", b"", 4096, SECRET),
+            "too short to tell"
+        );
+        assert!(holds_cut(b"ends with ghp_", b"", 4096, SECRET));
+        let margin = 2 * longest_form(SECRET) + 3;
+        assert!(
+            holds_cut(&kept, &[b'a'; 1000], margin, SECRET),
+            "too long to tell"
         );
     }
 

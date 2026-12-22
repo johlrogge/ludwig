@@ -21,7 +21,7 @@ use sandbox::{Errand, Tools};
 use secrets::Secret;
 use zeroize::Zeroizing;
 
-pub use program::CAP;
+pub use program::{CAP, MARGIN};
 
 /// What an errand did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,13 +85,20 @@ fn check(var: &str, secret: &Secret) -> Result<(), ErrandError> {
 
 /// What the command printed, given only if it doesn't hold the secret. Either way it is
 /// wiped from memory unless it is given.
+/// What was cut, `beyond` holds the start of, so that a secret that the cut splits is
+/// found whole.
 fn finish(
     exit: i32,
     mut output: Zeroizing<Vec<u8>>,
     truncated: bool,
+    beyond: &[u8],
     secret: &Secret,
 ) -> Result<Ran, ErrandError> {
-    if withhold::holds(&output, secret.bytes()) {
+    let holds = match truncated {
+        false => withhold::holds(&output, secret.bytes()),
+        true => withhold::holds_cut(&output, beyond, MARGIN, secret.bytes()),
+    };
+    if holds {
         return Err(ErrandError::Withheld);
     }
     let output = std::mem::take(&mut *output);
@@ -136,7 +143,14 @@ impl Errands for BoxedErrands {
         };
         let exit = ran.status.code();
         let exit = exit.or_else(|| ran.status.signal().map(|signal| 128 + signal));
-        finish(exit.unwrap_or(128), ran.output, ran.truncated, &secret)
+        let beyond = &ran.beyond;
+        finish(
+            exit.unwrap_or(128),
+            ran.output,
+            ran.truncated,
+            beyond,
+            &secret,
+        )
     }
 }
 
@@ -196,7 +210,9 @@ impl Errands for MemoryErrands {
         let ran = next.and_then(|(exit, output)| {
             let output = Zeroizing::new(output);
             let kept = Zeroizing::new(output[..output.len().min(CAP)].to_vec());
-            finish(exit, kept, output.len() > CAP, &secret)
+            let beyond = output.get(CAP..).unwrap_or_default();
+            let beyond = &beyond[..beyond.len().min(MARGIN)];
+            finish(exit, kept, output.len() > CAP, beyond, &secret)
         });
         self.asked
             .lock()

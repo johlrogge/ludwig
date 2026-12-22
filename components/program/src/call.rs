@@ -11,6 +11,10 @@ use zeroize::Zeroizing;
 /// The most that is kept of what a program prints.
 pub const CAP: usize = 1 << 20;
 
+/// How much of what comes right after the cap is kept as well, to look at and never to
+/// give: a secret that the cut splits is whole in it.
+pub const MARGIN: usize = 64 << 10;
+
 /// Why a call to another program gave nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
@@ -39,6 +43,9 @@ pub struct Ran {
     pub output: Zeroizing<Vec<u8>>,
     /// Whether it printed more, which was read and dropped.
     pub truncated: bool,
+    /// What came right after the cap, up to [`MARGIN`] bytes: only to look at, never to
+    /// give. Wiped from memory when it is dropped.
+    pub beyond: Zeroizing<Vec<u8>>,
 }
 
 /// Never what it printed, which may be a secret.
@@ -48,6 +55,7 @@ impl std::fmt::Debug for Ran {
             .field("status", &self.status)
             .field("output", &format_args!("{} bytes", self.output.len()))
             .field("truncated", &self.truncated)
+            .field("beyond", &format_args!("{} bytes", self.beyond.len()))
             .finish()
     }
 }
@@ -118,6 +126,7 @@ pub fn run(command: &mut Command, limit: Duration) -> Result<Ran, CallError> {
         status,
         output: output.bytes,
         truncated: output.truncated,
+        beyond: output.beyond,
     })
 }
 
@@ -203,6 +212,8 @@ fn end(mut child: Child) {
 struct Printed {
     bytes: Zeroizing<Vec<u8>>,
     truncated: bool,
+    /// What came right after `bytes`, up to [`MARGIN`].
+    beyond: Zeroizing<Vec<u8>>,
 }
 
 /// On a thread of its own, because a process that the program left behind can hold the
@@ -223,11 +234,16 @@ fn read_all(from: Option<impl Read + Send + 'static>) -> Receiver<Printed> {
 /// Everything, into room that is wiped: when it is full, what is in it is moved to more
 /// room, and the old is wiped, which growing a vector in place would not do. Beyond `cap`
 /// bytes the rest is read to the end and dropped, so that the program isn't kept waiting,
-/// and it is marked truncated.
+/// and it is marked truncated; the first [`MARGIN`] bytes of it are kept apart, in room
+/// made beforehand.
 fn read_wiped(from: &mut impl Read, printed: &mut Printed, cap: usize) -> io::Result<()> {
     const FIRST: usize = 4096;
     let mut chunk = Zeroizing::new([0; FIRST]);
-    let Printed { bytes, truncated } = printed;
+    let Printed {
+        bytes,
+        truncated,
+        beyond,
+    } = printed;
     loop {
         let read = match from.read(&mut chunk[..]) {
             Ok(0) => return Ok(()),
@@ -244,6 +260,11 @@ fn read_wiped(from: &mut impl Read, printed: &mut Printed, cap: usize) -> io::Re
             *bytes = more;
         }
         bytes.extend_from_slice(&chunk[..kept]);
+        if kept < read && beyond.capacity() < MARGIN {
+            *beyond = Zeroizing::new(Vec::with_capacity(MARGIN));
+        }
+        let over = (read - kept).min(MARGIN - beyond.len());
+        beyond.extend_from_slice(&chunk[kept..kept + over]);
     }
 }
 
@@ -337,10 +358,16 @@ mod tests {
         read_wiped(&mut &text[..], &mut printed, 5000).unwrap();
         assert!(printed.truncated);
         assert_eq!(&printed.bytes[..], &text[..5000]);
+        assert_eq!(&printed.beyond[..], &text[5000..]);
+        let long: Vec<u8> = (0..(3 * MARGIN) as u32).map(|i| (i % 251) as u8).collect();
+        let mut cut = Printed::default();
+        read_wiped(&mut &long[..], &mut cut, 100).unwrap();
+        assert_eq!(&cut.beyond[..], &long[100..100 + MARGIN]);
         let mut exact = Printed::default();
         read_wiped(&mut &text[..5000], &mut exact, 5000).unwrap();
         assert!(!exact.truncated);
         assert_eq!(exact.bytes.len(), 5000);
+        assert!(exact.beyond.is_empty());
     }
 
     #[test]

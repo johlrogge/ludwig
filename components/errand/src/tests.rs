@@ -84,6 +84,27 @@ fn output_that_holds_the_secret_is_withheld_whole() {
 }
 
 #[test]
+fn a_secret_that_the_cap_splits_is_withheld() {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    let hex: String = SECRET.iter().map(|b| format!("{b:02x}")).collect();
+    let encodings = [
+        SECRET.to_vec(),
+        hex.into_bytes(),
+        STANDARD.encode(SECRET).into_bytes(),
+        b"ghp%5FXy7s3cr3tT0ken".to_vec(),
+    ];
+    for form in encodings {
+        for into in [1, form.len() / 2, form.len() - 1] {
+            let output = [vec![b'a'; CAP - into], form.clone(), vec![b'a'; 100]].concat();
+            let errands = printing(&output);
+            let error = run(&errands, "GH_TOKEN", SECRET).unwrap_err();
+            assert_eq!(error, ErrandError::Withheld, "{into} bytes before the cap");
+        }
+    }
+}
+
+#[test]
 fn output_is_cut_at_the_cap() {
     let errands = printing(&vec![b'a'; CAP + 10]);
     let ran = run(&errands, "GH_TOKEN", SECRET).unwrap();
