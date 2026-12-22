@@ -1014,6 +1014,7 @@ mod tests {
             dir,
             read: vec![],
             memory,
+            ssh: None,
         }
     }
 

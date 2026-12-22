@@ -16,6 +16,7 @@ use issue::DirFiles;
 use repos::{NameError, Private};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
 use sandbox::{Sandboxes, Tools};
+use secrets::Bws;
 use sessions::{ClaudeCode, Watch};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -145,7 +146,11 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
     let home = ctx.paths.home();
     // What a session may never get: Ludwig's data, with the homes in it, and its settings.
     let settings = file.parent().unwrap_or(&file).to_owned();
-    let own = [ctx.paths.data_dir()?, settings, ctx.paths.runtime_dir()?];
+    let own = [
+        ctx.paths.data_dir()?,
+        settings.clone(),
+        ctx.paths.runtime_dir()?,
+    ];
     let private = Private::new(home, own);
     let (repos, mut problems) = match repos::read(&file, home, &private) {
         Ok(list) => {
@@ -158,7 +163,11 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
     let beside = ludwig.parent().unwrap_or(Path::new("/")).to_owned();
     let home = home.map(Path::to_owned);
     let sandboxes = Sandboxes::new(Tools::find(path), private, home, beside);
-    let units = SystemdUnits::new(Programs::find(path), ctx.paths.instance()?, sandboxes)?;
+    let instance = ctx.paths.instance()?;
+    // Read by the daemon alone, and never by a session.
+    let tokens = settings.join("tokens");
+    let secrets = Box::new(Bws::find(path, tokens, instance.bws()));
+    let units = SystemdUnits::new(Programs::find(path), instance, sandboxes, secrets)?;
     if !repos.is_empty() {
         problems.extend(units.problem());
     }
@@ -569,6 +578,7 @@ mod tests {
             dir: "/projects/utsikt".into(),
             read: vec![],
             memory: Bytes::gb(8),
+            ssh: None,
         };
         let hub = Hub::open(
             MemoryLog::default(),
@@ -755,6 +765,7 @@ mod tests {
             dir: "/projects/utsikt".into(),
             read: vec![],
             memory: Bytes::gb(8),
+            ssh: None,
         };
         let (go_on, wait) = channel();
         let units = SlowStart(MemoryUnits::new(now), Mutex::new(wait));

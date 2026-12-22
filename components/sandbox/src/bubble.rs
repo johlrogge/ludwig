@@ -1,9 +1,11 @@
 //! What is in a sandbox, as arguments for bubblewrap. What isn't here isn't there.
 
 use std::ffi::OsString;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use crate::network::Addresses;
+use crate::ssh::{self, Agent, Reached};
 use crate::{Places, guard};
 
 /// What programs need from `/etc`: names of users, hosts and services, how to resolve and
@@ -53,6 +55,16 @@ pub struct Seen {
     pub read: Vec<PathBuf>,
     pub ludwig: PathBuf,
     pub places: Places,
+    /// What it reaches by SSH, if anything.
+    pub keyed: Option<Keyed>,
+}
+
+/// A session with an ssh agent.
+pub struct Keyed {
+    pub hosts: Vec<Reached>,
+    /// The hosts' lines of the operator's `known_hosts`.
+    pub known_hosts: String,
+    pub agent: Agent,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,15 +85,32 @@ impl Seen {
         mounts.into_iter()
     }
 
+    /// The only addresses that it may reach on port 22, if it has an ssh agent.
+    pub fn ssh_addresses(&self) -> Option<Vec<Ipv4Addr>> {
+        let keyed = self.keyed.as_ref()?;
+        Some(keyed.hosts.iter().map(|reached| reached.address).collect())
+    }
+
     pub fn told(&self) -> String {
         let read: Vec<_> = self.read.iter().map(|d| d.display().to_string()).collect();
         let read = match &read[..] {
             [] => String::new(),
             read => format!(" You can also read {}.", read.join(", ")),
         };
+        let ssh = match &self.keyed {
+            None => String::new(),
+            Some(keyed) => {
+                let hosts = keyed.hosts.iter().map(|reached| reached.host.to_string());
+                format!(
+                    " You can `ssh` to {} through an ssh agent, which has the key: you never \
+                     get the key itself, and port 22 is closed to other hosts.",
+                    hosts.collect::<Vec<_>>().join(", ")
+                )
+            }
+        };
         format!(
             "You are in a sandbox: of the operator's files you see only this repo, where \
-             .git/hooks is read-only.{read} Your home directory is this repo's own. The \
+             .git/hooks is read-only.{read}{ssh} Your home directory is this repo's own. The \
              internet and the local network work; other programs and services on this \
              computer can't be reached. If you need more, say what and why with `ludwig \
              ask`; don't try to get around it. A web page that you serve can't be opened in \
@@ -129,6 +158,12 @@ pub fn arguments(seen: &Seen, host: &Host, devenv: &Path) -> Vec<OsString> {
         socket.into(),
         runtime.join(SOCKET).into(),
     ]);
+    // The agent's directory, with nothing in it but its socket.
+    let agent = seen.keyed.as_ref().map(|keyed| keyed.agent.dir());
+    let agent_socket = ssh::socket_inside(&runtime);
+    if let (Some(dir), Some(inside)) = (agent, agent_socket.parent()) {
+        args.bind(Access::Read, dir, inside);
+    }
 
     args.bind(Access::Write, &seen.places.home, &host.home);
     for (dir, access) in seen.mounts() {
@@ -156,6 +191,9 @@ pub fn arguments(seen: &Seen, host: &Host, devenv: &Path) -> Vec<OsString> {
     args.set("NIX_REMOTE", "daemon");
     // Ludwig's own shell starts a daemon, but not for a session.
     args.set("LUDWIG_STARTING", "1");
+    if agent.is_some() {
+        args.set("SSH_AUTH_SOCK", agent_socket);
+    }
     args.add(["--"]);
     args.0
 }
@@ -194,7 +232,9 @@ mod tests {
                 home: "/data/homes/utsikt".into(),
                 door: "/run/user/7/ludwig-1/doors/utsikt".into(),
                 guard: "/run/user/7/ludwig-1/guards/utsikt".into(),
+                agent: "/run/user/7/ludwig-1/agents/utsikt".into(),
             },
+            keyed: None,
         }
     }
 
@@ -309,6 +349,46 @@ mod tests {
         assert!(args.windows(3).any(|a| a == link));
         let runtime = ["--setenv", "XDG_RUNTIME_DIR", "/run/user/7"];
         assert!(args.windows(3).any(|a| a == runtime));
+    }
+
+    #[test]
+    fn a_session_with_an_ssh_agent_gets_its_socket_and_nothing_else_of_it() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("agents/utsikt");
+        let mut seen = seen(&[]);
+        seen.keyed = Some(Keyed {
+            hosts: vec![Reached {
+                host: "admin@stage.local".parse().unwrap(),
+                address: [192, 168, 1, 5].into(),
+            }],
+            known_hosts: String::new(),
+            agent: Agent::prepare(&dir, Path::new("/usr/bin/ssh-add")).unwrap(),
+        });
+        let args = args(&seen);
+        let dir = dir.to_str().unwrap();
+        let mount = ["--ro-bind", dir, "/run/user/7/ssh-agent"];
+        assert!(args.windows(3).any(|a| a == mount), "{args:?}");
+        let socket = ["--setenv", "SSH_AUTH_SOCK", "/run/user/7/ssh-agent/socket"];
+        assert!(args.windows(3).any(|a| a == socket));
+        let tmpfs = args.iter().position(|a| a == "/run/user/7").unwrap();
+        let bound = args
+            .iter()
+            .position(|a| a == "/run/user/7/ssh-agent")
+            .unwrap();
+        assert!(tmpfs < bound, "the runtime directory doesn't cover it");
+        assert_eq!(
+            seen.ssh_addresses(),
+            Some(vec![Ipv4Addr::new(192, 168, 1, 5)])
+        );
+        let told = seen.told();
+        assert!(
+            told.contains("`ssh` to admin@stage.local through an ssh agent"),
+            "{told}"
+        );
+
+        let plain = self::args(&self::seen(&[]));
+        assert!(!plain.iter().any(|a| a.contains("ssh") || a.contains("SSH")));
+        assert_eq!(self::seen(&[]).ssh_addresses(), None);
     }
 
     #[test]

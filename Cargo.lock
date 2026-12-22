@@ -563,6 +563,7 @@ dependencies = [
  "repos",
  "runner",
  "sandbox",
+ "secrets",
  "sessions",
  "tempfile",
  "thiserror 2.0.21",
@@ -727,6 +728,7 @@ version = "0.1.0"
 dependencies = [
  "bus",
  "program",
+ "secrets",
  "serde",
  "serde_json",
  "tempfile",
@@ -742,6 +744,7 @@ dependencies = [
  "program",
  "repos",
  "sandbox",
+ "secrets",
  "serde",
  "sha2",
  "tempfile",
@@ -775,6 +778,7 @@ dependencies = [
  "repos",
  "tempfile",
  "thiserror 2.0.21",
+ "zeroize",
 ]
 
 [[package]]

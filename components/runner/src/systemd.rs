@@ -12,6 +12,7 @@ use chrono::{DateTime, Utc};
 use program::{CallError, Missing, Program, call};
 use repos::{Bytes, Repo};
 use sandbox::Sandboxes;
+use secrets::Secrets;
 
 use crate::group::{groups, processes, usage};
 use crate::instance::check_socket_path;
@@ -65,13 +66,20 @@ pub struct SystemdUnits {
     programs: Programs,
     instance: Instance,
     sandboxes: Sandboxes,
+    /// Where the keys come from that sessions use and never read.
+    secrets: Box<dyn Secrets>,
     /// Where the operator's systemd listens. The daemon's `XDG_RUNTIME_DIR` may be another.
     bus_dir: PathBuf,
     groups: PathBuf,
 }
 
 impl SystemdUnits {
-    pub fn new(programs: Programs, instance: Instance, sandboxes: Sandboxes) -> io::Result<Self> {
+    pub fn new(
+        programs: Programs,
+        instance: Instance,
+        sandboxes: Sandboxes,
+        secrets: Box<dyn Secrets>,
+    ) -> io::Result<Self> {
         let uid = fs::metadata("/proc/self")?.uid();
         Ok(Self {
             programs,
@@ -79,6 +87,7 @@ impl SystemdUnits {
             groups: groups(uid, &instance),
             instance,
             sandboxes,
+            secrets,
         })
     }
 
@@ -199,6 +208,12 @@ impl Units for SystemdUnits {
             let dir = repo.dir.display();
             return Err(UnitsError(format!("there is no directory {dir}")));
         }
+        // Before anything is made: without it the session would be of no use.
+        let key = repo
+            .ssh
+            .as_ref()
+            .map(|ssh| self.secrets.fetch(&repo.name, &ssh.key));
+        let key = key.transpose().map_err(|e| UnitsError(e.to_string()))?;
         let dtach = self.programs.dtach.path()?;
         self.programs.systemd_run.path()?;
         let kickoff = repo.dir.join("KICKOFF.md").exists();
@@ -227,12 +242,19 @@ impl Units for SystemdUnits {
             &format!("MemoryMax={}", TOTAL_MEMORY.0),
         ])?;
         match self.call(&self.programs.systemd_run, &args, START_LIMIT)? {
-            Ok(_) => Ok(()),
+            Ok(_) => {}
             Err(e @ CallError::TimedOut { .. }) => {
                 let error = format!("{e}, so the session may or may not have started");
-                Err(UnitsError(error))
+                return Err(UnitsError(error));
             }
-            Err(e) => Err(in_words(e)),
+            Err(e) => return Err(in_words(e)),
+        }
+        // The session waits for it, and without it gives up and fails.
+        match (sandbox.agent(), key) {
+            (Some(agent), Some(key)) => agent
+                .load(key.bytes(), START_LIMIT)
+                .map_err(|e| UnitsError(e.to_string())),
+            _ => Ok(()),
         }
     }
 
@@ -407,7 +429,8 @@ mod tests {
         let private = Private::new(None, []);
         let sandboxes = Sandboxes::new(Tools::find(path), private, None, "/".into());
         let programs = Programs::find(path);
-        let mut units = SystemdUnits::new(programs, instance, sandboxes).unwrap();
+        let secrets = Box::new(secrets::MemorySecrets::default());
+        let mut units = SystemdUnits::new(programs, instance, sandboxes, secrets).unwrap();
         units.groups = root.join("groups");
         units
     }
@@ -423,6 +446,7 @@ mod tests {
             dir: dir.into(),
             read: vec![],
             memory: Bytes::gb(16),
+            ssh: None,
         };
         let session = session.iter().map(OsString::from).collect();
         let args = unit(&instance, Path::new("/nix/dtach"), &repo, session);
@@ -605,11 +629,24 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
             dir: dir.into(),
             read: vec![],
             memory: Bytes::gb(8),
+            ssh: None,
         };
         let start = |root: &Path, dir| {
             let error = units(root).start(&repo(dir), Conversation::New);
             error.unwrap_err().to_string()
         };
+        let keyed = Repo {
+            ssh: Some(repos::Ssh {
+                key: "be8e0ad8".parse().unwrap(),
+                hosts: vec!["admin@stage.local".parse().unwrap()],
+                known_hosts: "/k".into(),
+            }),
+            ..repo("/")
+        };
+        let error = units(root.path()).start(&keyed, Conversation::New);
+        let expected = "Secrets Manager did not give the secret of utsikt: it has no such secret";
+        assert_eq!(error.unwrap_err().to_string(), expected);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
         let deep = PathBuf::from("/x").join("d".repeat(107));
         assert!(start(&deep, "/").ends_with("is too long for a socket"));
         assert_eq!(start(root.path(), "/no/x"), "there is no directory /no/x");
