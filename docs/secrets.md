@@ -35,3 +35,9 @@ Not in slice 1:
 - API tokens: later, Ludwig brokering one named secret into one command.
 
 Done when MDMA deploys to stage2 from its sandbox, the session can't read the key (not in its files, its environment, or the agent), can't reach port 22 on other hosts, and `just probe-sandbox` tries to get the key and fails.
+
+## One organization, a project per repo
+
+Joakim, question 163: MDMA has local SSH keys; presemble has cloud tokens and other SSH keys; different organizations, or one with different access rights?
+
+In Secrets Manager the project is the boundary of access: a machine account gets read access to the projects named for it and sees nothing else in the organization. So one organization, with a project and a machine account per repo, separates repos as well as organizations would, without a second plan and bill. A repo's project holds all its kinds of secret, keys and cloud tokens alike; `repos.json` says how Ludwig uses each (an SSH key goes into the agent; a cloud token, later, into one command or a call Ludwig makes for the session). A secret that two repos need lives in a shared project that both machine accounts may read. A separate organization is worth it only where someone else owns the secrets, such as a client's.
