@@ -240,6 +240,7 @@ mod tests {
             memory: Bytes::gb(8),
             ssh: vec![],
             color,
+            commands: Default::default(),
         };
         let repos = vec![
             repo("ludwig", Some(Teal)),

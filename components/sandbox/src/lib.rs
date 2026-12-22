@@ -486,6 +486,7 @@ mod tests {
             memory: repos::Bytes::gb(8),
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         };
         let places = Places {
             home: home.join("home"),

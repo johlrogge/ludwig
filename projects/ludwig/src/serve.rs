@@ -187,13 +187,10 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
     let home = ctx.paths.home();
     // What a session may never get: Ludwig's data, with the homes in it, and its settings.
     let settings = file.parent().unwrap_or(&file).to_owned();
-    let own = [
-        ctx.paths.data_dir()?,
-        settings.clone(),
-        ctx.paths.runtime_dir()?,
-    ];
+    let data = ctx.paths.data_dir()?;
+    let own = [data.clone(), settings.clone(), ctx.paths.runtime_dir()?];
     let private = Private::new(home, own);
-    let (repos, mut problems) = match repos::read(&file, home, &private) {
+    let (repos, mut problems) = match repos::read(&file, home, &private, path, &data) {
         Ok(list) => {
             let problems = list.problems.iter().map(|bad| in_file(bad.to_string()));
             (list.repos, problems.collect())
@@ -687,6 +684,7 @@ mod tests {
             memory: Bytes::gb(8),
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         };
         let hub = Hub::open(
             MemoryLog::default(),
@@ -910,6 +908,7 @@ mod tests {
             memory: Bytes::gb(8),
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         };
         let (go_on, wait) = channel();
         let units = SlowStart(MemoryUnits::new(now), Mutex::new(wait));

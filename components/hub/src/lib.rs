@@ -1262,6 +1262,7 @@ mod tests {
             memory,
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         }
     }
 
