@@ -620,14 +620,23 @@ impl Hub {
     }
 }
 
-/// "work on #N (title)", and what it waits for that isn't done, if anything.
+/// "work on #N (title)", and what it waits for that isn't done, if anything. The message
+/// is recorded as from the operator, so it carries no other repo's text: a need is named
+/// by its repo, number and state only.
 fn work_on_text(graph: &Graph, repo: &RepoName, issue: &issue::Issue) -> String {
     let work = format!("work on {} ({})", issue.number, issue.title);
-    let needs = graph.needs(repo, issue.number);
-    let waits: Vec<_> = needs
+    let waits: Vec<_> = graph
+        .needs(repo, issue.number)
         .iter()
         .filter(|need| need.state != NeedState::Done)
-        .map(Need::shown)
+        .map(
+            |Need {
+                 repo,
+                 number,
+                 state,
+                 ..
+             }| format!("{repo}{number} ({state})"),
+        )
         .collect();
     if waits.is_empty() {
         return work;

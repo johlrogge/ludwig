@@ -28,7 +28,7 @@
 // POST /work     WorkRequest: hands an open issue to its repo: a message from the operator,
 //                "work on #N (title)", and the repo's session is started unless one runs.
 //                For a waiting issue the message goes on "; it waits for " and what isn't
-//                done, each as "repo #N title (state)", joined by ", ".
+//                done, each as "repo#N (state)", joined by ", ": no other repo's text.
 //                404 for a repo or issue that isn't known; 409 if the issue isn't open, was
 //                handed already and has no reply yet, or it can't be told whether a session
 //                runs; 500 if it couldn't be recorded. If the message was recorded but the

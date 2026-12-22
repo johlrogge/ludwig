@@ -249,8 +249,8 @@ fn card(
         blocked: block
             .filter(|block| block.issue == Some(issue.number))
             .map(|block| block.reason.clone()),
-        needs: graph.needs(repo, issue.number),
-        holds_up: graph.holds_up(repo, issue.number),
+        needs: graph.needs(repo, issue.number).to_vec(),
+        holds_up: graph.holds_up(repo, issue.number).to_vec(),
         cycle: graph.in_cycle(repo, issue.number),
     })
 }

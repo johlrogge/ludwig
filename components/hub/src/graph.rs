@@ -2,7 +2,7 @@
 //! A reference that the looks can't resolve, to a repo that isn't listed or read, or to an
 //! issue that isn't there, is unknown, and never done.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bus::RepoName;
 use issue::{Issue, IssueNumber, Shelf, Status};
@@ -20,20 +20,6 @@ pub struct Need {
     /// `None` when it is unknown.
     pub title: Option<String>,
     pub state: NeedState,
-}
-
-impl Need {
-    /// "ludwig #30 Secrets (open)", or "mdma #4 (unknown)".
-    pub fn shown(&self) -> String {
-        let Self {
-            repo,
-            number,
-            title,
-            state,
-        } = self;
-        let title = title.as_ref().map(|title| format!(" {title}"));
-        format!("{repo} {number}{} ({state})", title.unwrap_or_default())
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -68,16 +54,22 @@ impl std::fmt::Display for NeedState {
 
 type Key = (RepoName, IssueNumber);
 
-/// The issues of the listed repos whose files were read, and what each waits for.
-pub struct Graph<'a> {
-    issues: BTreeMap<Key, &'a Issue>,
-    /// What each issue's needs resolve to, `None` for unknown; in `needs:` order.
-    edges: BTreeMap<Key, Vec<(Need, Option<Key>)>>,
+/// The issues of the listed repos whose files were read, and what each waits for: folded
+/// once, so that a card only looks things up.
+pub struct Graph {
+    /// Each issue's place in the vectors below.
+    places: BTreeMap<Key, usize>,
+    /// What each issue waits for, in `needs:` order.
+    needs: Vec<Vec<Need>>,
+    /// The issues, not done, that wait for each: by repo name, then by number.
+    holds_up: Vec<Vec<HeldUp>>,
+    /// Whether each waits for itself, through issues that aren't done.
+    in_cycle: Vec<bool>,
 }
 
-impl<'a> Graph<'a> {
+impl Graph {
     /// From the latest looks.
-    pub fn of(shelves: &'a Shelves) -> Self {
+    pub fn of(shelves: &Shelves) -> Self {
         let read = shelves.repos().filter_map(|repo| match shelves.of(repo) {
             Some(Some(Shelf::Read(issues))) => Some((repo, issues)),
             _ => None,
@@ -85,17 +77,22 @@ impl<'a> Graph<'a> {
         let issues: BTreeMap<Key, &Issue> = read
             .flat_map(|(repo, issues)| issues.iter().map(|i| ((repo.clone(), i.number), i)))
             .collect();
+        let places: BTreeMap<Key, usize> = issues
+            .keys()
+            .enumerate()
+            .map(|(place, key)| (key.clone(), place))
+            .collect();
+        let by_name: HashMap<(String, IssueNumber), usize> = places
+            .iter()
+            .map(|((repo, number), place)| ((repo.to_string(), *number), *place))
+            .collect();
+        let all: Vec<(&Key, &Issue)> = issues.iter().map(|(key, issue)| (key, *issue)).collect();
         let resolve = |from: &RepoName, need: &issue::Need| {
             let repo = need.repo.clone().unwrap_or_else(|| from.to_string());
-            let found = issues
-                .iter()
-                .find(|((r, n), _)| r.to_string() == repo && *n == need.number);
-            let (key, issue) = match found {
-                Some((key, issue)) => (Some(key.clone()), Some(*issue)),
-                None => (None, None),
-            };
+            let place = by_name.get(&(repo, need.number)).copied();
+            let issue = place.map(|place| all[place].1);
             let need = Need {
-                repo,
+                repo: need.repo.clone().unwrap_or_else(|| from.to_string()),
                 number: need.number,
                 title: issue.map(|issue| issue.title.clone()),
                 state: issue.map_or(NeedState::Unknown, |issue| match issue.status {
@@ -104,26 +101,58 @@ impl<'a> Graph<'a> {
                     Status::Done => NeedState::Done,
                 }),
             };
-            (need, key)
+            (need, place)
         };
-        let edges = issues
+        let resolved: Vec<Vec<(Need, Option<usize>)>> = all
             .iter()
-            .map(|((repo, number), issue)| {
-                let needs = issue.needs.iter().map(|need| resolve(repo, need));
-                ((repo.clone(), *number), needs.collect())
+            .map(|((repo, _), issue)| issue.needs.iter().map(|n| resolve(repo, n)).collect())
+            .collect();
+        // Only an issue that isn't done waits: a done one waits for nothing.
+        let waits: Vec<Vec<usize>> = all
+            .iter()
+            .zip(&resolved)
+            .map(|((_, issue), needs)| {
+                let open = issue.status != Status::Done;
+                needs
+                    .iter()
+                    .filter_map(|(_, to)| *to)
+                    .filter(|_| open)
+                    .collect()
             })
             .collect();
-        Self { issues, edges }
+        let mut holds_up: Vec<Vec<HeldUp>> = vec![Vec::new(); all.len()];
+        for (from, targets) in waits.iter().enumerate() {
+            let ((repo, number), issue) = all[from];
+            let distinct: BTreeSet<usize> = targets.iter().copied().collect();
+            for to in distinct {
+                holds_up[to].push(HeldUp {
+                    repo: repo.clone(),
+                    number: *number,
+                    title: issue.title.clone(),
+                });
+            }
+        }
+        let in_cycle = in_cycles(&waits);
+        let needs = resolved
+            .into_iter()
+            .map(|needs| needs.into_iter().map(|(need, _)| need).collect())
+            .collect();
+        Self {
+            places,
+            needs,
+            holds_up,
+            in_cycle,
+        }
+    }
+
+    fn place(&self, repo: &RepoName, number: IssueNumber) -> Option<usize> {
+        self.places.get(&(repo.clone(), number)).copied()
     }
 
     /// What it waits for, in `needs:` order.
-    pub fn needs(&self, repo: &RepoName, number: IssueNumber) -> Vec<Need> {
-        let edges = self
-            .edges
-            .get(&(repo.clone(), number))
-            .into_iter()
-            .flatten();
-        edges.map(|(need, _)| need.clone()).collect()
+    pub fn needs(&self, repo: &RepoName, number: IssueNumber) -> &[Need] {
+        self.place(repo, number)
+            .map_or(&[], |place| self.needs[place].as_slice())
     }
 
     /// Whether all it waits for is done.
@@ -133,47 +162,98 @@ impl<'a> Graph<'a> {
     }
 
     /// The issues, not done, that wait for it: by repo name, then by number.
-    pub fn holds_up(&self, repo: &RepoName, number: IssueNumber) -> Vec<HeldUp> {
-        let target = (repo.clone(), number);
-        let waiting = self.issues.iter().filter(|(key, issue)| {
-            issue.status != Status::Done && self.targets(key).any(|to| *to == target)
-        });
-        let held = waiting.map(|((repo, number), issue)| HeldUp {
-            repo: repo.clone(),
-            number: *number,
-            title: issue.title.clone(),
-        });
-        held.collect()
+    pub fn holds_up(&self, repo: &RepoName, number: IssueNumber) -> &[HeldUp] {
+        self.place(repo, number)
+            .map_or(&[], |place| self.holds_up[place].as_slice())
     }
 
     /// Whether it waits for itself, through issues that aren't done.
     pub fn in_cycle(&self, repo: &RepoName, number: IssueNumber) -> bool {
-        let start = (repo.clone(), number);
-        let mut seen = BTreeSet::new();
-        let mut todo: Vec<&Key> = self.open_targets(&start).collect();
-        while let Some(key) = todo.pop() {
-            if *key == start {
-                return true;
+        self.place(repo, number)
+            .is_some_and(|place| self.in_cycle[place])
+    }
+}
+
+/// Which nodes lie on a cycle of these edges: those in a strongly connected component of
+/// more than one, or with an edge to themselves. Tarjan's algorithm, with a stack of its
+/// own, so that a long chain can't overflow the thread's.
+fn in_cycles(edges: &[Vec<usize>]) -> Vec<bool> {
+    let n = edges.len();
+    let mut index: Vec<Option<usize>> = vec![None; n];
+    let mut low = vec![0; n];
+    let mut on_stack = vec![false; n];
+    let mut stack = Vec::new();
+    let mut in_cycle = vec![false; n];
+    let mut next = 0;
+    for root in 0..n {
+        if index[root].is_some() {
+            continue;
+        }
+        let mut calls = vec![(root, 0)];
+        index[root] = Some(next);
+        low[root] = next;
+        next += 1;
+        stack.push(root);
+        on_stack[root] = true;
+        while let Some((node, edge)) = calls.last_mut() {
+            let node = *node;
+            if let Some(&to) = edges[node].get(*edge) {
+                *edge += 1;
+                match index[to] {
+                    None => {
+                        index[to] = Some(next);
+                        low[to] = next;
+                        next += 1;
+                        stack.push(to);
+                        on_stack[to] = true;
+                        calls.push((to, 0));
+                    }
+                    Some(at) if on_stack[to] => low[node] = low[node].min(at),
+                    Some(_) => {}
+                }
+                continue;
             }
-            if seen.insert(key) {
-                todo.extend(self.open_targets(key));
+            calls.pop();
+            if let Some((caller, _)) = calls.last() {
+                low[*caller] = low[*caller].min(low[node]);
+            }
+            if Some(low[node]) != index[node] {
+                continue;
+            }
+            let mut component = Vec::new();
+            while let Some(member) = stack.pop() {
+                on_stack[member] = false;
+                component.push(member);
+                if member == node {
+                    break;
+                }
+            }
+            let cycle = component.len() > 1 || edges[node].contains(&node);
+            for member in component {
+                in_cycle[member] = cycle;
             }
         }
-        false
+    }
+    in_cycle
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nodes_on_a_cycle_are_found() {
+        let edges = vec![vec![1], vec![2], vec![0, 3], vec![3], vec![0], vec![]];
+        assert_eq!(in_cycles(&edges), [true, true, true, true, false, false]);
     }
 
-    /// What its needs resolve to.
-    fn targets(&self, key: &Key) -> impl Iterator<Item = &Key> {
-        let edges = self.edges.get(key).into_iter().flatten();
-        edges.filter_map(|(_, to)| to.as_ref())
-    }
-
-    /// What its needs resolve to, if it isn't done: a done issue waits for nothing.
-    fn open_targets(&self, key: &Key) -> impl Iterator<Item = &Key> {
-        let open = self
-            .issues
-            .get(key)
-            .is_some_and(|i| i.status != Status::Done);
-        self.targets(key).filter(move |_| open)
+    #[test]
+    fn a_long_chain_does_not_overflow_the_stack() {
+        let n = 200_000;
+        let mut edges: Vec<Vec<usize>> = (0..n).map(|i| vec![i + 1]).collect();
+        edges[n - 1] = vec![0];
+        assert!(in_cycles(&edges).iter().all(|&cycle| cycle));
+        edges[n - 1] = vec![];
+        assert!(in_cycles(&edges).iter().all(|&cycle| !cycle));
     }
 }

@@ -847,6 +847,54 @@ fn every_card_in_a_cycle_is_marked_and_waits() {
 }
 
 #[test]
+fn a_chain_of_ten_thousand_issues_across_repos_is_folded_once() {
+    const REPOS: [&str; 4] = ["ludwig", "utsikt", "kiosk", "beacon"];
+    const LENGTH: usize = 10_000;
+    let overview = Overview::listing(&REPOS);
+    // The chain's issue i is #(i / 4 + 1) of repo i % 4, and needs issue i + 1; the last
+    // one needs the first, unless `closed`.
+    let put = |closed: bool| {
+        let at = |i: usize| (REPOS[i % REPOS.len()], i / REPOS.len() + 1);
+        let mut files: Vec<Vec<(String, String)>> = vec![Vec::new(); REPOS.len()];
+        for i in 0..LENGTH {
+            let (repo, n) = at((i + 1) % LENGTH);
+            let needs = if closed && i == LENGTH - 1 {
+                String::new()
+            } else {
+                format!("[{repo}#{n}]")
+            };
+            files[i % REPOS.len()].push((format!("{:04}-x.md", at(i).1), needs));
+        }
+        for (repo, files) in REPOS.iter().zip(&files) {
+            let issues: Vec<_> = files
+                .iter()
+                .map(|(file, needs)| (file.as_str(), "open", needs.as_str(), "T"))
+                .collect();
+            overview.put(repo, &issues);
+        }
+    };
+    put(false);
+    for repo in REPOS {
+        let cards = overview.cards_of(repo);
+        assert_eq!(cards.len(), LENGTH / REPOS.len());
+        assert!(cards.iter().all(|card| card.cycle), "{repo}");
+    }
+    assert_eq!(
+        overview.card("ludwig", "1").holds_up,
+        [held("beacon", "2500", "T")]
+    );
+    put(true);
+    for repo in REPOS {
+        assert!(
+            overview.cards_of(repo).iter().all(|card| !card.cycle),
+            "{repo}"
+        );
+    }
+    assert_eq!(overview.stage("1"), Stage::Waiting);
+    assert_eq!(overview.card("beacon", "2500").stage, Stage::Next);
+}
+
+#[test]
 fn cards_go_doing_handed_next_then_waiting() {
     let overview = Overview::new();
     overview.put(
@@ -888,8 +936,8 @@ fn a_waiting_issue_is_handed_over_with_what_it_waits_for() {
         texts,
         [
             "work on #5 (Five)",
-            "work on #1 (Overview); it waits for ludwig #3 Hooks (open), \
-             utsikt #8 Typed events (doing), mdma #4 (unknown)",
+            "work on #1 (Overview); it waits for ludwig#3 (open), utsikt#8 (doing), \
+             mdma#4 (unknown)",
         ]
     );
 }
