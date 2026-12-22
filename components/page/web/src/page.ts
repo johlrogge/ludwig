@@ -152,7 +152,7 @@ function overview(state: State, { decks }: Data): View<Action>[] {
 
 /** Ids come from the position: a repo's name may have spaces, which split a reference. */
 function deckOf(state: State, deck: Deck, position: number): View<Action> {
-  const { repo, forYou, untaken } = deck;
+  const { repo, forYou, untaken, blocked } = deck;
   const id = `deck-${position}`;
   return h(
     "section",
@@ -160,6 +160,13 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
     h(
       "div",
       { class: "headline" },
+      blocked === null ? null : blockedLine(
+        [
+          blocked.issue === null ? "" : ` on #${blocked.issue}`,
+          ` since ${blocked.at}`,
+        ].join(""),
+        blocked.reason,
+      ),
       h("p", { id, class: "repo" }, repo),
       h("p", { class: "heard" }, headline(deck)),
       forYou === 0
@@ -170,6 +177,16 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
         : h("p", { class: "untaken" }, `Messages not taken yet: ${untaken}`),
     ),
     ...cardsOf(state, deck, id),
+  );
+}
+
+/** Above everything else on a deck or card; the reason is the repo's text, never markup. */
+function blockedLine(about: string, reason: string): View<Action> {
+  return h(
+    "p",
+    { class: "blocked" },
+    h("span", { class: "flag" }, "BLOCKED"),
+    `${about}: ${reason}`,
   );
 }
 
@@ -238,7 +255,7 @@ const STAGES: Readonly<Record<Stage["state"], string>> = {
 function cardOf(
   state: State,
   subject: CardSubject,
-  { number, title, stage, forYou, waitsFor }: Card,
+  { number, title, stage, forYou, waitsFor, blocked }: Card,
   deckId: string,
 ): View<Action> {
   const id = `${deckId}-${number}`;
@@ -246,6 +263,7 @@ function cardOf(
   return h(
     "li",
     { key: number, class: "card", "data-stage": stage.state },
+    blocked === null ? null : blockedLine("", blocked),
     h("span", { class: "stage" }, STAGES[stage.state]),
     h(
       "div",

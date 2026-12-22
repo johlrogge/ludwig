@@ -701,9 +701,11 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
   assert.deepEqual(decks(root), [
     {
       lines: [
+        "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
         "ludwig",
         "Waits for an answer. Last heard from 21 Dec 12:11",
         "Waiting for you: 2",
+        "BLOCKED: The sandbox has no network, so the probe can't run",
         "#13 Overview of decks and cards",
         "Waiting for you: 1",
         "Waits for repo mdma",
@@ -755,6 +757,37 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
     beacon.map((card) => card.all("span")[0]!.text),
     ["Doing", "Handed", "Next"],
   );
+});
+
+Deno.test("a block comes first on its deck and card, the reason as text", () => {
+  const reason = "<b>No</b> network & <img src=x onerror=alert(1)>";
+  const cards = sample.decks.find(({ repo }) => repo === "beacon")!.issues;
+  const { root } = open(arrived(withDeck({
+    blocked: { reason, at: "21 Dec 12:20", issue: 2 },
+    issues: cards.state === "read"
+      ? {
+        ...cards,
+        cards: cards.cards.map((card) =>
+          card.number === 2 ? { ...card, blocked: reason } : card
+        ),
+      }
+      : cards,
+  })));
+  const deck = section(root, "overview").all("section")[0]!;
+  const first = deck.all("p")[0]!;
+  assert.equal(first.getAttribute("class"), "blocked");
+  assert.equal(first.text, `BLOCKED on #2 since 21 Dec 12:20: ${reason}`);
+  const card = deck.all("li")[1]!;
+  assert.equal(card.all("p")[0]!.text, `BLOCKED: ${reason}`);
+  assert.deepEqual([deck.all("b"), deck.all("img")], [[], []]);
+  assert.deepEqual(
+    deck.all("li").map((li) => li.all("p")[0]!.getAttribute("class")),
+    ["title", "blocked", "title"],
+  );
+
+  const { root: unblocked } = open(arrived(withDeck({ blocked: null })));
+  const line = section(unblocked, "overview").all("p")[0]!;
+  assert.equal(line.text, "beacon");
 });
 
 Deno.test("each deck is named by its repo, and each button by its card", () => {
