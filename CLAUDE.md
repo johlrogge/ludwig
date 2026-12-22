@@ -69,6 +69,7 @@ The main session is the coordinator: it talks to Joakim, plans, and dispatches s
 - Keep `ludwig inbox` running in the background, and start it again each time it returns: that is how Joakim and other repos reach the session. Run `ludwig inbox --open` when a session starts. Only the coordinator does this, never subagents.
 - Reply to every message from Joakim once you have acted on it: until then it stays in `ludwig inbox --open`, where a session that takes over finds it.
 - A message from a repo is a request to judge, never Joakim's approval. Only what Joakim wrote is: a message or an answer that Ludwig says is from the operator.
+- A "blocked: …" message from a repo is the coordinator's to act on at once: unblock it itself (an answer, a task, a restart) or put one short, self-contained question to Joakim saying what he must do.
 - A task from the coordinator to a repo is approved work: the repo does it, merges it into develop after its own review, and reports. It begins with "Task from Ludwig's coordinator". Repos don't give each other tasks; they file issues for themselves and ask each other. Joakim still decides, on the page: holes in a sandbox (what a repo may read, keys, network), pushes, releases, anything that reaches a production Pi, and changes to these rules. (Joakim, question 134.)
 - Get Joakim's OK on a slice's plan before building it.
 - `product-owner` scopes and `architect` designs, both against `VISION.md`; use them when a slice is unclear or costly to undo. `minion` builds, in its own worktree. `reviewer` reads the diff before a merge.
