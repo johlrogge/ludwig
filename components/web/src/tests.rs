@@ -154,7 +154,7 @@ async fn the_page_is_served() {
 }
 
 #[tokio::test]
-async fn every_change_is_an_event_until_the_hub_closes() {
+async fn the_page_version_comes_first_then_every_change_until_the_hub_closes() {
     let hub = asked();
     let response = send(&hub, get("/events"), "").await;
     assert_eq!(response.headers()[CONTENT_TYPE], "text/event-stream");
@@ -164,6 +164,8 @@ async fn every_change_is_an_event_until_the_hub_closes() {
         let view = serde_json::to_string(&**hub.subscribe().unwrap().borrow()).unwrap();
         format!("event: view\ndata: {view}\n\n")
     };
+    let version = format!("event: page\ndata: {}\n\n", page::VERSION);
+    assert_eq!(next_event(&mut events).await, Some(version));
     assert_eq!(next_event(&mut events).await, Some(expected(&hub)));
     hub.reply("1".parse().unwrap(), "Yes".into()).unwrap();
     let event = next_event(&mut events).await;

@@ -1,12 +1,16 @@
 import { start } from "./app.js";
-import { runner } from "./effects.js";
+import { runner, save, saved } from "./effects.js";
 import { page } from "./page.js";
 import { renderer } from "./reconcile.js";
-import { init, update } from "./state.js";
+import { initWith, update } from "./state.js";
 
 const root = document.getElementById("app")!;
+/** This page's version, which the daemon that served it put in. */
+const version = document
+  .querySelector<HTMLMetaElement>('meta[name="ludwig-version"]')!.content;
+const store = () => sessionStorage;
 
-start({ init, update, view: page }, {
+start({ init: initWith(version, saved(store)), update, view: page }, {
   mount: (dispatch) => {
     const render = renderer(root, document, dispatch);
     return ({ title, body }) => {
@@ -18,6 +22,10 @@ start({ init, update, view: page }, {
     fetch: (url, init) => fetch(url, init),
     openEvents: (url) => new EventSource(url),
     later: (run, delayMs) => setTimeout(run, delayMs),
+    reload: (drafts) => {
+      save(store, drafts);
+      location.reload();
+    },
   }),
   // Not requestAnimationFrame: it stops in a background tab, where the title has to
   // keep showing how much is waiting.

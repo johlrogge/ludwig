@@ -111,7 +111,12 @@ async fn events(State(hub): State<Hub>) -> Response {
     let Some(views) = hub.subscribe() else {
         return failure(StatusCode::SERVICE_UNAVAILABLE, "the daemon is stopping");
     };
-    let events = WatchStream::new(views).map(|view| Ok::<_, Infallible>(event(&view)));
+    // The page's version first: a page that runs other code reloads before any view.
+    let version = Event::default().event("page").data(page::VERSION);
+    let views = WatchStream::new(views).map(|view| event(&view));
+    let events = tokio_stream::once(version)
+        .chain(views)
+        .map(Ok::<_, Infallible>);
     Sse::new(events)
         .keep_alive(KeepAlive::default())
         .into_response()

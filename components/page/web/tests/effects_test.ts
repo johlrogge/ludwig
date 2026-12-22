@@ -1,6 +1,20 @@
 import assert from "node:assert/strict";
-import { type Browser, type EventStream, runner } from "../src/effects.ts";
-import type { Action, Request, RunAttempt, Subject } from "../src/state.ts";
+import {
+  type Browser,
+  type DraftStore,
+  type EventStream,
+  runner,
+  save,
+  saved,
+} from "../src/effects.ts";
+import {
+  type Action,
+  type Drafts,
+  NO_DRAFTS,
+  type Request,
+  type RunAttempt,
+  type Subject,
+} from "../src/state.ts";
 import { sample } from "./sample.ts";
 
 const unused = () => assert.fail("not expected");
@@ -26,6 +40,7 @@ function sending(
     },
     openEvents: unused,
     later,
+    reload: unused,
   };
   return new Promise((resolve) =>
     runner(browser)({ type: "send", request }, resolve)
@@ -114,6 +129,7 @@ Deno.test("an accepted act that is expected to show is overdue after its delay",
     fetch: unused,
     openEvents: unused,
     later: (run, delayMs) => timers.push({ run, delayMs }),
+    reload: unused,
   })(
     { type: "expect", item: { repo: "utsikt" }, attempt, delayMs: 500 },
     (action) => actions.push(action),
@@ -128,7 +144,7 @@ Deno.test("an accepted act that is expected to show is overdue after its delay",
   }]);
 });
 
-Deno.test("the event stream gives views, and tells when it drops", () => {
+Deno.test("the event stream gives the page's version and views, and tells when it drops", () => {
   const listeners = new Map<string, (event: MessageEvent<string>) => void>();
   const stream = {
     readyState: 0,
@@ -142,14 +158,17 @@ Deno.test("the event stream gives views, and tells when it drops", () => {
       return stream;
     },
     later: (run) => run(),
+    reload: unused,
   })({ type: "connect", delayMs: 0 }, (action) => actions.push(action));
 
   const event = (data: string) => new MessageEvent("view", { data });
+  listeners.get("page")!(event("0123abcd"));
   listeners.get("view")!(event(JSON.stringify(sample)));
   listeners.get("error")!(event(""));
   stream.readyState = 2;
   listeners.get("error")!(event(""));
   assert.deepEqual(actions, [
+    { type: "page", version: "0123abcd" },
     { type: "view", view: sample },
     { type: "disconnected", retrying: true },
     { type: "disconnected", retrying: false },
@@ -169,6 +188,7 @@ function loading(
     },
     openEvents: unused,
     later,
+    reload: unused,
   };
   return new Promise((resolve) =>
     runner(browser)({ type: "load", url: "/files/3/0" }, resolve)
@@ -216,4 +236,77 @@ Deno.test("a file without a response in time is aborted", async () => {
   const action = await outcome;
   assert.ok(action.type === "fileLoaded");
   assert.equal(action.content.state, "failed");
+});
+
+Deno.test("a reload takes the drafts with it", () => {
+  const drafts: Drafts = {
+    items: { 3: "yes" },
+    outgoing: { to: "utsikt", text: "Hi" },
+  };
+  const reloaded: Drafts[] = [];
+  runner({
+    fetch: unused,
+    openEvents: unused,
+    later: unused,
+    reload: (drafts) => void reloaded.push(drafts),
+  })({ type: "reload", drafts }, unused);
+  assert.deepEqual(reloaded, [drafts]);
+});
+
+function memoryStore(): DraftStore & { readonly map: Map<string, string> } {
+  const map = new Map<string, string>();
+  return {
+    map,
+    getItem: (key) => map.get(key) ?? null,
+    setItem: (key, value) => void map.set(key, value),
+    removeItem: (key) => void map.delete(key),
+  };
+}
+
+Deno.test("saved drafts are there for the next page, once", () => {
+  const store = memoryStore();
+  const drafts: Drafts = {
+    items: { 3: "yes", 7: "no" },
+    outgoing: { to: "utsikt", text: "Hi" },
+  };
+  save(() => store, drafts);
+  assert.deepEqual(saved(() => store), drafts);
+  assert.deepEqual(saved(() => store), NO_DRAFTS);
+});
+
+Deno.test("a store that throws loses the drafts, and nothing more", () => {
+  // Storage that is off, full or not allowed must not keep the page from reloading.
+  const drafts: Drafts = {
+    items: { 3: "yes" },
+    outgoing: { to: "", text: "" },
+  };
+  const refuse = () => {
+    throw new DOMException("No storage", "SecurityError");
+  };
+  const throwing: DraftStore = {
+    getItem: refuse,
+    setItem: refuse,
+    removeItem: refuse,
+  };
+  for (const store of [() => throwing, refuse]) {
+    assert.doesNotThrow(() => save(store, drafts));
+    assert.deepEqual(saved(store), NO_DRAFTS);
+  }
+});
+
+Deno.test("anything but saved drafts is no drafts", () => {
+  for (
+    const json of [
+      "not json",
+      "null",
+      "{}",
+      '{"items":{"3":4},"outgoing":{"to":"","text":""}}',
+      '{"items":{},"outgoing":{"to":1,"text":""}}',
+    ]
+  ) {
+    const store = memoryStore();
+    store.setItem("ludwig.drafts", json);
+    assert.deepEqual(saved(() => store), NO_DRAFTS, json);
+    assert.equal(store.map.size, 0);
+  }
 });

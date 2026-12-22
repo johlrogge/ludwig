@@ -41,6 +41,20 @@ export interface State {
    * was when it was sent, so what was loaded stays.
    */
   readonly files: ReadonlyMap<string, ShownFile>;
+  /**
+   * The version of the page that runs, as the daemon that served it gave it. A daemon that
+   * serves another one has views that this code may not be able to show.
+   */
+  readonly version: string;
+  /** Whether the daemon serves another page, which is being loaded in place of this one. */
+  readonly outdated: boolean;
+}
+
+/** What was typed, kept across a reload. */
+export interface Drafts {
+  /** By item id. */
+  readonly items: Readonly<Record<number, string>>;
+  readonly outgoing: Pick<Outgoing, "to" | "text">;
 }
 
 export interface ShownFile {
@@ -144,6 +158,8 @@ export type Subject = number | "outgoing" | Expected;
 export type Action =
   | { readonly type: "view"; readonly view: View }
   | { readonly type: "disconnected"; readonly retrying: boolean }
+  /** The version of the page that the daemon serves. */
+  | { readonly type: "page"; readonly version: string }
   | { readonly type: "draft"; readonly item: number; readonly text: string }
   | { readonly type: "act"; readonly item: number; readonly act: Act }
   /** Answers with one of the answers the question offers, as if it were typed and sent. */
@@ -196,28 +212,69 @@ export type Effect =
     readonly delayMs: number;
   }
   /** Gives "fileLoaded". */
-  | { readonly type: "load"; readonly url: string };
+  | { readonly type: "load"; readonly url: string }
+  /** Loads the page again, with what was typed. */
+  | { readonly type: "reload"; readonly drafts: Drafts };
+
+const UNTOUCHED: Work = { text: "", attempt: null, typed: null };
 
 const RECONNECT_MS = 3000;
 
 /** How long an accepted start, stop or work on an issue may take to show. */
 const SHOW_MS = 30_000;
 
-export const init: Step<State, Effect> = {
-  state: {
-    view: null,
-    connection: "connecting",
-    work: {},
-    closed: [],
-    outgoing: { to: "", text: "", attempt: null },
-    runs: new Map(),
-    unfolded: false,
-    handing: new Map(),
-    opened: new Set(),
-    files: new Map(),
-  },
-  effects: [{ type: "connect", delayMs: 0 }],
-};
+export const NO_DRAFTS: Drafts = { items: {}, outgoing: { to: "", text: "" } };
+
+/**
+ * The start of the page of this version, with what was typed before a reload; it stays
+ * for the items still open.
+ */
+export function initWith(
+  version: string,
+  { items, outgoing }: Drafts,
+): Step<State, Effect> {
+  return {
+    state: {
+      view: null,
+      connection: "connecting",
+      work: Object.fromEntries(
+        Object.entries(items).map(([id, text]) => [id, { ...UNTOUCHED, text }]),
+      ),
+      closed: [],
+      outgoing: { ...outgoing, attempt: null },
+      runs: new Map(),
+      unfolded: false,
+      handing: new Map(),
+      opened: new Set(),
+      files: new Map(),
+      version,
+      outdated: false,
+    },
+    effects: [{ type: "connect", delayMs: 0 }],
+  };
+}
+
+/**
+ * What was typed: for an item whose chosen option is being sent, what it took the place
+ * of. Not an outgoing message that is being sent or was: it would be sent twice. An
+ * item's reply is no such risk, since its draft goes when the item closes.
+ */
+export function draftsOf({ work, outgoing }: State): Drafts {
+  return {
+    items: Object.fromEntries(
+      Object.entries(work).flatMap(([id, { text, typed }]) => {
+        const draft = typed ?? text;
+        return draft === "" ? [] : [[id, draft]];
+      }),
+    ),
+    outgoing: {
+      to: outgoing.to,
+      text: outgoing.attempt?.phase === "failed" || outgoing.attempt === null
+        ? outgoing.text
+        : "",
+    },
+  };
+}
 
 type Place = "waiting" | "later" | "messages" | "closed";
 
@@ -247,8 +304,6 @@ const ACTS: Readonly<Record<Act, ActRules>> = {
     request: (item) => ({ path: "/later", body: { item, later: false } }),
   },
 };
-
-const UNTOUCHED: Work = { text: "", attempt: null, typed: null };
 
 export function workOn(state: State, item: number): Work {
   return state.work[item] ?? UNTOUCHED;
@@ -382,7 +437,15 @@ function isHandable(view: View | null, { repo, issue }: CardSubject): boolean {
 }
 
 export function update(state: State, action: Action): Step<State, Effect> {
+  // A view from a daemon that serves another page may not be one that this code can show.
+  if (state.outdated) return still(state);
   switch (action.type) {
+    case "page":
+      if (state.version === action.version) return still(state);
+      return {
+        state: { ...state, outdated: true },
+        effects: [{ type: "reload", drafts: draftsOf(state) }],
+      };
     case "view":
       return still({
         ...state,

@@ -1,5 +1,11 @@
 import type { Deck, Item, Managed, Run, Stage, View } from "../src/api.ts";
-import { type Action, init, type State, update } from "../src/state.ts";
+import {
+  type Action,
+  initWith,
+  NO_DRAFTS,
+  type State,
+  update,
+} from "../src/state.ts";
 import json from "./view.json" with { type: "json" };
 
 /** The sample both sides test against: question 3 and document 5 wait, 4 is put off. */
@@ -60,6 +66,12 @@ export const withRuns = (
     ...change,
   })),
 });
+
+/** The version of the page in the tests. */
+export const VERSION = "a";
+
+/** The start of a page without drafts. */
+export const init = initWith(VERSION, NO_DRAFTS);
 
 /** The state after the actions, from the start. */
 export const after = (...actions: Action[]): State =>

@@ -2,6 +2,9 @@
 
 static ASSETS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 
+/// Tells this build's page from any other: a hash of every file that is served.
+pub const VERSION: &str = include!(concat!(env!("OUT_DIR"), "/version.rs"));
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Asset {
     pub content_type: &'static str,
@@ -49,6 +52,19 @@ mod tests {
             .filter(|name| name.starts_with("vendor/"))
             .collect();
         assert_eq!(vendored, ["vendor/marked.esm.js"]);
+    }
+
+    #[test]
+    fn the_version_is_a_hash() {
+        assert_eq!(VERSION.len(), 16);
+        assert!(VERSION.bytes().all(|b| b.is_ascii_hexdigit()));
+    }
+
+    #[test]
+    fn the_page_knows_its_version() {
+        let html = asset("index.html").unwrap().body;
+        let meta = format!(r#"<meta name="ludwig-version" content="{VERSION}">"#);
+        assert!(html.contains(&meta), "{html}");
     }
 
     #[test]
