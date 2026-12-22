@@ -387,6 +387,11 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
         Request::Files(item) => Reply::Files(hub.files(speaker, item)?),
         Request::Guide => Reply::Guide(guide::served()),
         Request::Doing(text) => done(hub.doing(speaker, text)?),
+        Request::Told {
+            reported,
+            sequence,
+            missed,
+        } => done(hub.told(speaker, reported, sequence, missed)?),
     })
 }
 
@@ -580,6 +585,18 @@ mod tests {
         let view = hub.subscribe().unwrap().borrow().clone();
         let doing = view.decks[0].doing.as_ref().map(|now| now.text.as_str());
         assert_eq!(doing, Some("Writing the guide"));
+
+        let told = || Request::Told {
+            reported: sessions::Reported::Doing(sessions::Doing::Working),
+            sequence: 1,
+            missed: None,
+        };
+        let Reply::Refused(why) = send(told()) else {
+            panic!("a report through the shared socket was taken");
+        };
+        assert!(why.contains("its repo's own door"), "{why}");
+        let door = Door::Of(sender.repo.clone());
+        assert_eq!(reply(&hub, &door, call(&sender, told())), Reply::Done);
     }
 
     #[test]
@@ -668,7 +685,7 @@ mod tests {
             dir: "/projects/utsikt".into(),
             read: vec![],
             memory: Bytes::gb(8),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let hub = Hub::open(
@@ -891,7 +908,7 @@ mod tests {
             dir: "/projects/utsikt".into(),
             read: vec![],
             memory: Bytes::gb(8),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let (go_on, wait) = channel();

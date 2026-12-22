@@ -32,8 +32,8 @@ pub struct Repo {
     pub read: Vec<PathBuf>,
     /// The most memory that its session may use.
     pub memory: Bytes,
-    /// What its session may reach by SSH, if anything.
-    pub ssh: Option<Ssh>,
+    /// The keys that its session may use, each for hosts of its own; none for no SSH.
+    pub ssh: Vec<Ssh>,
     /// The color that the operator wishes for it; another repo may have it first.
     pub color: Option<Color>,
 }
@@ -109,7 +109,7 @@ struct Entry {
     #[serde(default)]
     read: Vec<String>,
     memory: Option<Bytes>,
-    ssh: Option<ssh::SshEntry>,
+    ssh: Option<ssh::SshEntries>,
     color: Option<Color>,
 }
 
@@ -194,20 +194,26 @@ fn repo(
         return Err(EntryError::SameName { name, dir, first });
     }
     let memory = memory.unwrap_or(DEFAULT_MEMORY);
-    let ssh = ssh.map(|ssh| {
-        ssh::check(&ssh.hosts).map_err(EntryError::Ssh)?;
-        Ok::<_, EntryError>(Ssh {
-            key: ssh.key,
-            hosts: ssh.hosts,
-            known_hosts: absolute(ssh.known_hosts, home)?,
-        })
-    });
+    let ssh = match ssh {
+        None => Vec::new(),
+        Some(ssh::SshEntries(entries)) => {
+            ssh::check(&entries).map_err(EntryError::Ssh)?;
+            let keys = entries.into_iter().map(|entry| {
+                Ok(Ssh {
+                    key: entry.key,
+                    hosts: entry.hosts,
+                    known_hosts: absolute(entry.known_hosts, home)?,
+                })
+            });
+            keys.collect::<Result<_, EntryError>>()?
+        }
+    };
     Ok(Repo {
         name,
         dir,
         read,
         memory,
-        ssh: ssh.transpose()?,
+        ssh,
         color,
     })
 }
@@ -249,7 +255,7 @@ mod tests {
             dir: dir.into(),
             read: Vec::new(),
             memory,
-            ssh: None,
+            ssh: Vec::new(),
             color: None,
         }
     }
@@ -360,7 +366,9 @@ mod tests {
         } }] }"#;
         let list = parse_plain(list).unwrap();
         assert!(list.problems.is_empty(), "{:?}", problems(&list));
-        let ssh = list.repos[0].ssh.clone().unwrap();
+        let [ssh] = &list.repos[0].ssh[..] else {
+            panic!("{:?}", list.repos[0].ssh);
+        };
         assert_eq!(ssh.key, "be8e0ad8-d545".parse().unwrap());
         let hosts: Vec<_> = ssh.hosts.iter().map(ToString::to_string).collect();
         assert_eq!(hosts, ["admin@mdma-stage2.local", "pi@kiosk.local"]);
@@ -368,6 +376,66 @@ mod tests {
             ssh.known_hosts,
             Path::new("/home/nannette/.ssh/known_hosts")
         );
+    }
+
+    #[test]
+    fn a_repo_may_get_several_keys_each_for_its_own_hosts() {
+        let list = r#"{ "repos": [{ "dir": "/a", "ssh": [
+            { "key": "k1", "hosts": ["admin@mdma-stage2.local"], "known_hosts": "/k" },
+            { "key": "k2", "hosts": ["admin@prod.local", "pi@kiosk.local"],
+              "known_hosts": "~/other" }
+        ] }] }"#;
+        let list = parse_plain(list).unwrap();
+        assert!(list.problems.is_empty(), "{:?}", problems(&list));
+        let keys = list.repos[0].ssh.iter().map(|ssh| {
+            let hosts: Vec<_> = ssh.hosts.iter().map(ToString::to_string).collect();
+            (ssh.key.clone(), hosts, ssh.known_hosts.clone())
+        });
+        let keys: Vec<_> = keys.collect();
+        assert_eq!(
+            keys,
+            [
+                (
+                    "k1".parse().unwrap(),
+                    vec!["admin@mdma-stage2.local".to_owned()],
+                    PathBuf::from("/k")
+                ),
+                (
+                    "k2".parse().unwrap(),
+                    vec!["admin@prod.local".into(), "pi@kiosk.local".into()],
+                    PathBuf::from("/home/nannette/other")
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn keys_that_share_a_host_or_are_not_there_are_no_keys() {
+        let entry = |key: &str, host: &str| {
+            format!(r#"{{ "key": "{key}", "hosts": ["{host}"], "known_hosts": "/k" }}"#)
+        };
+        for (ssh, why) in [
+            (
+                format!("[{}, {}]", entry("k1", "a@x"), entry("k2", "b@x")),
+                "entry 1: ssh: x is listed under two keys",
+            ),
+            (
+                format!("[{}, {}]", entry("k1", "a@x"), entry("k1", "a@y")),
+                "entry 1: ssh: key 2 is key 1 again",
+            ),
+            ("[]".into(), "entry 1: ssh: the list has no key"),
+            (
+                format!("[{}, {{ \"key\": \"k2\" }}]", entry("k1", "a@x")),
+                "entry 1: /a: missing field `hosts`",
+            ),
+            ("\"k1\"".into(), "entry 1: /a: invalid type: string"),
+        ] {
+            let list = format!(r#"{{ "repos": [{{ "dir": "/a", "ssh": {ssh} }}] }}"#);
+            let list = parse_plain(&list).unwrap();
+            assert!(list.repos.is_empty(), "{ssh}");
+            let problem = &problems(&list)[0];
+            assert!(problem.starts_with(why), "{problem}");
+        }
     }
 
     #[test]

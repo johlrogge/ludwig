@@ -93,6 +93,7 @@ impl View {
             .problems()
             .chain(network)
             .chain(activities.problems())
+            .chain(activities.missed(bus, runs, zone))
             .collect();
         Self {
             bus: bus
