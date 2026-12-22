@@ -35,6 +35,11 @@ export interface State {
   readonly runs: ReadonlyMap<string, RunWork>;
   /** Whether the sessions that aren't known to run are unfolded. */
   readonly unfolded: boolean;
+  /**
+   * The repos whose issues that aren't being worked on are unfolded, by name; the page's
+   * own, kept across views.
+   */
+  readonly issuesUnfolded: ReadonlySet<string>;
   /** Issues being handed to their repo with "work on this", by `cardKey`. */
   readonly handing: ReadonlyMap<string, Handing>;
   /** The cards opened to show their text, by `cardKey`; the page's own, kept across views. */
@@ -214,6 +219,12 @@ export type Action =
   /** Takes away a card's failed attempt, once the operator has read it. */
   | { readonly type: "dismissHanding"; readonly card: CardSubject }
   | { readonly type: "unfolded"; readonly open: boolean }
+  /** Unfolds a repo's issues that aren't being worked on, or folds them. */
+  | {
+    readonly type: "issuesUnfolded";
+    readonly repo: string;
+    readonly open: boolean;
+  }
   /** Opens a card to show its text, or closes it. */
   | {
     readonly type: "opened";
@@ -283,6 +294,7 @@ export function initWith(
       outgoing: { ...outgoing, attempt: null },
       runs: new Map(),
       unfolded: false,
+      issuesUnfolded: new Set(),
       handing: new Map(),
       opened: new Set(),
       files: new Map(),
@@ -547,6 +559,12 @@ export function update(state: State, action: Action): Step<State, Effect> {
     }
     case "unfolded":
       return still({ ...state, unfolded: action.open });
+    case "issuesUnfolded": {
+      const issuesUnfolded = new Set(state.issuesUnfolded);
+      if (action.open) issuesUnfolded.add(action.repo);
+      else issuesUnfolded.delete(action.repo);
+      return still({ ...state, issuesUnfolded });
+    }
     case "opened": {
       const opened = new Set(state.opened);
       const key = cardKey(action.card);

@@ -613,6 +613,11 @@ li {
   font-size: 0.8125rem;
 }
 
+/* The line that counts the issues not being worked on, and unfolds them. */
+.deck > .rest > summary {
+  font-size: 0.8125rem;
+}
+
 /* A repo that can't go on, before anything else on its deck or card. */
 .blocked {
   margin: 0 0 0.375rem;

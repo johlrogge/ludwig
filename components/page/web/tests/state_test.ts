@@ -803,6 +803,20 @@ Deno.test("a card is closed until opened, by repo and number, across views", () 
   assert.ok(!isOpened(closed.state, card("beacon", 1)));
 });
 
+Deno.test("a repo's issues are folded until unfolded, by repo, across views", () => {
+  const unfolded = (repo: string, open: boolean): Action => ({
+    type: "issuesUnfolded",
+    repo,
+    open,
+  });
+  assert.deepEqual([...after(arrived).issuesUnfolded], []);
+  const state = after(arrived, unfolded("beacon", true), arrived);
+  assert.deepEqual([...state.issuesUnfolded], ["beacon"]);
+  const closed = update(state, unfolded("beacon", false));
+  assert.deepEqual(closed.effects, []);
+  assert.deepEqual([...closed.state.issuesUnfolded], []);
+});
+
 Deno.test("a text file loads when first opened, and stays loaded across views", () => {
   const show = (open: boolean): Action => ({
     type: "showFile",

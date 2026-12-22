@@ -39,6 +39,11 @@ function open(...actions: Action[]) {
 }
 
 const arrived = (view = sample): Action => ({ type: "view", view });
+/** Unfolds the issues of these repos that aren't being worked on. */
+const unfold = (...repos: string[]): Action[] =>
+  repos.map((repo) => ({ type: "issuesUnfolded", repo, open: true }));
+/** The sample's repos with issues, all unfolded. */
+const UNFOLDED = unfold("ludwig", "utsikt", "beacon");
 const showVision: Action = { type: "showFile", url: "/files/3/0", open: true };
 
 /** What an open file shows, from the views of the page, as they are. */
@@ -1005,7 +1010,7 @@ const decks = (root: FakeElement) =>
   }));
 
 Deno.test("the decks come first and show what goes on, and what waits for whom", () => {
-  const { root } = open(arrived());
+  const { root } = open(arrived(), ...UNFOLDED);
   assert.equal(root.all("section")[0], section(root, "overview"));
   assert.deepEqual(decks(root), [
     {
@@ -1019,6 +1024,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "#13 Overview of decks and cards",
         "Waiting for you: 1",
         "Asked mdma, no answer yet",
+        "1 next",
         "#20 Measure sessions opened by hand",
         "Needs ludwig #1 Kick bike bus (done)",
       ],
@@ -1029,6 +1035,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "utsikt",
         "Listens for messages. Never heard from",
         "Messages not taken yet: 1",
+        "1 next",
         "#8 Typed events",
         "Holds up beacon #3 Show the battery",
       ],
@@ -1053,6 +1060,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "#2 Read the sensors",
         "Not taken yet",
         "Holds up beacon #3 Show the battery",
+        "1 blocked by needs",
         "#3 Show the battery",
         "Needs beacon #2 Read the sensors (open), utsikt #8 Typed events (open), mdma #4 (unknown)",
       ],
@@ -1077,17 +1085,20 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
 Deno.test("a block comes first on its deck and card, the reason as text", () => {
   const reason = "<b>No</b> network & <img src=x onerror=alert(1)>";
   const cards = sample.decks.find(({ repo }) => repo === "beacon")!.issues;
-  const { root } = open(arrived(withDeck({
-    blocked: { reason, at: "21 Dec 12:20", issue: 2, proven: true },
-    issues: cards.state === "read"
-      ? {
-        ...cards,
-        cards: cards.cards.map((card) =>
-          card.number === 2 ? { ...card, blocked: reason } : card
-        ),
-      }
-      : cards,
-  })));
+  const { root } = open(
+    arrived(withDeck({
+      blocked: { reason, at: "21 Dec 12:20", issue: 2, proven: true },
+      issues: cards.state === "read"
+        ? {
+          ...cards,
+          cards: cards.cards.map((card) =>
+            card.number === 2 ? { ...card, blocked: reason } : card
+          ),
+        }
+        : cards,
+    })),
+    ...unfold("beacon"),
+  );
   const deck = section(root, "overview").all("section")[0]!;
   const first = deck.all("p")[0]!;
   assert.equal(first.getAttribute("class"), "blocked");
@@ -1113,8 +1124,95 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
   assert.equal(line.text, "beacon");
 });
 
+Deno.test("only issues being worked on are listed, the rest folded and counted", () => {
+  const { root, dispatch } = open(arrived());
+  const overview = section(root, "overview");
+  assert.deepEqual(decks(root).map(({ lines }) => lines.slice(-2)), [
+    ["Asked mdma, no answer yet", "1 next"],
+    ["Messages not taken yet: 1", "1 next"],
+    [
+      "Reaches by SSH: admin@mdma-stage2.local",
+      "No issues: no issues directory",
+    ],
+    ["Holds up beacon #3 Show the battery", "1 blocked by needs"],
+    [
+      "Not known whether a session runs. Never heard from",
+      "Its issues can't be read: issues/0007-screen.md: missing the title",
+    ],
+  ]);
+  assert.deepEqual(decks(root).map(({ buttons }) => buttons), [
+    [],
+    [],
+    [],
+    [],
+    [],
+  ]);
+  const folds = () =>
+    overview.all("details").filter((d) => d.getAttribute("class") === "rest");
+  assert.deepEqual(folds().map((fold) => fold.getAttribute("open")), [
+    null,
+    null,
+    null,
+  ]);
+
+  // What the browser does when the user opens one, by a click or the keyboard.
+  const beacon = folds()[2]!;
+  beacon.setAttribute("open", "");
+  beacon.fire("toggle", { currentTarget: { open: true } });
+  const deck = () => overview.all("section")[3]!;
+  assert.deepEqual(
+    deck().all("li").map((card) => card.all("span")[0]!.text),
+    ["Doing", "Handed", "Blocked by needs"],
+  );
+  assert.deepEqual(texts(deck().all("button")), ["Work on this"]);
+  // Only that repo's: the others stay folded.
+  assert.deepEqual(
+    decks(root).map(({ buttons }) => buttons.length),
+    [0, 0, 0, 1, 0],
+  );
+
+  // It stays open across views, and closes again.
+  dispatch(arrived());
+  assert.equal(folds()[2], beacon);
+  assert.equal(beacon.getAttribute("open"), "");
+  assert.equal(deck().all("li").length, 3);
+  beacon.fire("toggle", { currentTarget: { open: false } });
+  assert.equal(beacon.getAttribute("open"), null);
+  assert.equal(deck().all("li").length, 2);
+});
+
+Deno.test("a repo with nothing worked on shows only the counts, by stage", () => {
+  const cards = sample.decks.find(({ repo }) => repo === "beacon")!.issues;
+  assert.ok(cards.state === "read");
+  const [doing, , waiting] = cards.cards;
+  const next = { state: "next" } as const;
+  const view = withDeck({
+    issues: {
+      state: "read",
+      cards: [
+        { ...doing!, stage: next },
+        { ...doing!, number: 4, stage: next },
+        waiting!,
+      ],
+    },
+  });
+  const { root } = open(arrived(view));
+  const deck = section(root, "overview").all("section")[0]!;
+  assert.deepEqual(deck.all("ul"), []);
+  assert.deepEqual(texts(linesIn(deck)).slice(-1), [
+    "2 next · 1 blocked by needs",
+  ]);
+  const { root: unfolded } = open(arrived(view), ...unfold("beacon"));
+  assert.deepEqual(
+    section(unfolded, "overview").all("li").map((card) =>
+      card.all("span")[0]!.text
+    ),
+    ["Next", "Next", "Blocked by needs"],
+  );
+});
+
 Deno.test("each deck is named by its repo, and each button by its card", () => {
-  const { root } = open(arrived());
+  const { root } = open(arrived(), ...UNFOLDED);
   const overview = section(root, "overview");
   const byId = (id: string | null) =>
     linesIn(overview).find((p) => p.getAttribute("id") === id)?.text;
@@ -1139,7 +1237,7 @@ const WAITS =
   "Needs beacon #2 Read the sensors (open), utsikt #8 Typed events (open), mdma #4 (unknown)";
 
 Deno.test("work on this sends the card, and waits until the view shows it handed", () => {
-  const { root, effects, dispatch } = open(arrived());
+  const { root, effects, dispatch } = open(arrived(), ...UNFOLDED);
   const overview = section(root, "overview");
   const battery = () => overview.all("button").at(-1)!;
   battery().fire("click");
@@ -1166,7 +1264,7 @@ Deno.test("work on this sends the card, and waits until the view shows it handed
 });
 
 Deno.test("work that fails says why, and can be tried again", () => {
-  const { root, dispatch } = open(arrived());
+  const { root, dispatch } = open(arrived(), ...UNFOLDED);
   const overview = section(root, "overview");
   const battery = () => overview.all("button").at(-1)!;
   battery().fire("click");
@@ -1185,7 +1283,7 @@ Deno.test("work that fails says why, and can be tried again", () => {
 });
 
 Deno.test("a failed start on a handed card says why until dismissed", () => {
-  const { root, dispatch } = open(arrived());
+  const { root, dispatch } = open(arrived(), ...UNFOLDED);
   const overview = section(root, "overview");
   overview.all("button").at(-1)!.fire("click");
   dispatch(
@@ -1382,7 +1480,7 @@ Deno.test("what a card waits for and holds up is text, and a cycle is marked", (
       },
     }
   );
-  const { root } = open(arrived({ ...view, decks }));
+  const { root } = open(arrived({ ...view, decks }), ...UNFOLDED);
   const card = section(root, "overview").all("li").at(-1)!;
   assert.deepEqual(texts(linesIn(card)), [
     "#3 Show the battery",

@@ -255,7 +255,11 @@ function headline(
   ];
 }
 
-function cardsOf(state: State, deck: Deck, deckId: string): View<Action>[] {
+function cardsOf(
+  state: State,
+  deck: Deck,
+  deckId: string,
+): (View<Action> | null)[] {
   const { issues, repo } = deck;
   switch (issues.state) {
     case "none":
@@ -273,16 +277,71 @@ function cardsOf(state: State, deck: Deck, deckId: string): View<Action>[] {
     case "read":
       return issues.cards.length === 0
         ? [h("p", { class: "empty" }, "No open issues.")]
-        : [
-          h(
-            "ul",
-            {},
-            issues.cards.map((card) =>
-              cardOf(state, { repo, issue: card.number }, card, deckId)
-            ),
-          ),
-        ];
+        : cardLists(state, repo, issues.cards, deckId);
   }
+}
+
+/** Whether a card at this stage is being worked on: those are listed, the rest folded. */
+const WORKED_ON: Readonly<Record<Stage["state"], boolean>> = {
+  doing: true,
+  handed: true,
+  next: false,
+  waiting: false,
+};
+
+/**
+ * The cards being worked on, then the rest folded behind a line that counts them by
+ * stage, "3 next · 1 blocked by needs"; each list in the order the cards came.
+ */
+function cardLists(
+  state: State,
+  repo: string,
+  cards: readonly Card[],
+  deckId: string,
+): (View<Action> | null)[] {
+  const list = (key: string, shown: readonly Card[]) =>
+    h(
+      "ul",
+      { key },
+      shown.map((card) =>
+        cardOf(state, { repo, issue: card.number }, card, deckId)
+      ),
+    );
+  const worked = cards.filter(({ stage }) => WORKED_ON[stage.state]);
+  const rest = cards.filter(({ stage }) => !WORKED_ON[stage.state]);
+  const open = state.issuesUnfolded.has(repo);
+  return [
+    worked.length === 0 ? null : list("worked", worked),
+    rest.length === 0 ? null : h(
+      "details",
+      {
+        key: "rest",
+        class: "rest",
+        open,
+        on: {
+          toggle: ({ currentTarget }) => ({
+            type: "issuesUnfolded",
+            repo,
+            open: currentTarget.open,
+          }),
+        },
+      },
+      h("summary", {}, countsOf(rest)),
+      open ? list("rest", rest) : null,
+    ),
+  ];
+}
+
+/** "3 next · 1 blocked by needs": the stages that have cards, in the order of `STAGES`. */
+function countsOf(cards: readonly Card[]): string {
+  return Object.entries(STAGES)
+    .map(([stage, name]) => ({
+      name,
+      count: cards.filter((card) => card.stage.state === stage).length,
+    }))
+    .filter(({ count }) => count > 0)
+    .map(({ name, count }) => `${count} ${name.toLowerCase()}`)
+    .join(" · ");
 }
 
 const STAGES: Readonly<Record<Stage["state"], string>> = {
