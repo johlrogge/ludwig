@@ -28,9 +28,13 @@ const LOOK_LIMIT: Duration = Duration::from_secs(5);
 /// Runs an ssh agent beside a command, and ends it with the command, which starts only
 /// once the agent has a key. `$0` is the agent's directory, `$1` ssh-agent and `$2`
 /// ssh-add. Ludwig gives the agent the key from outside, through the socket.
+///
+/// The agent runs outside the sandbox, as the operator, and whoever has its socket can ask
+/// it to load a library (`ssh-add -s` or `-S`). An allowlist that matches no path refuses
+/// every one of them.
 pub const AGENT: &str = r#"ludwig_socket=$0/socket
 ludwig_add=$2
-"$1" -D -a "$ludwig_socket" </dev/null >/dev/null 2>&1 &
+"$1" -D -P '!*' -a "$ludwig_socket" </dev/null >/dev/null 2>&1 &
 ludwig_agent=$!
 shift 2
 trap 'kill "$ludwig_agent" 2>/dev/null; wait "$ludwig_agent"' EXIT
@@ -335,6 +339,81 @@ mod tests {
         symlink(root.path(), home.join(".ssh")).unwrap();
         assert!(write(&home, "config\n", "keys\n").is_err());
         assert!(!root.path().join("config").exists());
+    }
+
+    /// A key on a security key, which the agent keeps with the library that it loads to
+    /// sign with. Made by hand: it has no security key behind it.
+    const SECURITY_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAASgAAABpzay1zc2
+gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAACAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRob
+HB0eHwAAAARzc2g6AAAAcAAAAAcAAAAHAAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY2
+9tAAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fAAAABHNzaDoBAAAABmhh
+bmRsZQAAAAAAAAAFcHJvYmUBAgMEBQY=
+-----END OPENSSH PRIVATE KEY-----
+";
+
+    /// Run with nothing that could ask anybody for anything.
+    fn without_prompts(command: &mut Command) -> &mut Command {
+        command
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("SSH_ASKPASS", "/bin/false")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+    }
+
+    #[test]
+    fn the_agent_loads_no_library_that_anybody_asks_for() {
+        assert!(AGENT.contains(r#""$1" -D -P '!*' -a "#), "{AGENT}");
+        let root = tempfile::tempdir().unwrap();
+        let key = root.path().join("security-key");
+        fs::write(&key, SECURITY_KEY).unwrap();
+        fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
+        // Never loaded: the agent loads the library only to sign.
+        let library = root.path().join("library.so");
+        fs::write(&library, "").unwrap();
+        let socket = root.path().join("socket");
+        let adds = |allowed: &str| {
+            let mut agent = Command::new("ssh-agent");
+            agent.args(["-D", "-P", allowed, "-a"]).arg(&socket);
+            let agent = without_prompts(&mut agent)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let mut agent = Killed(agent);
+            while UnixStream::connect(&socket).is_err() {
+                assert!(agent.0.try_wait().unwrap().is_none(), "the agent ended");
+                thread::sleep(Duration::from_millis(20));
+            }
+            let mut add = Command::new("ssh-add");
+            add.arg("-S").arg(&library).arg(&key);
+            without_prompts(&mut add).env("SSH_AUTH_SOCK", &socket);
+            let added = call(&mut add, Duration::from_secs(10));
+            let _ = agent.0.kill();
+            let _ = agent.0.wait();
+            let _ = fs::remove_file(&socket);
+            added.is_ok()
+        };
+        assert!(adds("*"), "an agent that allows it takes the library");
+        let ours = AGENT
+            .split("-P '")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap();
+        assert!(!adds(ours), "the session's agent refuses it");
+    }
+
+    /// Kills the process when it is dropped, if the test fails before.
+    struct Killed(std::process::Child);
+
+    impl Drop for Killed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
     }
 
     /// The real agent, with a key made for the test.

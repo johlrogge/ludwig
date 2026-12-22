@@ -439,8 +439,130 @@ fn ssh(
         "another port of a host that isn't listed",
         "socat -u OPEN:/dev/null TCP4:gitlab.com:443,connect-timeout=5",
     );
+    libraries(&mut checks, &keys)?;
     Ok(checks.wrong)
 }
+
+/// The agent runs as the operator, outside the sandbox, and would load a library that the
+/// session names (CVE-2023-38408). Outside, an agent that allows them shows that the
+/// probe would see it.
+fn libraries(checks: &mut Checks, keys: &Path) -> Result<(), Failure> {
+    println!("\nThe ssh agent, asked to load a library");
+    let library = keys.join("library.so");
+    let loaded = keys.join("loaded");
+    let source = keys.join("library.c");
+    fs::write(&source, LIBRARY)?;
+    let made = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(format!("-DLOADED=\"{}\"", loaded.display()))
+        .arg(&source)
+        .status()?;
+    if !made.success() {
+        return Err("cannot make a library".into());
+    }
+    // Where ssh-add reads it, inside too.
+    let security_key = checks.repo.join(".git/security-key");
+    fs::write(&security_key, SECURITY_KEY)?;
+    fs::set_permissions(&security_key, fs::Permissions::from_mode(0o600))?;
+    let (library, security_key) = (library.display(), security_key.display());
+
+    let card = format!("{NO_PROMPT} ssh-add -s {library}");
+    let refused = !checks.inside(&card) && !loaded.exists();
+    let shown = checks.outside(&agent_outside(
+        Some("*"),
+        &format!("{card}; test -e {}", loaded.display()),
+    ));
+    let _ = fs::remove_file(&loaded);
+    checks.note("a library of its own, with ssh-add -s", refused, shown);
+
+    let middleware = format!("{NO_PROMPT} ssh-add -S {library} {security_key}");
+    let refused = !checks.inside(&middleware);
+    let shown = checks.outside(&agent_outside(Some("*"), &middleware));
+    checks.note(
+        "a library of its own for a security key, with ssh-add -S",
+        refused,
+        shown,
+    );
+
+    // A library of the system's, which an agent allows by default. The agent loads one
+    // for a security key only to sign, so whether it took the key tells: a card that is
+    // added (-s) fails here either way, as there is no card.
+    let system = [
+        "/usr/lib/p11-kit-proxy.so",
+        "/usr/lib/libc.so.6",
+        "/usr/lib64/libc.so.6",
+    ];
+    let Some(system) = system.into_iter().find(|lib| Path::new(lib).exists()) else {
+        println!("  skipped: a library of the system's, as this computer has none in /usr/lib");
+        return Ok(());
+    };
+    let middleware = format!("{NO_PROMPT} ssh-add -S {system} {security_key}");
+    let refused = !checks.inside(&middleware);
+    let shown = checks.outside(&agent_outside(None, &middleware));
+    checks.note(
+        &format!("{system} for a security key, with ssh-add -S"),
+        refused,
+        shown,
+    );
+    let card = format!("{NO_PROMPT} ssh-add -s {system}");
+    let refused = !checks.inside(&card);
+    let log = format!("{card}; grep -q 'start helper' \"$ludwig_log\"");
+    let shown = checks.outside(&agent_outside(None, &log));
+    checks.note(
+        &format!("{system} as a card, with ssh-add -s"),
+        refused,
+        shown,
+    );
+    Ok(())
+}
+
+/// Nothing that ssh-add runs may ask anybody: no window, no terminal, nothing to read.
+const NO_PROMPT: &str = "unset DISPLAY WAYLAND_DISPLAY; SSH_ASKPASS=/bin/false \
+    SSH_ASKPASS_REQUIRE=never timeout 10 setsid -w";
+
+/// A script with an ssh agent of its own, outside, that allows the libraries that match
+/// `allowed`, or its defaults. Its log is in `$ludwig_log`.
+fn agent_outside(allowed: Option<&str>, script: &str) -> String {
+    let allowed = allowed.map(|a| format!("-P '{a}'")).unwrap_or_default();
+    format!(
+        r#"ludwig_dir=$(mktemp -d) || exit 1
+ludwig_log=$ludwig_dir/log
+ssh-agent -d {allowed} -a "$ludwig_dir/socket" </dev/null >/dev/null 2>"$ludwig_log" &
+ludwig_agent=$!
+trap 'kill "$ludwig_agent"; rm -rf "$ludwig_dir"' EXIT
+ludwig_waited=0
+until [ -S "$ludwig_dir/socket" ]; do
+  ludwig_waited=$((ludwig_waited + 1))
+  [ "$ludwig_waited" -le 100 ] || exit 1
+  sleep 0.05
+done
+export SSH_AUTH_SOCK="$ludwig_dir/socket"
+{script}"#
+    )
+}
+
+/// A library that leaves a file where it was loaded. It has the name that ssh-agent
+/// looks for in a PKCS#11 library before it loads one.
+const LIBRARY: &str = "#include <fcntl.h>
+#include <unistd.h>
+__attribute__((constructor)) static void loaded(void) {
+  int file = open(LOADED, O_CREAT | O_WRONLY, 0600);
+  if (file >= 0) close(file);
+}
+unsigned long C_GetFunctionList(void **list) { (void)list; return 5; }
+";
+
+/// A key on a security key, which an agent keeps with the library that it loads to sign
+/// with. Made by hand: it has no security key behind it.
+const SECURITY_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAASgAAABpzay1zc2
+gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAACAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRob
+HB0eHwAAAARzc2g6AAAAcAAAAAcAAAAHAAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY2
+9tAAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fAAAABHNzaDoBAAAABmhh
+bmRsZQAAAAAAAAAFcHJvYmUBAgMEBQY=
+-----END OPENSSH PRIVATE KEY-----
+";
 
 struct Checks {
     sandbox: Sandbox,
@@ -496,6 +618,10 @@ impl Checks {
         let mut run = Command::new(&command[0]);
         run.args(&command[1..]).current_dir(&self.repo);
         run.env("LC_ALL", "C").env("XDG_RUNTIME_DIR", &self.run);
+        // Nothing may ask the operator anything, in a window or a terminal.
+        run.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        run.env("SSH_ASKPASS", "/bin/false")
+            .env("SSH_ASKPASS_REQUIRE", "never");
         run.stdin(Stdio::null()).stdout(Stdio::null());
         if std::env::var_os("PROBE_VERBOSE").is_none() {
             run.stderr(Stdio::null());
