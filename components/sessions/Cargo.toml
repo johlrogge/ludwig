@@ -8,6 +8,7 @@ description = "Which Claude Code sessions run now, and what they do"
 
 [dependencies]
 bus.workspace = true
+chrono.workspace = true
 program.workspace = true
 serde.workspace = true
 serde_json.workspace = true

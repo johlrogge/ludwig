@@ -354,7 +354,40 @@ fn claude(conversation: Conversation, kickoff: bool, sandbox: &str) -> Vec<Strin
         }
     };
     let args = args.into_iter().map(str::to_owned);
-    args.chain([format!("{prompt} {sandbox}")]).collect()
+    let hooks = ["--settings".to_owned(), hooks()];
+    args.chain(hooks)
+        .chain([format!("{prompt} {sandbox}")])
+        .collect()
+}
+
+/// The events whose hooks tell Ludwig what a session in a sandbox does: Claude Code outside
+/// can't see into it. Never one that allows or denies, such as PreToolUse or
+/// PermissionRequest: Ludwig is never in that path.
+const HOOKED: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PostToolUse",
+    "Notification",
+    "Stop",
+    "SessionEnd",
+];
+
+/// What each hook runs. It exits 0 whatever happens, as a hook that fails may make Claude
+/// Code go on or lose the prompt; and only what `ludwig hook` printed, when it succeeded,
+/// reaches stdout: never another `ludwig`'s usage.
+const HOOK: &str = r#"out=$(ludwig hook) && [ -n "$out" ] && printf '%s\n' "$out"; exit 0"#;
+
+/// Claude Code's settings on the command line, with nothing but the hooks, which come on
+/// top of the repo's own: no file of the repo or of the sandbox's home changes.
+fn hooks() -> String {
+    let hook = serde_json::json!([{
+        "hooks": [{"type": "command", "command": HOOK, "timeout": 5}]
+    }]);
+    let hooks: serde_json::Map<_, _> = HOOKED
+        .iter()
+        .map(|event| ((*event).to_owned(), hook.clone()))
+        .collect();
+    serde_json::json!({ "hooks": hooks }).to_string()
 }
 
 /// What ran in the background ended with the session before this one.
@@ -508,12 +541,86 @@ mod tests {
     }
 
     #[test]
+    fn a_session_gets_only_hooks_that_report_and_no_other_settings() {
+        for conversation in [Conversation::New, Conversation::Latest] {
+            let args = claude(conversation, false, "In a box.");
+            let at = args.iter().position(|arg| arg == "--settings").unwrap();
+            assert_eq!(args[at + 1], hooks());
+        }
+        let settings: serde_json::Value = serde_json::from_str(&hooks()).unwrap();
+        let settings = settings.as_object().unwrap();
+        assert_eq!(settings.keys().collect::<Vec<_>>(), ["hooks"]);
+        let events = settings["hooks"].as_object().unwrap();
+        let mut expected = HOOKED.to_vec();
+        expected.sort_unstable();
+        assert_eq!(events.keys().collect::<Vec<_>>(), expected);
+        for never in ["PreToolUse", "PermissionRequest"] {
+            assert!(!events.contains_key(never), "{never}");
+        }
+        let command = r#"out=$(ludwig hook) && [ -n "$out" ] && printf '%s\n' "$out"; exit 0"#;
+        for (event, matchers) in events {
+            let expected = serde_json::json!([{
+                "hooks": [{"type": "command", "command": command, "timeout": 5}]
+            }]);
+            assert_eq!(*matchers, expected, "{event}");
+        }
+    }
+
+    /// What the hook prints and exits with, with this `ludwig` on the PATH.
+    fn hook_with(ludwig: &str) -> (String, Option<i32>) {
+        let bin = tempfile::tempdir().unwrap();
+        let path = bin.path().join("ludwig");
+        // Not written by this process: a process that another test starts at that moment
+        // would hold the file open, and then it can't be run.
+        let script = r#"printf '#!/bin/sh\n%s\n' "$1" > "$2""#;
+        let written = Command::new("/bin/sh")
+            .args(["-c", script, "sh", ludwig])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(written.success());
+        let executable = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+        std::fs::set_permissions(&path, executable).unwrap();
+        let ran = Command::new("/bin/sh")
+            .args(["-c", HOOK])
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap();
+        (String::from_utf8(ran.stdout).unwrap(), ran.status.code())
+    }
+
+    #[test]
+    fn a_hook_exits_0_and_prints_only_what_ludwig_hook_printed() {
+        let ok = |out: &str| (out.to_owned(), Some(0));
+        let usage = "echo 'Usage: ludwig COMMAND'; exit 2";
+        assert_eq!(hook_with(usage), ok(""), "a ludwig without hook");
+        assert_eq!(
+            hook_with("echo 'Run ludwig guide'"),
+            ok("Run ludwig guide\n")
+        );
+        assert_eq!(
+            hook_with("cat; exit 0"),
+            ok(""),
+            "nothing on stdin, nothing out"
+        );
+        assert_eq!(hook_with("kill -9 $$"), ok(""));
+        let missing = Command::new("/bin/sh")
+            .args(["-c", HOOK])
+            .env("PATH", "/nonexistent")
+            .output()
+            .unwrap();
+        assert_eq!((missing.stdout.len(), missing.status.code()), (0, Some(0)));
+    }
+
+    #[test]
     fn every_conversation_gets_a_prompt() {
         for kickoff in [false, true] {
             let args = claude(Conversation::New, kickoff, "In a box.");
-            let [_, _, _, prompt] = &args[..] else {
+            let [_, _, _, settings, _, prompt] = &args[..] else {
                 panic!("{args:?}");
             };
+            assert_eq!(settings, "--settings");
             for part in ["CLAUDE.md", "ludwig inbox --open", "ludwig say"] {
                 assert!(prompt.contains(part), "{part}");
             }
@@ -521,10 +628,16 @@ mod tests {
             assert_eq!(prompt.contains("KICKOFF.md"), kickoff);
         }
         let args = claude(Conversation::Latest, true, "In a box.");
-        let start = ["claude", "--permission-mode", "auto", "--continue"];
-        assert_eq!(args[..4], start);
-        assert!(args[4].contains("ludwig inbox --open") && args.len() == 5);
-        assert!(args[4].ends_with(" In a box."));
+        let start = [
+            "claude",
+            "--permission-mode",
+            "auto",
+            "--continue",
+            "--settings",
+        ];
+        assert_eq!(args[..5], start);
+        assert!(args[6].contains("ludwig inbox --open") && args.len() == 7);
+        assert!(args[6].ends_with(" In a box."));
     }
 
     #[test]

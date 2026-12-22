@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ::sessions::{SessionsError, Watch};
+use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{Answer, Ask, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
@@ -414,6 +414,38 @@ impl Hub {
         Ok(())
     }
 
+    /// What Claude Code's hooks tell of a session in a sandbox, in the `sequence` of its
+    /// reports, and what it counted as missed. Only through its repo's own door. Never
+    /// stored.
+    pub fn told(
+        &self,
+        speaker: &Speaker,
+        reported: Reported,
+        sequence: u64,
+        missed: Option<Missed>,
+    ) -> Result<(), HubError> {
+        if !speaker.is_proven() {
+            return Err(DoingError::NotOwnDoor.into());
+        }
+        if let Reported::Doing(Doing::Waiting { what: Some(what) }) = &reported
+            && check_doing(what)? != *what
+        {
+            return Err(DoingError::Unprintable(what.clone()).into());
+        }
+        let mut owner = self.owner();
+        let now = (owner.now)();
+        let (repo, session) = (speaker.repo(), speaker.session());
+        let report = sessions::Report {
+            reported,
+            sequence,
+            missed,
+        };
+        owner.activities.tell(repo, session, report, now);
+        owner.keep_progress();
+        owner.publish();
+        Ok(())
+    }
+
     fn done_doing(&self, speaker: &Speaker) {
         let mut owner = self.owner();
         owner.progress.clear(speaker);
@@ -690,8 +722,10 @@ impl Owner {
         Ok(())
     }
 
-    /// What a session that ended said it does is gone for good.
+    /// What a session that ended said it does is gone for good, and so are the reports of
+    /// a run that ended.
     fn keep_progress(&mut self) {
+        self.activities.keep_reports(&self.runs);
         let sources = self.sources();
         let gone = self.progress.not(|key, said| sources.goes_on(key, said));
         self.progress.forget(&gone);
@@ -1832,3 +1866,6 @@ mod tests {
 
 #[cfg(test)]
 mod overview_tests;
+
+#[cfg(test)]
+mod told_tests;

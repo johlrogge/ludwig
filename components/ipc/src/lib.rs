@@ -10,6 +10,7 @@ use bus::{Answer, Incoming, MessageId, RepoName, Sender};
 use issue::IssueNumber;
 use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
+use sessions::{Missed, Reported};
 
 pub use client::{Client, ClientError};
 pub use server::{Responder, Server, ServerError, Stopper};
@@ -98,6 +99,17 @@ pub enum Request {
     Guide,
     /// What the session does now, until it says a status or is blocked. Never stored.
     Doing(String),
+    /// What Claude Code's hooks tell of the session. Only a repo's own door takes it.
+    /// Never stored.
+    Told {
+        reported: Reported,
+        /// One more for each report that the session tried, so that the daemon tells which
+        /// didn't reach it.
+        sequence: u64,
+        /// What the session counted as missed since it started: the daemon goes by it for
+        /// what was missed before it heard from the session.
+        missed: Option<Missed>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -246,6 +258,14 @@ mod tests {
             Request::Arrive | Request::Take(_) => Reply::Done,
             Request::Guide => Reply::Guide(guide()),
             Request::Doing(text) => Reply::Refused(format!("no: {text}")),
+            Request::Told {
+                reported,
+                sequence,
+                missed,
+            } => match (reported, sequence, missed) {
+                (Reported::Started, 1, None) => Reply::Done,
+                other => Reply::Refused(format!("no: {other:?}")),
+            },
             Request::Unblocked { issue } => Reply::Unblocked {
                 ended: issue.is_some(),
             },
@@ -322,6 +342,17 @@ mod tests {
             assert_eq!(client.guide(sender()).unwrap(), guide());
             let refused = client.doing(sender(), "Testing".into()).unwrap_err();
             assert_eq!(refused.to_string(), "no: Testing");
+            client.told(sender(), Reported::Started, 1, None).unwrap();
+            let since = "2026-12-22T14:02:00Z".parse().unwrap();
+            let missed = Some(Missed { count: 3, since });
+            let refused = client
+                .told(sender(), Reported::Ended, 4, missed)
+                .unwrap_err();
+            assert!(
+                refused
+                    .to_string()
+                    .starts_with("no: (Ended, 4, Some(Missed")
+            );
             let refused = client
                 .blocked(sender(), "No network".into(), issue)
                 .unwrap_err();

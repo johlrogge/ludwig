@@ -4,12 +4,12 @@
 
 use std::collections::BTreeMap;
 
-use bus::text::{is_format, is_unprintable};
+use bus::text::{LONGEST_LINE, shows};
 use bus::{RepoName, SessionId, Speaker};
 use chrono::{DateTime, TimeDelta, Utc};
 
 /// The most characters it may have.
-pub const LONGEST_DOING: usize = 200;
+pub const LONGEST_DOING: usize = LONGEST_LINE;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DoingError {
@@ -22,6 +22,11 @@ pub enum DoingError {
          door may change it"
     )]
     Proven,
+    #[error(
+        "only a session in a sandbox reports through Claude Code's hooks, through its repo's \
+         own door; this came through the shared socket"
+    )]
+    NotOwnDoor,
     #[error("the text must be one line, without control or format characters: {0:?}")]
     Unprintable(String),
 }
@@ -33,7 +38,7 @@ pub fn check_doing(text: &str) -> Result<String, DoingError> {
     if text.is_empty() {
         return Err(DoingError::Empty);
     }
-    if text.chars().any(|c| is_unprintable(c) || is_format(c)) {
+    if !text.chars().all(shows) {
         return Err(DoingError::Unprintable(text.to_owned()));
     }
     let length = text.chars().count();
