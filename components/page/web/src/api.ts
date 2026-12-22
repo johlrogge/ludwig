@@ -142,6 +142,8 @@ export type RunState =
   | { readonly state: "expired" }
   /** Ludwig restarted before it ended. */
   | { readonly state: "unknown" }
+  /** Ludwig restarted before it was answered, so it never ran. */
+  | { readonly state: "unanswered" }
   /** It ended, but Ludwig could not record how. */
   | { readonly state: "lost"; readonly why: string };
 

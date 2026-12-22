@@ -626,6 +626,8 @@ function outcomeOf(stage: RunState): string {
       return "expired unanswered";
     case "unknown":
       return "unknown: Ludwig restarted";
+    case "unanswered":
+      return "not run: Ludwig restarted before it was answered";
     case "lost":
       return `ended, but not recorded: ${stage.why}`;
   }

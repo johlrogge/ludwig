@@ -62,6 +62,8 @@ pub enum Stage<'a> {
     Expired,
     /// A daemon before this one began it, or might have, and never said how it ended.
     Unknown,
+    /// A daemon before this one had it wait for the operator, who never answered it.
+    Unanswered,
     /// It ended, but that could not be recorded, and why.
     Lost(&'a str),
 }
@@ -75,10 +77,11 @@ impl Errand {
             return Stage::Lost(why);
         }
         let approved = self.standing || self.answer == Some(true);
-        match (self.answer, self.before) {
-            (Some(false), _) => Stage::Refused,
-            (_, true) => Stage::Unknown,
-            _ if approved => Stage::Running,
+        match (self.answer, approved, self.before) {
+            (Some(false), _, _) => Stage::Refused,
+            (_, true, true) => Stage::Unknown,
+            (_, false, true) => Stage::Unanswered,
+            (_, true, false) => Stage::Running,
             _ if now - self.asked >= ANSWER_WITHIN => Stage::Expired,
             _ => Stage::Waiting,
         }
@@ -270,6 +273,8 @@ pub enum RunState {
     Expired,
     /// Ludwig restarted before it ended.
     Unknown,
+    /// Ludwig restarted before the operator answered it.
+    Unanswered,
     /// It ended, but that could not be recorded.
     Lost {
         why: String,
@@ -288,6 +293,7 @@ impl RunState {
             Stage::Refused => Self::Refused,
             Stage::Expired => Self::Expired,
             Stage::Unknown => Self::Unknown,
+            Stage::Unanswered => Self::Unanswered,
             Stage::Lost(why) => Self::Lost {
                 why: why.to_owned(),
             },

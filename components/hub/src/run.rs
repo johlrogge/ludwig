@@ -223,6 +223,7 @@ impl Hub {
                     failed("the operator did not answer within 30 minutes, so it did not run")
                 }
                 Stage::Unknown => failed("ended unknown: Ludwig restarted"),
+                Stage::Unanswered => failed("not run: Ludwig restarted before it was answered"),
                 Stage::Lost(why) => failed(&format!(
                     "it ended, but Ludwig could not record how, so its output is dropped: {why}"
                 )),

@@ -1741,6 +1741,7 @@ Deno.test("a deck shows its newest runs and what each came to", () => {
     { state: "refused" },
     { state: "expired" },
     { state: "unknown" },
+    { state: "unanswered" },
     { state: "lost", why: "disk full" },
   ];
   const runs = stages.map((stage, i) => line(i + 1, stage));
@@ -1761,6 +1762,7 @@ Deno.test("a deck shows its newest runs and what each came to", () => {
       "refused",
       "expired unanswered",
       "unknown: Ludwig restarted",
+      "not run: Ludwig restarted before it was answered",
       "ended, but not recorded: disk full",
     ],
   );

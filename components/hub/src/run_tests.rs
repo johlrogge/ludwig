@@ -383,7 +383,7 @@ fn an_answer_after_30_minutes_is_too_late() {
 }
 
 #[test]
-fn a_run_that_a_restart_cut_off_ended_unknown() {
+fn a_restart_cuts_a_run_off_or_leaves_it_unanswered() {
     let fixture = Fixture::new(vec![]);
     let running = fixture.run("ci", &["1"]).unwrap();
     fixture.hub.answer_run(running, true).unwrap();
@@ -396,7 +396,9 @@ fn a_run_that_a_restart_cut_off_ended_unknown() {
     let waiting = fixture.run("ci", &["2"]).unwrap();
     assert_eq!(waiting, id("2"), "ids go on");
     let fixture = fixture.restart();
-    assert_eq!(fixture.result(waiting), unknown);
+    let unanswered = failed("not run: Ludwig restarted before it was answered");
+    assert_eq!(fixture.result(waiting), unanswered);
+    assert_eq!(fixture.deck(), [RunState::Unanswered, RunState::Unknown]);
     assert_eq!(fixture.view().runs, []);
     assert_eq!(
         refusal(fixture.hub.answer_run(waiting, true)),
