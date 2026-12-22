@@ -835,19 +835,35 @@ function pairing(pairing: Pairing): View<Action>[] {
   }
 }
 
-/**
- * A QR code as rows of modules. utsikt's SVG tags have no `rect` or `viewBox` yet, so the
- * modules are boxes that the style sheet draws.
- */
+/** The light margin around a QR code, in modules, that a reader needs. */
+const QUIET = 4;
+
+/** A QR code, one unit to a module: dark on light whatever the theme. */
 function qrOf(rows: readonly string[]): View<Action> {
-  const module = (dark: boolean, x: number) =>
-    h("span", { key: x, class: dark ? "dark" : "light" });
+  const size = `${rows.length + 2 * QUIET}`;
+  const dark = rows.flatMap((row, y) =>
+    [...row].flatMap((module, x) =>
+      module === "1"
+        ? [h("rect", {
+          x: `${x + QUIET}`,
+          y: `${y + QUIET}`,
+          width: "1",
+          height: "1",
+          fill: "#000",
+        })]
+        : []
+    )
+  );
   return h(
-    "div",
-    { key: "qr", class: "qr", "aria-label": "QR code of the link below" },
-    rows.map((row, y) =>
-      h("div", { key: y }, [...row].map((m, x) => module(m === "1", x)))
-    ),
+    "svg",
+    {
+      key: "qr",
+      class: "qr",
+      viewBox: `0 0 ${size} ${size}`,
+      "aria-label": "QR code of the link below",
+    },
+    h("rect", { x: "0", y: "0", width: size, height: size, fill: "#fff" }),
+    dark,
   );
 }
 

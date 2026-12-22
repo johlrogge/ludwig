@@ -1417,17 +1417,13 @@ Deno.test("a device is paired on this computer, and revoked from either door", (
   for (const part of [invite.code, invite.url, invite.fingerprint]) {
     assert.ok(shown.includes(part));
   }
-  const qr = devices().all("div").find((d) =>
-    d.getAttribute("class") === "qr"
-  )!;
-  assert.deepEqual(
-    qr.children.map((row) =>
-      (row as FakeElement).children.map((m) =>
-        (m as FakeElement).getAttribute("class") === "dark" ? "1" : "0"
-      ).join("")
-    ),
-    invite.qr,
+  const qr = devices().all("svg")[0]!;
+  assert.equal(qr.getAttribute("viewBox"), "0 0 11 11");
+  const dark = qr.all("rect").slice(1).map((r) =>
+    `${r.getAttribute("x")},${r.getAttribute("y")}`
   );
+  // The modules of 101/010/111, past a margin of 4.
+  assert.deepEqual(dark, ["4,4", "6,4", "5,5", "4,6", "5,6", "6,6"]);
   const link = devices().all("a")[0]!;
   assert.equal(link.getAttribute("href"), "/ca.crt");
   assert.match(shown, /iPhone.*Android/);
