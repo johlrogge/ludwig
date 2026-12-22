@@ -8,6 +8,7 @@
 
 mod bubble;
 mod guard;
+mod names;
 mod network;
 mod place;
 mod ssh;
@@ -25,6 +26,8 @@ use repos::{Private, PrivateError, Repo};
 use secrets::Secret;
 
 use bubble::{Host, Keyed, Seen};
+use names::Names;
+pub use names::Unresolved;
 use network::Addresses;
 use place::{private_dir, real_dir, real_dirs, unless_missing};
 
@@ -52,6 +55,8 @@ pub struct Tools {
     ssh_agent: Program,
     ssh_add: Program,
     ssh_keygen: Program,
+    /// Only for a session that reaches a `.local` host.
+    avahi_resolve: Program,
 }
 
 impl Tools {
@@ -68,6 +73,7 @@ impl Tools {
             ssh_agent: find("ssh-agent"),
             ssh_add: find("ssh-add"),
             ssh_keygen: find("ssh-keygen"),
+            avahi_resolve: find("avahi-resolve-host-name"),
         }
     }
 
@@ -110,7 +116,7 @@ pub enum SandboxError {
     #[error("the sandbox does not start: {0}")]
     Broken(CallError),
     #[error("cannot resolve {name}, which the session may reach by SSH: {why}")]
-    Unresolved { name: String, why: String },
+    Unresolved { name: String, why: Unresolved },
     #[error(
         "{} has no key for {name}, and Ludwig never trusts a host on first sight: add its \
          key there",
@@ -234,7 +240,7 @@ impl Sandboxes {
         if let Some(missing) = self.tools.missing_for_ssh() {
             return Err(missing.into());
         }
-        let hosts = ssh::reach(&ssh.hosts, ssh::resolve)?;
+        let hosts = ssh::reach(&ssh.hosts, &Names::new(self.tools.avahi_resolve.clone()))?;
         let keygen = self.tools.ssh_keygen.path()?;
         let known_hosts = ssh::known_hosts(&hosts, &ssh.known_hosts, keygen)?;
         let agent = ssh::Agent::prepare(&places.agent, self.tools.ssh_add.path()?, key)?;
