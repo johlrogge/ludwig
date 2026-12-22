@@ -12,3 +12,5 @@ From the second review of slice 1 (2026-12-22); none reachable from a session, a
 - `systemd.rs`: if ssh-add times out after the agent got the key, the session starts until the queued stop lands; "stopped" is said when the stop is only queued; that path skips `trace.ask()`.
 - The probe's agent-directory check counts an empty `SSH_AUTH_SOCK` as refused.
 - `CallError::Failed.why` keeps a program's stderr in memory unwiped.
+
+- 2026-12-22: MDMA's stage2 access reuses the existing key `mdma_pi` (Joakim, question 191: "we will update the nodes with other keys later"). Until stage2 has a key of its own, with `restrict`, a session that reaches stage2 may reach every host that accepts `mdma_pi`, production too.
