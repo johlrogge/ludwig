@@ -1,0 +1,356 @@
+//! HTTPS for a server on the local network, from a certificate authority of its own.
+//!
+//! [`load_or_make`] makes the authority on first use, constrained to the names it is given,
+//! so that a device that trusts it trusts it for those names only. The server's certificate
+//! is made from it, and made again before it expires or when the names change. Nothing here
+//! knows what the server is for.
+//!
+//! The files, in the directory given: `ca.crt` (to install on each device), `ca.key`,
+//! `server.crt` and `server.key`. The keys are only for the owner to read.
+
+use std::fmt;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
+    GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PublicKeyData,
+};
+use rustls::ServerConfig;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use sha2::{Digest, Sha256};
+use time::{Duration, OffsetDateTime};
+use x509_parser::certificate::X509Certificate;
+use x509_parser::extensions::GeneralName;
+
+/// How long the authority lasts: a device installs it once.
+pub const CA_LIFETIME: Duration = Duration::days(3650);
+
+/// How long a server certificate lasts: Apple's devices refuse one of more than 398 days.
+pub const SERVER_LIFETIME: Duration = Duration::days(397);
+
+/// A server certificate with less than this left is made again.
+pub const RENEW_BEFORE: Duration = Duration::days(30);
+
+const CA_CERT: &str = "ca.crt";
+const CA_KEY: &str = "ca.key";
+const SERVER_CERT: &str = "server.crt";
+const SERVER_KEY: &str = "server.key";
+
+/// What a server needs, and what a device needs to trust it.
+pub struct Tls {
+    /// No ALPN protocols yet: the server says what it speaks.
+    pub config: ServerConfig,
+    /// The authority's, to compare with what a device shows when installing it.
+    pub fingerprint: Fingerprint,
+    /// The authority's certificate, to install on each device.
+    pub ca_pem: String,
+}
+
+/// The SHA-256 of a certificate, as uppercase hex pairs with colons between them, the way
+/// phones and browsers show it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fingerprint(String);
+
+impl Fingerprint {
+    fn of(der: &[u8]) -> Self {
+        let hex: Vec<String> = Sha256::digest(der)
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect();
+        Self(hex.join(":"))
+    }
+}
+
+impl fmt::Display for Fingerprint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TlsError {
+    #[error("{}: {cause}", .path.display())]
+    Io { path: PathBuf, cause: io::Error },
+    #[error(
+        "{}: {why}; to start over, remove the directory, and install the new authority on each device",
+        .path.display()
+    )]
+    Bad { path: PathBuf, why: String },
+    #[error("cannot make a certificate: {0}")]
+    Make(#[from] rcgen::Error),
+    #[error("cannot use the certificate: {0}")]
+    Rustls(#[from] rustls::Error),
+    #[error("a certificate needs at least one name")]
+    NoNames,
+}
+
+/// What [`load_or_make_at`] does, now.
+pub fn load_or_make(dir: &Path, names: &[String]) -> Result<Tls, TlsError> {
+    load_or_make_at(dir, names, OffsetDateTime::now_utc())
+}
+
+/// The authority in `dir`, or a new one if there is none or it doesn't cover every name in
+/// `names`; a server certificate for exactly `names`, from it, that has at least
+/// [`RENEW_BEFORE`] left at `now`.
+pub fn load_or_make_at(dir: &Path, names: &[String], now: OffsetDateTime) -> Result<Tls, TlsError> {
+    if names.is_empty() {
+        return Err(TlsError::NoNames);
+    }
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+        .map_err(|cause| io_error(dir, cause))?;
+    let ca = match Ca::load(dir)? {
+        Some(ca) if names.iter().all(|name| ca.covers(name)) => ca,
+        _ => Ca::make(dir, names, now)?,
+    };
+    let server = match Server::load(dir, &ca)? {
+        Some(server) if server.fits(names, now) => server,
+        _ => Server::make(dir, &ca, names, now)?,
+    };
+    let provider = Arc::new(provider());
+    let config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(vec![server.der], server.key)?;
+    Ok(Tls {
+        config,
+        fingerprint: Fingerprint::of(&ca.der),
+        ca_pem: ca.pem,
+    })
+}
+
+struct Ca {
+    pem: String,
+    der: Vec<u8>,
+    key: KeyPair,
+    /// The names it may vouch for, and their subdomains.
+    permitted: Vec<String>,
+}
+
+impl Ca {
+    /// `None` if there is no authority yet.
+    fn load(dir: &Path) -> Result<Option<Self>, TlsError> {
+        let Some(pem) = read(&dir.join(CA_CERT))? else {
+            return Ok(None);
+        };
+        let key_path = dir.join(CA_KEY);
+        let key = read(&key_path)?.ok_or_else(|| bad(&key_path, "missing"))?;
+        let key = KeyPair::from_pem(&key).map_err(|e| bad(&key_path, e))?;
+        let path = dir.join(CA_CERT);
+        let der = der_of(&path, &pem)?;
+        let cert = parse(&path, &der)?;
+        if cert.public_key().raw != key.subject_public_key_info() {
+            return Err(bad(&key_path, "not the key of ca.crt"));
+        }
+        let permitted = permitted(&cert).map_err(|why| bad(&path, why))?;
+        Ok(Some(Self {
+            pem,
+            der,
+            key,
+            permitted,
+        }))
+    }
+
+    fn make(dir: &Path, names: &[String], now: OffsetDateTime) -> Result<Self, TlsError> {
+        let key = KeyPair::generate()?;
+        let mut params = CertificateParams::default();
+        params.distinguished_name = DistinguishedName::new();
+        let common_name = format!("Authority for {}", names[0]);
+        params
+            .distinguished_name
+            .push(DnType::CommonName, common_name);
+        params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params.name_constraints = Some(NameConstraints {
+            permitted_subtrees: names.iter().cloned().map(GeneralSubtree::DnsName).collect(),
+            excluded_subtrees: Vec::new(),
+        });
+        params.not_before = now - Duration::hours(1);
+        params.not_after = now + CA_LIFETIME;
+        let cert = params.self_signed(&key)?;
+        // The key first: a certificate without its key would stop the next start.
+        write_private(&dir.join(CA_KEY), &key.serialize_pem())?;
+        write(&dir.join(CA_CERT), &cert.pem())?;
+        Ok(Self {
+            pem: cert.pem(),
+            der: cert.der().to_vec(),
+            key,
+            permitted: names.to_vec(),
+        })
+    }
+
+    fn covers(&self, name: &str) -> bool {
+        self.permitted
+            .iter()
+            .any(|base| name == base || name.ends_with(&format!(".{base}")))
+    }
+
+    fn issuer(&self) -> Result<Issuer<'static, &KeyPair>, TlsError> {
+        Ok(Issuer::from_ca_cert_der(
+            &CertificateDer::from(self.der.as_slice()),
+            &self.key,
+        )?)
+    }
+}
+
+/// The DNS names an authority's name constraints permit.
+fn permitted(cert: &X509Certificate) -> Result<Vec<String>, String> {
+    let constraints = cert.name_constraints().map_err(|e| e.to_string())?;
+    let subtrees = constraints.and_then(|c| c.value.permitted_subtrees.as_ref());
+    let subtrees = subtrees.ok_or("the authority is not constrained to names")?;
+    Ok(subtrees
+        .iter()
+        .filter_map(|subtree| match subtree.base {
+            GeneralName::DNSName(name) => Some(name.to_owned()),
+            _ => None,
+        })
+        .collect())
+}
+
+struct Server {
+    der: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+    names: Vec<String>,
+    not_after: OffsetDateTime,
+}
+
+impl Server {
+    /// `None` if there is none, or it isn't from `ca`.
+    fn load(dir: &Path, ca: &Ca) -> Result<Option<Self>, TlsError> {
+        let path = dir.join(SERVER_CERT);
+        let key_path = dir.join(SERVER_KEY);
+        let (Some(pem), Some(key)) = (read(&path)?, read(&key_path)?) else {
+            return Ok(None);
+        };
+        let key = KeyPair::from_pem(&key).map_err(|e| bad(&key_path, e))?;
+        let der = der_of(&path, &pem)?;
+        let cert = parse(&path, &der)?;
+        let from_ca = parse(&dir.join(CA_CERT), &ca.der)?;
+        if cert.verify_signature(Some(from_ca.public_key())).is_err() {
+            return Ok(None);
+        }
+        let mut names: Vec<String> = match cert.subject_alternative_name() {
+            Ok(Some(san)) => san
+                .value
+                .general_names
+                .iter()
+                .filter_map(|name| match name {
+                    GeneralName::DNSName(name) => Some((*name).to_owned()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        names.sort();
+        let not_after = cert.validity().not_after.to_datetime();
+        Ok(Some(Self {
+            der: CertificateDer::from(der),
+            key: PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            names,
+            not_after,
+        }))
+    }
+
+    fn fits(&self, names: &[String], now: OffsetDateTime) -> bool {
+        let mut wanted = names.to_vec();
+        wanted.sort();
+        wanted.dedup();
+        self.names == wanted && self.not_after - now > RENEW_BEFORE
+    }
+
+    fn make(dir: &Path, ca: &Ca, names: &[String], now: OffsetDateTime) -> Result<Self, TlsError> {
+        let key = KeyPair::generate()?;
+        let mut params = CertificateParams::new(names.to_vec())?;
+        params.distinguished_name = DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, names[0].clone());
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.use_authority_key_identifier_extension = true;
+        params.not_before = now - Duration::hours(1);
+        params.not_after = now + SERVER_LIFETIME;
+        let cert = params.signed_by(&key, &ca.issuer()?)?;
+        write_private(&dir.join(SERVER_KEY), &key.serialize_pem())?;
+        write(&dir.join(SERVER_CERT), &cert.pem())?;
+        let mut names = names.to_vec();
+        names.sort();
+        names.dedup();
+        Ok(Self {
+            der: cert.der().clone(),
+            key: PrivatePkcs8KeyDer::from(key.serialize_der()).into(),
+            names,
+            not_after: params.not_after,
+        })
+    }
+}
+
+fn der_of(path: &Path, pem: &str) -> Result<Vec<u8>, TlsError> {
+    let (_, pem) = x509_parser::pem::parse_x509_pem(pem.as_bytes()).map_err(|e| bad(path, e))?;
+    Ok(pem.contents)
+}
+
+fn parse<'a>(path: &Path, der: &'a [u8]) -> Result<X509Certificate<'a>, TlsError> {
+    let (_, cert) = x509_parser::parse_x509_certificate(der).map_err(|e| bad(path, e))?;
+    Ok(cert)
+}
+
+fn read(path: &Path) -> Result<Option<String>, TlsError> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(cause) => Err(io_error(path, cause)),
+    }
+}
+
+fn write(path: &Path, text: &str) -> Result<(), TlsError> {
+    write_with_mode(path, text, 0o644)
+}
+
+fn write_private(path: &Path, text: &str) -> Result<(), TlsError> {
+    write_with_mode(path, text, 0o600)
+}
+
+/// Whole or not at all: through a file beside it, which is made with the mode.
+fn write_with_mode(path: &Path, text: &str, mode: u32) -> Result<(), TlsError> {
+    let partial = path.with_extension("partial");
+    let _ = fs::remove_file(&partial);
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(&partial)
+        .and_then(|mut file| {
+            file.write_all(text.as_bytes())?;
+            file.sync_all()
+        });
+    written.map_err(|cause| io_error(&partial, cause))?;
+    fs::rename(&partial, path).map_err(|cause| io_error(path, cause))
+}
+
+fn io_error(path: &Path, cause: io::Error) -> TlsError {
+    let path = path.to_owned();
+    TlsError::Io { path, cause }
+}
+
+fn bad(path: &Path, why: impl ToString) -> TlsError {
+    let (path, why) = (path.to_owned(), why.to_string());
+    TlsError::Bad { path, why }
+}
+
+#[cfg(test)]
+mod tests;
+
+/// The cryptography that rustls uses here: ring. rustls deprecates it for lacking
+/// post-quantum key exchange; aws-lc-rs has that, but not yet in a version that resolves
+/// in this workspace.
+#[expect(deprecated, reason = "no post-quantum key exchange yet")]
+pub fn provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
