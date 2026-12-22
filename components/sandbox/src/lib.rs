@@ -339,21 +339,27 @@ pub struct Errand {
 }
 
 impl Errand {
-    /// For `program`, which must be in the store or `/usr`, where it is really.
+    /// For `program`, which must be in the store or `/usr`, where it is really. It runs by
+    /// the first link on the way there that is in one of them, which a program that is more
+    /// than one, as coreutils is, needs to know which it is.
     pub fn new(tools: &Tools, program: &Path) -> Result<Self, SandboxError> {
         if let Some(missing) = tools.missing_for_errand() {
             return Err(missing.into());
         }
-        let program = program.canonicalize()?;
-        if program.as_os_str().as_bytes().contains(&b'=') {
-            return Err(SandboxError::Equals(program));
+        let real = program.canonicalize()?;
+        let kept = program::unchanging(program);
+        for path in kept.iter().chain([&real]) {
+            if path.as_os_str().as_bytes().contains(&b'=') {
+                return Err(SandboxError::Equals(path.clone()));
+            }
         }
         let seen = ["/nix/store", "/usr"]
             .iter()
-            .any(|dir| program.starts_with(dir));
-        let (true, Some(dir)) = (seen, program.parent()) else {
-            return Err(SandboxError::Unseen(program));
+            .any(|dir| real.starts_with(dir));
+        let (true, Some(program)) = (seen, kept) else {
+            return Err(SandboxError::Unseen(real));
         };
+        let dir = program.parent().ok_or(SandboxError::Unseen(real))?;
         let path = dir.to_owned();
         let host = host()?;
         let mut line = network(tools, host.addresses.filter(None))?;
@@ -660,10 +666,11 @@ mod tests {
         let errand = Errand::new(&tools, &bin.join("linked")).unwrap();
         let command = errand.command(&["-0".into()]);
         let args: Vec<_> = command.get_args().collect();
-        let real = Path::new("/usr/bin/env").canonicalize().unwrap();
-        assert_eq!(args[args.len() - 2..], [real.as_os_str(), OsStr::new("-0")]);
+        // By the first link on the way there that can't change, which is in /usr.
+        let kept = Path::new("/usr/bin/env");
+        assert_eq!(args[args.len() - 2..], [kept.as_os_str(), OsStr::new("-0")]);
         let envs: Vec<_> = command.get_envs().collect();
-        let dir = real.parent().unwrap().as_os_str();
+        let dir = OsStr::new("/usr/bin");
         let expected = [
             (OsStr::new("HOME"), Some(OsStr::new("/home/errand"))),
             (OsStr::new("LANG"), Some(OsStr::new("C.UTF-8"))),

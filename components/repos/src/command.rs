@@ -299,6 +299,9 @@ pub(crate) trait Lookup {
 
 pub(crate) struct Found {
     pub written: PathBuf,
+    /// Where it is run from: the first place on the way to `real` that can't change, so
+    /// that a program that is more than one, as coreutils is, knows which by its name.
+    pub kept: PathBuf,
     pub real: PathBuf,
 }
 
@@ -309,7 +312,12 @@ impl Lookup for OnPath<'_> {
     fn program(&self, name: &str) -> Option<Found> {
         let written = program::on_path(name, self.0)?;
         let real = written.canonicalize().ok()?;
-        Some(Found { written, real })
+        let kept = program::unchanging(&written).unwrap_or_else(|| real.clone());
+        Some(Found {
+            written,
+            kept,
+            real,
+        })
     }
 
     fn real(&self, dir: &Path) -> Option<PathBuf> {
@@ -401,9 +409,12 @@ fn command(
         ));
     }
     let found = lookup.program(&program);
-    let Found { written, real } =
-        found.ok_or_else(|| format!("{program} is not on the PATH of the ludwig daemon"))?;
-    for path in [&written, &real] {
+    let Found {
+        written,
+        kept,
+        real,
+    } = found.ok_or_else(|| format!("{program} is not on the PATH of the ludwig daemon"))?;
+    for path in [&written, &kept, &real] {
         if let Some(dir) = guarded.iter().find(|dir| path.starts_with(dir)) {
             let (path, dir) = (path.display(), dir.display());
             return Err(format!(
@@ -418,7 +429,7 @@ fn command(
         return Err(format!("timeout is 1 to {MAX_TIMEOUT} seconds"));
     }
     Ok(Command {
-        program: real,
+        program: kept,
         args,
         secret,
         env,
@@ -492,6 +503,7 @@ pub(crate) mod tests {
         fn program(&self, name: &str) -> Option<Found> {
             let found = self.programs.iter().find(|(n, ..)| *n == name);
             found.map(|(_, written, real)| Found {
+                kept: real.clone(),
                 written: written.clone(),
                 real: real.clone(),
             })

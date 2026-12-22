@@ -167,7 +167,7 @@ fn a_real_box_has_four_variables_and_the_secret_in_none_of_its_arguments() {
         cat /proc/[0-9]*/cmdline | grep -c -F -f /tmp/secret"#;
     let ran = shell(script, &[], LIMIT).unwrap();
     let output = String::from_utf8(ran.output).unwrap();
-    let path = Path::new("/usr/bin/sh").canonicalize().unwrap();
+    let path = program::unchanging(Path::new("/usr/bin/sh")).unwrap();
     let path = path.parent().unwrap().display();
     let expected =
         format!("GH_TOKEN\nHOME\nLANG\nPATH\nPATH={path} HOME=/home/errand LANG=C.UTF-8\n18\n0\n");
@@ -180,6 +180,29 @@ fn a_real_box_has_four_variables_and_the_secret_in_none_of_its_arguments() {
         LIMIT,
     );
     assert_eq!(printed.unwrap_err(), ErrandError::Withheld);
+}
+
+/// coreutils in Nix is one program that is each of its commands by the name it is called
+/// by: the list's programs are found on the daemon's PATH as the devenv shell has it.
+#[test]
+#[ignore = "runs a real box"]
+fn a_real_box_runs_a_program_by_the_name_it_was_found_by() {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    for (name, args, expected) in [
+        ("echo", &["probe", "7"][..], "probe 7\n"),
+        ("printf", &["%s", "x"], "x"),
+    ] {
+        let found = program::on_path(name, &path).unwrap();
+        let program = program::unchanging(&found).unwrap();
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        let ran = boxed().run(&program, &args, "GH_TOKEN", secret(SECRET), LIMIT);
+        let ran = ran.unwrap();
+        assert_eq!(
+            (ran.exit, &ran.output[..]),
+            (0, expected.as_bytes()),
+            "{name}"
+        );
+    }
 }
 
 #[test]
