@@ -193,7 +193,7 @@ impl Activities {
     /// A session that came through its repo's own door since that repo's run started in a
     /// sandbox may well run: Claude Code can't see into a sandbox. While what runs for the
     /// repo can't be told, neither can whether the session ended.
-    fn activity(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> Activity {
+    pub(crate) fn activity(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> Activity {
         let running = self.running(id);
         let unknown = Activity::Unknown {
             ran: running.is_some(),

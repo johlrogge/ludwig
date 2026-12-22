@@ -326,6 +326,7 @@
         "issue": 13,
         "proven": true
       },
+      "doing": null,
       "ssh": [],
       "issues": {
         "state": "read",
@@ -381,6 +382,11 @@
       "forYou": 0,
       "untaken": 1,
       "blocked": null,
+      "doing": {
+        "text": "Reading the README",
+        "minutes": 0,
+        "proven": true
+      },
       "ssh": [],
       "issues": {
         "state": "read",
@@ -418,6 +424,7 @@
       "forYou": 0,
       "untaken": 0,
       "blocked": null,
+      "doing": null,
       "ssh": [
         "admin@mdma-stage2.local"
       ],
@@ -436,6 +443,7 @@
       "forYou": 0,
       "untaken": 1,
       "blocked": null,
+      "doing": null,
       "ssh": [],
       "issues": {
         "state": "read",
@@ -523,6 +531,7 @@
       "forYou": 0,
       "untaken": 0,
       "blocked": null,
+      "doing": null,
       "ssh": [],
       "issues": {
         "state": "bad",

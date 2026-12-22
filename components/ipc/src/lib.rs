@@ -96,6 +96,8 @@ pub enum Request {
     Files(MessageId),
     /// How sessions work with Ludwig, as the daemon that runs has it.
     Guide,
+    /// What the session does now, until it says a status or is blocked. Never stored.
+    Doing(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -243,6 +245,7 @@ mod tests {
             Request::Files(_) => Reply::Files(vec![file(3)]),
             Request::Arrive | Request::Take(_) => Reply::Done,
             Request::Guide => Reply::Guide(guide()),
+            Request::Doing(text) => Reply::Refused(format!("no: {text}")),
             Request::Unblocked { issue } => Reply::Unblocked {
                 ended: issue.is_some(),
             },
@@ -317,6 +320,8 @@ mod tests {
             assert_eq!(refused.to_string(), r#"no: ["Yes", "No"]"#);
             client.arrive(sender()).unwrap();
             assert_eq!(client.guide(sender()).unwrap(), guide());
+            let refused = client.doing(sender(), "Testing".into()).unwrap_err();
+            assert_eq!(refused.to_string(), "no: Testing");
             let refused = client
                 .blocked(sender(), "No network".into(), issue)
                 .unwrap_err();

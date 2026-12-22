@@ -57,7 +57,7 @@ fn render(issues: &[Issue], include_done: bool) -> String {
 }
 
 fn app() -> App<(), Ctx> {
-    app! { globals: pure(()), commands: [guide, say, ask, show, blocked, unblocked, answer, inbox, reply, start, join, stop, serve, issues] }
+    app! { globals: pure(()), commands: [guide, say, doing, ask, show, blocked, unblocked, answer, inbox, reply, start, join, stop, serve, issues] }
         .about("ludwig: coordinate Claude Code work across repos")
         .version(env!("CARGO_PKG_VERSION"))
 }
@@ -94,6 +94,11 @@ mod tests {
     fn the_command_line_parses() {
         assert!(app().parse(cli! { issues }).is_ok());
         assert!(app().parse(cli! { guide --session a }).is_ok());
+        assert!(
+            app()
+                .parse(cli! { doing --session a "Writing the guide" })
+                .is_ok()
+        );
         assert!(app().parse(cli! { issues --all }).is_ok());
         assert!(app().parse(cli! { serve --port 6000 }).is_ok());
         assert!(app().parse(cli! { answer --session a 3 --no-wait }).is_ok());

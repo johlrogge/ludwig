@@ -592,10 +592,12 @@ li {
 }
 
 .heard,
+.now,
 .ssh {
   font-size: 0.8125rem;
 }
 
+.now,
 .ssh {
   overflow-wrap: anywhere;
 }

@@ -75,6 +75,8 @@ Extended for #31 (issues are a graph): an issue's front matter may list `needs: 
 
 Extended for #35 (a color per repo): `Color` is a name of a fixed palette of ten (`components/palette`). `repos.json` may wish for one per repo; `palette::assign` gives out the colors once, when `Runs` is made from the list: wishes in list order, first come first served (a refused one is a lasting problem); then each repo the color its name hashes to (FNV-1a), if free, so a new repo or wish moves at most the one repo it collides with; then the least used color that no neighbour on the list has. `Deck`, `Item`, `HistoryEntry`, `Session` and `Message` (its sender) get `color: Color | null`, null for repos off the list and the operator. The page maps a name to a class; the shades per theme are CSS variables.
 
+Extended for #37 (sessions read Ludwig's guide, and say what they do): `Deck` gets `doing: { text, minutes, proven } | null`, what a session of the repo last said with `ludwig doing`, held in memory in the hub (`progress.rs`), never a fact. A status (`say` without `--to`) or a block from that session clears it; a session that Claude Code shows as ended, or whose run ended after it was said, shows none. `minutes` is derived by the server, and the looks at what runs republish it. A message's `taken` reads "Taken by repo X" on the page.
+
 ## Where each part lives
 
 - **`components/issue`:** `IssueNumber` gets serde. A seam `trait IssueFiles { fn files(&self, dir) -> io::Result<Option<Vec<(String, String)>>> }` with `DirFiles` and `MemoryFiles`. `issue::read(&dyn IssueFiles, dir) -> Shelf { NoDir | Bad(String) | Read(Vec<Issue>) }` parses for both. `read_issue_files` moves here from `projects/ludwig/src/main.rs`, so `just issues` and the daemon share one reader.

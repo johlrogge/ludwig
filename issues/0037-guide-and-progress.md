@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Sessions read Ludwig's guide, and say what they do

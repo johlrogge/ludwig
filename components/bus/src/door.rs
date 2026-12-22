@@ -2,7 +2,7 @@
 //! a [`Speaker`], the only thing that the [`Bus`] listens to.
 
 use crate::view::session_name;
-use crate::{Bus, Refusal, RepoName, Sender, Source};
+use crate::{Bus, Refusal, RepoName, Sender, SessionId, Source};
 
 /// A way in for sessions.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,6 +23,15 @@ pub struct Speaker {
 impl Speaker {
     pub fn repo(&self) -> &RepoName {
         &self.who.repo
+    }
+
+    pub fn session(&self) -> &SessionId {
+        &self.who.id
+    }
+
+    /// Whether it came through its repo's own door, so that the repo is proven.
+    pub fn is_proven(&self) -> bool {
+        self.proven
     }
 
     pub(crate) fn who(&self) -> &Sender {

@@ -92,6 +92,17 @@ pub fn say(
     Ok(())
 }
 
+/// Say what this session does now, so that the operator sees it on the page
+///
+/// One line of at most 200 characters, without control or format characters. Its repo's
+/// deck shows "now: …" with its age, until this session says a status with `ludwig say`,
+/// is blocked, or ends. Never stored: it is gone when Ludwig restarts.
+#[command]
+pub fn doing(session: Session, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+    let text = hub::check_doing(&text.0)?;
+    Ok(client(ctx)?.doing(sender(session)?, text)?)
+}
+
 /// Why the session can't go on, as one argument
 #[derive(Debug, Clone, Arg)]
 #[arg(positional = "WHY")]
@@ -678,6 +689,25 @@ mod tests {
         );
         let unsent = asking_to(Some("utsikt"), &[]).unwrap();
         assert!(!unsent.contains("option"), "{unsent}");
+    }
+
+    #[test]
+    fn what_a_session_does_is_checked_before_anything_is_sent() {
+        // No runtime directory, so nothing could be sent anyway.
+        let ctx = crate::Ctx {
+            issues_dir: PathBuf::new(),
+            paths: crate::paths::Paths::from_env(|_| None),
+        };
+        let doing = |text: &str| {
+            let session = Session("a".parse().unwrap());
+            doing(session, Text(text.into()), &ctx)
+                .unwrap_err()
+                .to_string()
+        };
+        assert_eq!(doing(" "), "the text is empty");
+        assert!(doing(&"a".repeat(201)).contains("longer than 200"));
+        assert!(doing("a\nb").contains("one line"));
+        assert!(!doing("Writing the guide").contains("text"));
     }
 
     #[test]

@@ -150,6 +150,11 @@ impl Client {
         }
     }
 
+    /// Say what the session does now.
+    pub fn doing(&self, sender: Sender, text: String) -> Result<(), ClientError> {
+        done(self.request(sender, Request::Doing(text))?)
+    }
+
     /// The next message to the sender's repo, if there is one. The session that got it
     /// [takes](Self::take) it once it has printed it.
     pub fn next_message(&self, sender: Sender) -> Result<Option<Incoming>, ClientError> {

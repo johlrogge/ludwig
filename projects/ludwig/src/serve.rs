@@ -312,6 +312,7 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
         Request::Reply { item, text } => done(hub.reply_from(speaker, item, text)?),
         Request::Files(item) => Reply::Files(hub.files(speaker, item)?),
         Request::Guide => Reply::Guide(guide::served()),
+        Request::Doing(text) => done(hub.doing(speaker, text)?),
     })
 }
 
@@ -494,6 +495,17 @@ mod tests {
         assert_eq!(send(unblocked("14")), nothing, "nothing to refuse");
 
         assert_eq!(send(Request::Guide), Reply::Guide(guide::served()));
+        let doing = |text: &str| Request::Doing(text.into());
+        assert_eq!(
+            send(doing("Writing\nthe guide")),
+            refused(
+                "the text must be one line, without control or format characters: \"Writing\\nthe guide\""
+            )
+        );
+        assert_eq!(send(doing("Writing the guide")), Reply::Done);
+        let view = hub.subscribe().unwrap().borrow().clone();
+        let doing = view.decks[0].doing.as_ref().map(|now| now.text.as_str());
+        assert_eq!(doing, Some("Writing the guide"));
     }
 
     #[test]

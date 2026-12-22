@@ -988,6 +988,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
       lines: [
         "utsikt",
         "Listens for messages. Never heard from",
+        "now: Reading the README (0m ago)",
         "Messages not taken yet: 1",
         "#8 Typed events",
         "Holds up beacon #3 Show the battery",
@@ -1291,6 +1292,25 @@ Deno.test("a deck asking for an answer says so even while it listens", () => {
     headline({ session: "runs", listening: true, lastSeen: "12:30" }),
     "Listens for messages. Last heard from 12:30",
   );
+});
+
+Deno.test("what a session does is a line of text, marked if only it says so", () => {
+  const line = (doing: Deck["doing"]) => {
+    const { root } = open(arrived(withDeck({ blocked: null, doing })));
+    const deck = section(root, "overview").all("section")[0]!;
+    const now = deck.all("p").find((p) => p.getAttribute("class") === "now");
+    return now && [texts([now])[0], now.all("b").length];
+  };
+  const text = "Writing <b>the</b> guide";
+  assert.deepEqual(line({ text, minutes: 12, proven: true }), [
+    "now: Writing <b>the</b> guide (12m ago)",
+    0,
+  ]);
+  assert.deepEqual(line({ text: "Testing", minutes: 0, proven: false }), [
+    "now: Testing (0m ago) (not verified)",
+    0,
+  ]);
+  assert.equal(line(null), undefined);
 });
 
 Deno.test("without decks there is no overview", () => {
