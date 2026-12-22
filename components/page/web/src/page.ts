@@ -1,4 +1,5 @@
-// The page as a view of its state. Everything from the daemon is shown as it came.
+// The page as a view of its state. Everything from the daemon is shown as it came; what
+// people write, as markdown that only ever makes text, never markup.
 
 import type {
   Activity,
@@ -21,6 +22,7 @@ import {
   canStart,
   type CardSubject,
   type ClosedDraft,
+  type FileContent,
   handingOf,
   isBusy,
   isOpened,
@@ -32,11 +34,13 @@ import {
   runRequest,
   type RunWork,
   runWorkOn,
+  shownFile,
   type State,
   type Work,
   workOn,
   workRequest,
 } from "./state.js";
+import { markdown } from "./markdown.js";
 import { type EventOn, type View, viewsOf } from "./view.js";
 
 export interface Screen {
@@ -122,7 +126,7 @@ export function page(state: State): Screen {
           ...later(state, state.view),
           sessions(state, state.view),
           messages(state, state.view),
-          history(state.view),
+          history(state, state.view),
         ],
       ),
     ],
@@ -323,11 +327,15 @@ function cardOf(
   );
 }
 
-/** The issue's text as it is, line breaks and all; never markup. */
 function bodyOf(body: string): View<Action> {
   return body === ""
     ? h("p", { class: "empty" }, "No text below the title.")
-    : h("p", { class: "body" }, body);
+    : h("div", { class: "body markdown" }, markdown(body));
+}
+
+/** What someone wrote, rendered as markdown. */
+function written(text: string): View<Action> {
+  return h("div", { class: "text markdown" }, markdown(text));
 }
 
 function stageNote(stage: Stage): View<Action> | null {
@@ -358,20 +366,20 @@ function waiting(state: State, { waiting }: Data): View<Action> {
     h("h2", { id: "waiting" }, "Waiting for you"),
     waiting.length === 0
       ? h("p", { class: "empty" }, NOTHING_WAITING[state.connection])
-      : waiting.map((item) => waitingItem(item, workOn(state, item.id))),
+      : waiting.map((item) => waitingItem(state, item)),
     unsent(state, ["waiting", "later"], "history"),
   );
 }
 
-function waitingItem(item: Item, work: Work): View<Action> {
+function waitingItem(state: State, item: Item): View<Action> {
   const { id, session, proven, at, kind, options } = item;
   const { box, acts } = KINDS[kind];
   return h(
     "article",
     { key: id, class: "item" },
     byline(sender(session, proven), at),
-    h("div", { id: `item-${id}`, class: "content" }, content(item)),
-    answerBox(id, box, acts, work, options),
+    h("div", { id: `item-${id}`, class: "content" }, content(state, item)),
+    answerBox(id, box, acts, workOn(state, id), options),
   );
 }
 
@@ -455,7 +463,7 @@ function write(outgoing: Outgoing, { repos }: Data): View<Action> {
           value: outgoing.to,
           readonly,
           on: {
-            input: ({ currentTarget }) => written({ to: currentTarget.value }),
+            input: ({ currentTarget }) => typed({ to: currentTarget.value }),
             keydown: sendOnCtrlEnter,
           },
         }),
@@ -476,8 +484,7 @@ function write(outgoing: Outgoing, { repos }: Data): View<Action> {
           value: outgoing.text,
           readonly,
           on: {
-            input: ({ currentTarget }) =>
-              written({ text: currentTarget.value }),
+            input: ({ currentTarget }) => typed({ text: currentTarget.value }),
             keydown: sendOnCtrlEnter,
           },
         }),
@@ -680,12 +687,13 @@ function later(state: State, { later }: Data): View<Action>[] {
       "section",
       { key: "later", class: "later", "aria-labelledby": "later" },
       h("h2", { id: "later" }, "Later"),
-      h("ul", {}, later.map((item) => laterItem(item, workOn(state, item.id)))),
+      h("ul", {}, later.map((item) => laterItem(state, item))),
     ),
   ];
 }
 
-function laterItem(item: Item, work: Work): View<Action> {
+function laterItem(state: State, item: Item): View<Action> {
+  const work = workOn(state, item.id);
   return h(
     "li",
     { key: item.id },
@@ -696,7 +704,7 @@ function laterItem(item: Item, work: Work): View<Action> {
         "div",
         {},
         byline(sender(item.session, item.proven), item.at),
-        content(item),
+        content(state, item),
       ),
       actButton(item.id, ["takeBack", "Take back"], work),
     ),
@@ -706,16 +714,18 @@ function laterItem(item: Item, work: Work): View<Action> {
 
 /** What was typed for items that closed in these places. `shownIn` has their outcome. */
 function unsent(
-  { closed }: State,
+  state: State,
   places: readonly ClosedDraft["from"][],
   shownIn: string,
 ): View<Action>[] {
-  return closed
+  return state.closed
     .filter(({ phase, from }) => phase === "unsent" && places.includes(from))
-    .map((draft) => closedDraft(draft, shownIn));
+    .map((draft) => closedDraft(state, draft, shownIn));
 }
 
+/** What the operator typed stays as typed: it is shown so that it can be copied. */
 function closedDraft(
+  state: State,
   { item, text }: ClosedDraft,
   shownIn: string,
 ): View<Action> {
@@ -727,7 +737,7 @@ function closedDraft(
       { class: "error", role: "alert" },
       `This has closed, and your text may not have been recorded. The ${shownIn} shows what was recorded.`,
     ),
-    content(item),
+    content(state, item),
     h("p", { class: "text quote" }, text),
     h("button", {
       type: "button",
@@ -770,7 +780,7 @@ function failure(
     : [];
 }
 
-function written(change: Partial<Pick<Outgoing, "to" | "text">>): Action {
+function typed(change: Partial<Pick<Outgoing, "to" | "text">>): Action {
   return { type: "write", change };
 }
 
@@ -800,24 +810,78 @@ function replyOnCtrlEnter(
 
 /** What a session sent: its words, if any, and its files. */
 function content(
+  state: State,
   { text, files }: Pick<Item, "text" | "files">,
 ): View<Action>[] {
   return [
-    ...(text === "" ? [] : [h("p", { class: "text" }, text)]),
-    ...(files.length === 0
-      ? []
-      : [h("p", { class: "files" }, files.map(fileLink))]),
+    ...(text === "" ? [] : [written(text)]),
+    ...(files.length === 0 ? [] : [
+      h(
+        "div",
+        { class: "files" },
+        files.map((file) => fileOf(state, file)),
+      ),
+    ]),
   ];
 }
 
-function fileLink({ name, url, kind }: FileLink): View<Action> {
+/** A picture in a link to it; a text file opens to show it here. */
+function fileOf(state: State, file: FileLink): View<Action> {
+  const { name, url, kind } = file;
+  if (kind === "picture") {
+    return h(
+      "p",
+      { key: url },
+      h(
+        "a",
+        { href: url, target: "_blank" },
+        h("img", { loading: "lazy", src: url, alt: name }),
+        name,
+      ),
+    );
+  }
+  const { open, content } = shownFile(state, url);
   return h(
-    "a",
-    { href: url, target: "_blank" },
-    kind === "picture"
-      ? h("img", { loading: "lazy", src: url, alt: name })
-      : null,
-    name,
+    "details",
+    {
+      key: url,
+      class: "file",
+      open,
+      on: {
+        toggle: ({ currentTarget }) => ({
+          type: "showFile",
+          url,
+          open: currentTarget.open,
+        }),
+      },
+    },
+    h("summary", {}, name),
+    open ? [fileContent(name, content), fileLink(url)] : null,
+  );
+}
+
+function fileContent(name: string, content: FileContent): View<Action> {
+  switch (content.state) {
+    case "loading":
+      return h("p", { class: "empty" }, "Loading…");
+    case "failed":
+      return h("p", { class: "error" }, content.error);
+    case "loaded":
+      return isMarkdown(name)
+        ? h("div", { class: "text markdown" }, markdown(content.text))
+        : h("pre", { class: "file-text" }, content.text);
+  }
+}
+
+function isMarkdown(name: string): boolean {
+  return /\.(md|markdown)$/i.test(name);
+}
+
+function fileLink(url: string): View<Action> {
+  return h(
+    "p",
+    {},
+    h("a", { href: url, target: "_blank" }, "Open it in a new tab"),
   );
 }
 
@@ -916,12 +980,13 @@ function messages(state: State, { messages }: Data): View<Action> {
     unsent(state, ["messages"], "message"),
     messages.length === 0
       ? h("p", { class: "empty" }, "No messages yet.")
-      : h("ul", {}, messages.map((m) => message(m, workOn(state, m.id)))),
+      : h("ul", {}, messages.map((m) => message(state, m))),
   );
 }
 
-function message(message: Message, work: Work): View<Action> {
+function message(state: State, message: Message): View<Action> {
   const { id, from, proven, to, at, taken, open, reply } = message;
+  const work = workOn(state, id);
   return h(
     "li",
     { key: id },
@@ -931,7 +996,7 @@ function message(message: Message, work: Work): View<Action> {
       byline([...sender(party(from), proven), ` to ${party(to)}`], at),
       taken ? null : h("p", { class: "untaken" }, "Not taken yet"),
     ),
-    h("div", { id: `item-${id}`, class: "content" }, content(message)),
+    h("div", { id: `item-${id}`, class: "content" }, content(state, message)),
     reply && messageReply(reply),
     open
       ? answerBox(id, "Answer it yourself (optional)", [ANSWER], work)
@@ -946,7 +1011,7 @@ function messageReply(
     "div",
     { class: "quote" },
     byline(sender(party(from), proven), at),
-    h("p", { class: "text" }, text),
+    written(text),
   );
 }
 
@@ -955,23 +1020,23 @@ function party(name: string | null): string {
   return name === null ? "You" : `repo ${name}`;
 }
 
-function history({ history }: Data): View<Action> {
+function history(state: State, { history }: Data): View<Action> {
   return h(
     "section",
     { key: "history", class: "history", "aria-labelledby": "history" },
     h("h2", { id: "history" }, "History"),
     history.length === 0
       ? h("p", { class: "empty" }, "Nothing has happened yet.")
-      : h("ul", {}, history.map(historyEntry)),
+      : h("ul", {}, history.map((entry) => historyEntry(state, entry))),
   );
 }
 
-function historyEntry(entry: HistoryEntry): View<Action> {
+function historyEntry(state: State, entry: HistoryEntry): View<Action> {
   return h(
     "li",
     { key: entry.id },
     byline(entry.session, entry.at),
-    content(entry),
+    content(state, entry),
     outcome(entry),
   );
 }
@@ -979,10 +1044,10 @@ function historyEntry(entry: HistoryEntry): View<Action> {
 function outcome({ kind, reply }: HistoryEntry): View<Action> | null {
   if (reply !== null) {
     return h(
-      "p",
-      { class: "text quote" },
-      h("span", { class: "reply-label" }, "You: "),
-      reply,
+      "div",
+      { class: "quote" },
+      h("p", { class: "reply-label" }, "You:"),
+      written(reply),
     );
   }
   return kind === "document" ? h("p", { class: "quote" }, "Read") : null;
