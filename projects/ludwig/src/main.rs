@@ -1,9 +1,11 @@
 mod doors;
 mod files;
+mod guide;
 mod inbox;
 mod paths;
 mod patience;
 mod quote;
+mod seen;
 mod serve;
 mod sessions;
 mod talk;
@@ -18,6 +20,7 @@ use hicli::{App, Arg, app, command};
 use issue::{DirFiles, Issue, Shelf, Status};
 use paths::Paths;
 // Globs, because each command brings a hidden companion that `app!` needs.
+use guide::*;
 use inbox::*;
 use serve::*;
 use sessions::*;
@@ -55,7 +58,7 @@ fn render(issues: &[Issue], include_done: bool) -> String {
 }
 
 fn app() -> App<(), Ctx> {
-    app! { globals: pure(()), commands: [say, ask, show, blocked, unblocked, answer, inbox, reply, start, join, stop, serve, issues] }
+    app! { globals: pure(()), commands: [guide, say, doing, ask, show, blocked, unblocked, answer, inbox, reply, start, join, stop, serve, issues] }
         .about("ludwig: coordinate Claude Code work across repos")
         .version(env!("CARGO_PKG_VERSION"))
 }
@@ -91,6 +94,12 @@ mod tests {
     #[test]
     fn the_command_line_parses() {
         assert!(app().parse(cli! { issues }).is_ok());
+        assert!(app().parse(cli! { guide --session a }).is_ok());
+        assert!(
+            app()
+                .parse(cli! { doing --session a "Writing the guide" })
+                .is_ok()
+        );
         assert!(app().parse(cli! { issues --all }).is_ok());
         assert!(app().parse(cli! { serve --port 6000 }).is_ok());
         assert!(app().parse(cli! { answer --session a 3 --no-wait }).is_ok());

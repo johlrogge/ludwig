@@ -8,6 +8,7 @@ pub struct Paths {
     home: Option<PathBuf>,
     config: Option<PathBuf>,
     data: Option<PathBuf>,
+    state: Option<PathBuf>,
     runtime: Option<PathBuf>,
 }
 
@@ -18,6 +19,11 @@ pub enum PathError {
     Data,
     #[error("set XDG_RUNTIME_DIR to an absolute path: the daemon's socket is there")]
     Runtime,
+    #[error(
+        "set XDG_STATE_HOME or HOME to an absolute path: the version of the guide that a \
+         session read is kept there"
+    )]
+    State,
     #[error("set XDG_CONFIG_HOME or HOME to an absolute path: the list of repos is there")]
     Config,
 }
@@ -30,6 +36,7 @@ impl Paths {
         let in_home = |sub: &str| home.as_ref().map(|home| home.join(sub));
         Self {
             data: dir("XDG_DATA_HOME").or_else(|| in_home(".local/share")),
+            state: dir("XDG_STATE_HOME").or_else(|| in_home(".local/state")),
             config: dir("XDG_CONFIG_HOME").or_else(|| in_home(".config")),
             runtime: dir("XDG_RUNTIME_DIR"),
             home,
@@ -39,6 +46,13 @@ impl Paths {
     pub fn data_dir(&self) -> Result<PathBuf, PathError> {
         let data = self.data.as_ref().ok_or(PathError::Data)?;
         Ok(data.join("ludwig"))
+    }
+
+    /// What the commands of a session keep for it, in the session's own home: never the
+    /// daemon's data.
+    pub fn state_dir(&self) -> Result<PathBuf, PathError> {
+        let state = self.state.as_ref().ok_or(PathError::State)?;
+        Ok(state.join("ludwig"))
     }
 
     pub fn socket_address(&self) -> Result<String, PathError> {
@@ -124,5 +138,10 @@ mod tests {
         assert_eq!(paths(&[]).data_dir(), Err(PathError::Data));
         assert_eq!(paths(&[]).socket_address(), Err(PathError::Runtime));
         assert_eq!(paths(&[]).repos_file(), Err(PathError::Config));
+        assert_eq!(paths(&[]).state_dir(), Err(PathError::State));
+        let home = paths(&[("HOME", "/home/j")]).state_dir();
+        assert_eq!(home, Ok("/home/j/.local/state/ludwig".into()));
+        let state = paths(&[("HOME", "/home/j"), ("XDG_STATE_HOME", "/state")]).state_dir();
+        assert_eq!(state, Ok("/state/ludwig".into()));
     }
 }

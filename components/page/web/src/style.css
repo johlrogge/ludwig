@@ -177,6 +177,7 @@ h2 {
 .join,
 .count,
 .untaken,
+.taken,
 label {
   font-size: 0.8125rem;
 }
@@ -591,10 +592,12 @@ li {
 }
 
 .heard,
+.now,
 .ssh {
   font-size: 0.8125rem;
 }
 
+.now,
 .ssh {
   overflow-wrap: anywhere;
 }

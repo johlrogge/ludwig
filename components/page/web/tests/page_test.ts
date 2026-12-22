@@ -156,12 +156,14 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ],
     [
       "repo mdma (not verified) to repo ludwig 21 Dec 12:09",
+      "Taken by repo ludwig",
       "Which version runs?",
       "repo ludwig 21 Dec 12:11",
       "0.1.0",
     ],
     [
       "repo ludwig to repo mdma 21 Dec 12:08",
+      "Taken by repo mdma",
       "Can you use this view?",
       "view.ts",
     ],
@@ -1009,6 +1011,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
         "ludwig",
         "Waits for an answer. Last heard from 21 Dec 12:11",
+        "now: Writing the probe (0m ago)",
         "Waiting for you: 2",
         "BLOCKED: The sandbox has no network, so the probe can't run",
         "#13 Overview of decks and cards",
@@ -1326,6 +1329,25 @@ Deno.test("a deck asking for an answer says so even while it listens", () => {
     headline({ session: "runs", listening: true, lastSeen: "12:30" }),
     "Listens for messages. Last heard from 12:30",
   );
+});
+
+Deno.test("what a session does is a line of text, marked if only it says so", () => {
+  const line = (doing: Deck["doing"]) => {
+    const { root } = open(arrived(withDeck({ blocked: null, doing })));
+    const deck = section(root, "overview").all("section")[0]!;
+    const now = deck.all("p").find((p) => p.getAttribute("class") === "now");
+    return now && [texts([now])[0], now.all("b").length];
+  };
+  const text = "Writing <b>the</b> guide";
+  assert.deepEqual(line({ text, minutes: 12, proven: true }), [
+    "now: Writing <b>the</b> guide (12m ago)",
+    0,
+  ]);
+  assert.deepEqual(line({ text: "Testing", minutes: 0, proven: false }), [
+    "now: Testing (0m ago) (not verified)",
+    0,
+  ]);
+  assert.equal(line(null), undefined);
 });
 
 Deno.test("without decks there is no overview", () => {

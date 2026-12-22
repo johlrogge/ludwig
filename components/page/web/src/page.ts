@@ -6,6 +6,7 @@ import type {
   Card,
   Color,
   Deck,
+  Doing,
   FileLink,
   HeldUp,
   HistoryEntry,
@@ -162,7 +163,7 @@ function overview(state: State, { decks }: Data): View<Action>[] {
 
 /** Ids come from the position: a repo's name may have spaces, which split a reference. */
 function deckOf(state: State, deck: Deck, position: number): View<Action> {
-  const { repo, color, forYou, untaken, blocked, ssh } = deck;
+  const { repo, color, forYou, untaken, blocked, doing, ssh } = deck;
   const id = `deck-${position}`;
   return h(
     "section",
@@ -180,6 +181,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
       ),
       h("p", { id, class: "repo named" }, repo),
       h("p", { class: "heard" }, headline(deck)),
+      doing === null ? null : nowLine(doing),
       ssh.length === 0
         ? null
         : h("p", { class: "ssh" }, `Reaches by SSH: ${ssh.join(", ")}`),
@@ -209,6 +211,16 @@ function blockedLine(
     h("span", { class: "flag" }, "BLOCKED"),
     proven ? null : h("span", { class: "claimed" }, " (not verified)"),
     `${about}: ${reason}`,
+  );
+}
+
+/** What a session does now; its text, never markup. */
+function nowLine({ text, minutes, proven }: Doing): View<Action> {
+  return h(
+    "p",
+    { class: "now" },
+    `now: ${text} (${minutes}m ago)`,
+    proven ? null : h("span", { class: "claimed" }, " (not verified)"),
   );
 }
 
@@ -1082,7 +1094,9 @@ function message(state: State, message: Message): View<Action> {
       "div",
       { class: "sent" },
       byline([...sender(named(party(from)), proven), ` to ${party(to)}`], at),
-      taken ? null : h("p", { class: "untaken" }, "Not taken yet"),
+      taken
+        ? h("p", { class: "taken" }, `Taken by ${party(to)}`)
+        : h("p", { class: "untaken" }, "Not taken yet"),
     ),
     h("div", { id: `item-${id}`, class: "content" }, content(state, message)),
     reply && messageReply(reply),

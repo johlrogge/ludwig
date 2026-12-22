@@ -269,11 +269,26 @@ export interface Deck {
    */
   readonly blocked: Blocked | null;
   /**
+   * What a session of it said it does now, with `ludwig doing`; the latest if several did.
+   * Until that session says a status, is blocked, or ends; null if none did. Never stored.
+   */
+  readonly doing: Doing | null;
+  /**
    * The hosts that its session may reach by SSH, as `user@name`, through an ssh agent
    * that has the key. Empty if none. Never the key or its id.
    */
   readonly ssh: readonly string[];
   readonly issues: Issues;
+}
+
+/** What a session does now. */
+export interface Doing {
+  /** As its session wrote it: one line of text, never markup. */
+  readonly text: string;
+  /** How many whole minutes ago it was said. */
+  readonly minutes: number;
+  /** Whether it is proven that a session of the repo said it, as for `Blocked`. */
+  readonly proven: boolean;
 }
 
 /** Why a repo can't go on. */

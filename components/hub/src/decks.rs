@@ -14,8 +14,9 @@ use serde::Serialize;
 use crate::calls::Calls;
 use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
+use crate::progress::{self, Progress, UNHEARD};
 use crate::runs::{Runs, Stale};
-use crate::sessions::Activities;
+use crate::sessions::{Activities, Activity};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +38,9 @@ pub struct Deck {
     /// What a session of it said it can't go on with, until one goes on or says a status,
     /// or the run that the session was of ends.
     pub blocked: Option<Blocked>,
+    /// What a session of it said it does now, the latest if several did; until that session
+    /// says a status, is blocked, or ends.
+    pub doing: Option<NowDoing>,
     /// The hosts that its session may reach by SSH, as `user@name`. Never the key.
     pub ssh: Vec<String>,
     pub issues: Issues,
@@ -51,6 +55,16 @@ pub struct Blocked {
     pub issue: Option<IssueNumber>,
     /// Whether it is proven that a session of the repo said it: it came through the socket
     /// that only that repo's session has.
+    pub proven: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NowDoing {
+    pub text: String,
+    /// How many whole minutes ago it was said.
+    pub minutes: i64,
+    /// Whether it is proven that a session of the repo said it.
     pub proven: bool,
 }
 
@@ -137,6 +151,7 @@ pub struct Sources<'a> {
     pub activities: &'a Activities,
     pub shelves: &'a Shelves,
     pub calls: &'a Calls,
+    pub progress: &'a Progress,
     pub now: DateTime<Utc>,
 }
 
@@ -145,6 +160,36 @@ impl Sources<'_> {
     pub fn block_of(&self, repo: &RepoName) -> Option<&bus::Block> {
         let block = self.bus.block_of(repo);
         block.filter(|block| !self.runs.ended_after(repo, block.at))
+    }
+
+    /// Whether a session goes on with what it said it does: not once Claude Code shows it
+    /// idle at a look that began after it said it, or ended, or its run ended after it said
+    /// it; and not after [`UNHEARD`] without a word from it, unless it is proven.
+    pub fn goes_on(&self, (repo, id): &progress::Key, said: &progress::Said) -> bool {
+        let activity = self.activities.activity(id, self.bus, self.runs);
+        let idle = self
+            .activities
+            .idle_since(id)
+            .is_some_and(|at| at > said.at);
+        let heard = [
+            Some(said.at),
+            self.bus.last_seen(id),
+            self.progress.polled(&(repo.clone(), id.clone())),
+        ];
+        let heard = heard.into_iter().flatten().max().unwrap_or(said.at);
+        let unheard = !said.proven && self.now - heard > UNHEARD;
+        activity != Activity::Ended && !idle && !unheard && !self.runs.ended_after(repo, said.at)
+    }
+
+    /// What a session of the repo does now.
+    fn doing_of(&self, repo: &RepoName) -> Option<NowDoing> {
+        let goes_on = |key: &_, said: &_| self.goes_on(key, said);
+        let said = self.progress.of(repo, goes_on)?;
+        Some(NowDoing {
+            text: said.text.clone(),
+            minutes: (self.now - said.at).num_minutes().max(0),
+            proven: said.proven,
+        })
     }
 }
 
@@ -203,6 +248,7 @@ where
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),
         for_you: threads.for_you,
         untaken: threads.untaken,
+        doing: sources.doing_of(repo),
         ssh: ssh_hosts(sources, repo),
         blocked: block.map(|block| Blocked {
             reason: block.reason.clone(),
