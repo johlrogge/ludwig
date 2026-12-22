@@ -205,9 +205,13 @@ async fn only_this_page(State(guard): State<Guard>, request: Request, next: Next
 /// Only a paired device gets anything but the pairing page: by the key in its cookie,
 /// which every answer renews. A browser that loads a page without one is sent to pairing.
 async fn only_paired(State(hub): State<Hub>, mut request: Request, next: Next) -> Response {
+    // Exactly these, as they are written: no other method, and no other spelling of them.
     let path = request.uri().path();
-    let pairing =
-        PAIRING_ASSETS.contains(&path) && (*request.method() == Method::GET || path == "/pair");
+    let pairing = match *request.method() {
+        Method::GET => PAIRING_ASSETS.contains(&path),
+        Method::POST => path == "/pair",
+        _ => false,
+    };
     if pairing {
         return next.run(request).await;
     }
@@ -386,6 +390,22 @@ struct PairingResponse {
     code: String,
     url: String,
     fingerprint: String,
+    /// The QR code of `url`, a row a string, `1` for a dark module and `0` for a light one.
+    qr: Vec<String>,
+}
+
+/// The modules of the QR code of `text`, a row a string.
+fn qr_of(text: &str) -> Result<Vec<String>, qrcode::types::QrError> {
+    let code = qrcode::QrCode::new(text)?;
+    let dark = |color: &qrcode::Color| match color {
+        qrcode::Color::Dark => '1',
+        qrcode::Color::Light => '0',
+    };
+    let colors = code.to_colors();
+    Ok(colors
+        .chunks(code.width())
+        .map(|row| row.iter().map(dark).collect())
+        .collect())
 }
 
 #[derive(Serialize)]
@@ -403,11 +423,16 @@ async fn pairing(State(hub): State<Hub>, network: Arc<Option<Network>>) -> Respo
     };
     let code = hub.pairing_code().to_string();
     let url = format!("{}#{code}", network.pair_url);
+    let qr = match qr_of(&url) {
+        Ok(qr) => qr,
+        Err(e) => return failure(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
     let fingerprint = network.fingerprint.clone();
     Json(PairingResponse {
         code,
         url,
         fingerprint,
+        qr,
     })
     .into_response()
 }

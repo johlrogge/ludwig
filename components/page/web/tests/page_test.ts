@@ -1410,10 +1410,24 @@ Deno.test("a device is paired on this computer, and revoked from either door", (
     code: "AAAQEAYE",
     url: "https://host.local:5840/pair#AAAQEAYE",
     fingerprint: "AB:CD",
+    qr: ["101", "010", "111"],
   };
   dispatch({ type: "pairing", pairing: { state: "shown", invite } });
   const shown = devices().text;
-  for (const part of Object.values(invite)) assert.ok(shown.includes(part));
+  for (const part of [invite.code, invite.url, invite.fingerprint]) {
+    assert.ok(shown.includes(part));
+  }
+  const qr = devices().all("div").find((d) =>
+    d.getAttribute("class") === "qr"
+  )!;
+  assert.deepEqual(
+    qr.children.map((row) =>
+      (row as FakeElement).children.map((m) =>
+        (m as FakeElement).getAttribute("class") === "dark" ? "1" : "0"
+      ).join("")
+    ),
+    invite.qr,
+  );
   const link = devices().all("a")[0]!;
   assert.equal(link.getAttribute("href"), "/ca.crt");
   assert.match(shown, /iPhone.*Android/);
@@ -1433,10 +1447,14 @@ Deno.test("a device is paired on this computer, and revoked from either door", (
     request: { path: "/revoke", body: { device: 2 } },
   });
   assert.ok(isDisabled(button(devices(), "Sending…")));
-  dispatch({ type: "failed", item: { device: 2 }, error: "Disk full" });
+  dispatch({
+    type: "failed",
+    item: { tracked: "revoke 2" },
+    error: "Disk full",
+  });
   assert.match(devices().text, /Disk full/);
   button(devices(), "Revoke").fire("click");
-  dispatch({ type: "sent", item: { device: 2 } });
+  dispatch({ type: "sent", item: { tracked: "revoke 2" } });
   dispatch(arrived({ ...sample, devices: [] }));
   assert.match(devices().text, /No device is paired\./);
 });

@@ -226,6 +226,7 @@ Deno.test("a pairing code comes back, or why there is none", async () => {
     code: "AAAQEAYE",
     url: "https://host.local:5840/pair#AAAQEAYE",
     fingerprint: "AB:CD",
+    qr: ["1"],
   };
   const pairing = (response: Response | null) =>
     new Promise<Action>((resolve) =>

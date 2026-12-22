@@ -793,3 +793,25 @@ pre {
 .pair :is(input, .acts) {
   margin-bottom: 0.75rem;
 }
+
+/* Dark on light whatever the theme, with the light margin that a reader needs. */
+.qr {
+  display: inline-block;
+  padding: 1rem;
+  margin-bottom: 0.5rem;
+  background: #fff;
+  line-height: 0;
+}
+
+.qr > div {
+  display: flex;
+}
+
+.qr span {
+  width: 0.25rem;
+  height: 0.25rem;
+}
+
+.qr .dark {
+  background: #000;
+}

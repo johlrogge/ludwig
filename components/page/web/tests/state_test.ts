@@ -9,6 +9,7 @@ import {
   isOpened,
   NO_DRAFTS,
   type Request,
+  revokingOf,
   type RunAct,
   runWorkOn,
   shownFile,
@@ -864,4 +865,35 @@ Deno.test("a file that was never opened takes no content", () => {
     content: { state: "loaded", text: "unasked" },
   });
   assert.equal(state.files.size, 0);
+});
+
+Deno.test("a revoke's progress is kept by its subject until the view no longer lists it", () => {
+  const listed = after({ type: "view", view: sample });
+  const stale = update(listed, {
+    type: "sent",
+    item: { tracked: "revoke 2" },
+  });
+  assert.equal(stale.state, listed, "nothing was asked");
+  const asked = update(listed, { type: "revoke", device: 2 });
+  assert.deepEqual(revokingOf(asked.state, 2), { phase: "sending" });
+  assert.deepEqual(
+    update(asked.state, { type: "revoke", device: 2 }).effects,
+    [],
+  );
+  const failed = update(asked.state, {
+    type: "failed",
+    item: { tracked: "revoke 2" },
+    error: "Disk full",
+  }).state;
+  assert.deepEqual(revokingOf(failed, 2), {
+    phase: "failed",
+    error: "Disk full",
+  });
+  const sent = update(
+    update(failed, { type: "revoke", device: 2 }).state,
+    { type: "sent", item: { tracked: "revoke 2" } },
+  ).state;
+  assert.deepEqual(revokingOf(sent, 2), { phase: "sent" });
+  const gone = update(sent, { type: "view", view: { ...sample, devices: [] } });
+  assert.equal(revokingOf(gone.state, 2), null);
 });

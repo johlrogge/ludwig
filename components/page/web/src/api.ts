@@ -25,7 +25,8 @@
 //                later answer renews. 400 for a wrong code or a bad name, 410 when the code
 //                has expired, was used, or was tried 5 times wrongly.
 // POST /pairing  `{}`, on this computer only: a new code for one device, for 5 minutes, as
-//                PairingResponse (200); the code before it is dead. 409 if the page isn't
+//                PairingResponse (200), with the QR code of its link; the code before it is
+//                dead. Never in the view. 409 if the page isn't
 //                on the network; 403 on the network door.
 //
 // The rest take JSON and answer 204 when recorded; otherwise 400, 403, 404, 409 (the
@@ -107,6 +108,11 @@ export interface PairingResponse {
   readonly url: string;
   /** The SHA-256 of the certificate authority, as the device shows it when installing. */
   readonly fingerprint: string;
+  /**
+   * The QR code of `url`: a row a string, all as long as there are rows, "1" for a dark
+   * module and "0" for a light one. Drawn with a light margin of 4 modules around it.
+   */
+  readonly qr: readonly string[];
 }
 
 export interface PairRequest {

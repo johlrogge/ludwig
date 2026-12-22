@@ -791,15 +791,16 @@ function pairing(pairing: Pairing): View<Action>[] {
         h("div", { class: "acts" }, ask("Pair a device")),
       ];
     case "shown": {
-      const { code, url, fingerprint } = pairing.invite;
+      const { code, url, fingerprint, qr } = pairing.invite;
       return [
         h(
           "div",
           { class: "pairing", role: "group", "aria-label": "Pair a device" },
+          qrOf(qr),
           h(
             "p",
             {},
-            "On the device, open ",
+            "On the device, scan this or open ",
             h("span", { class: "command" }, url),
           ),
           h(
@@ -832,6 +833,22 @@ function pairing(pairing: Pairing): View<Action>[] {
       ];
     }
   }
+}
+
+/**
+ * A QR code as rows of modules. utsikt's SVG tags have no `rect` or `viewBox` yet, so the
+ * modules are boxes that the style sheet draws.
+ */
+function qrOf(rows: readonly string[]): View<Action> {
+  const module = (dark: boolean, x: number) =>
+    h("span", { key: x, class: dark ? "dark" : "light" });
+  return h(
+    "div",
+    { key: "qr", class: "qr", "aria-label": "QR code of the link below" },
+    rows.map((row, y) =>
+      h("div", { key: y }, [...row].map((m, x) => module(m === "1", x)))
+    ),
+  );
 }
 
 function deviceOf(state: State, { id, name, pairedAt }: Device): View<Action> {

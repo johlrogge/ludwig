@@ -656,6 +656,31 @@ async fn a_device_pairs_with_the_code_from_this_computer() {
         format!("https://host.local:5840/pair#{code}")
     );
     assert_eq!(pairing["fingerprint"], "AB:CD");
+    let rows: Vec<&str> = pairing["qr"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row.as_str().unwrap())
+        .collect();
+    let size = rows.len();
+    assert!(
+        size >= 21 && (size - 17).is_multiple_of(4),
+        "a QR code's size: {size}"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.len() == size && row.bytes().all(|b| b == b'0' || b == b'1'))
+    );
+    // The finder pattern in its corners: a dark ring, a light one, and a dark core.
+    let finder = [
+        "1111111", "1000001", "1011101", "1011101", "1011101", "1000001", "1111111",
+    ];
+    for (row, pattern) in rows.iter().zip(finder) {
+        assert!(row.starts_with(pattern) && row.ends_with(pattern), "{row}");
+    }
+    assert_eq!(qr_of(pairing["url"].as_str().unwrap()).unwrap(), rows);
+    let view = serde_json::to_string(&**hub.subscribe().unwrap().borrow()).unwrap();
+    assert!(!view.contains(&code) && !view.contains(rows[8]));
 
     let pair = |code: &str, name: &str| format!(r#"{{"code":"{code}","name":"{name}"}}"#);
     let wrong = on_lan(&hub, lan_post("/pair"), &pair("AAAAAAAA", "Phone")).await;
@@ -723,6 +748,35 @@ async fn nothing_but_pairing_without_a_paired_device() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(String::from_utf8_lossy(&body).contains("url=/pair"));
 
+    let variants = [
+        Request::head("/pair"),
+        Request::head("/"),
+        Request::head("/pair.js"),
+        Request::options("/pair"),
+        Request::options("/"),
+        Request::put("/pair"),
+        Request::delete("/pair"),
+        Request::get("/pair/"),
+        Request::get("/pair.js/"),
+        Request::get("//pair"),
+        Request::get("/p%61ir"),
+        Request::get("/%70air"),
+        Request::get("/pair%2Ejs"),
+        Request::get("/vendor/..%2Fpair"),
+        Request::get("/pair;x"),
+        Request::post("/pair/"),
+        Request::post("/p%61ir"),
+        Request::post("/pairing"),
+    ];
+    for request in variants {
+        let request = request
+            .header(HOST, HOST_LAN)
+            .header(ORIGIN, ORIGIN_LAN)
+            .header(CONTENT_TYPE, "application/json");
+        let shown = format!("{request:?}");
+        let response = on_lan(&hub, request, "{}").await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{shown}");
+    }
     let response = on_lan(&hub, lan_get("/pair"), "").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
