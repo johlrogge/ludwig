@@ -7,11 +7,12 @@ use std::time::Duration;
 
 use bus::{Ask, Door, MessageId, Options, Refusal, RepoName, Speaker};
 use chrono::{Local, Utc};
+use errand::BoxedErrands;
 use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
-use ipc::{Call, Command, Reply, Request, Responder, RunNow, Sent, Server};
+use ipc::{Call, Command, Listed, ListedArg, Reply, Request, Responder, RunNow, Sent, Server};
 use issue::DirFiles;
 use repos::{NameError, Private};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
@@ -91,6 +92,9 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         DirFiles,
         problems,
     )?;
+    // The commands that sessions ask for run in a box of their own, never in theirs.
+    let errands = BoxedErrands::new(Tools::find(&path));
+    let hub = hub.with_errands(errands, secrets(ctx, &path)?, hub::on_a_thread);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -187,13 +191,10 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
     let home = ctx.paths.home();
     // What a session may never get: Ludwig's data, with the homes in it, and its settings.
     let settings = file.parent().unwrap_or(&file).to_owned();
-    let own = [
-        ctx.paths.data_dir()?,
-        settings.clone(),
-        ctx.paths.runtime_dir()?,
-    ];
+    let data = ctx.paths.data_dir()?;
+    let own = [data.clone(), settings.clone(), ctx.paths.runtime_dir()?];
     let private = Private::new(home, own);
-    let (repos, mut problems) = match repos::read(&file, home, &private) {
+    let (repos, mut problems) = match repos::read(&file, home, &private, path, &data) {
         Ok(list) => {
             let problems = list.problems.iter().map(|bad| in_file(bad.to_string()));
             (list.repos, problems.collect())
@@ -205,15 +206,21 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
     let home = home.map(Path::to_owned);
     let sandboxes = Sandboxes::new(Tools::find(path), private, home, beside);
     let instance = ctx.paths.instance()?;
-    // Read by the daemon alone, and never by a session.
-    let tokens = settings.join("tokens");
-    let secrets = Box::new(Bws::find(path, tokens, instance.bws()));
+    let secrets = Box::new(secrets(ctx, path)?);
     let units = SystemdUnits::new(Programs::find(path), instance, sandboxes, secrets)?;
     if !repos.is_empty() {
         problems.extend(units.problem());
     }
     let runner = Runner::new(repos, units).joined_with(ludwig);
     Ok((runner, problems))
+}
+
+/// Where the repos' secrets come from: each repo's token is read by the daemon alone, and
+/// never by a session.
+fn secrets(ctx: &Ctx, path: &OsStr) -> Result<Bws, Box<dyn Error>> {
+    let file = ctx.paths.repos_file()?;
+    let tokens = file.parent().unwrap_or(&file).join("tokens");
+    Ok(Bws::find(path, tokens, ctx.paths.instance()?.bws()))
 }
 
 /// The doors go by what runs, and close when this ends.
@@ -392,7 +399,32 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
             sequence,
             missed,
         } => done(hub.told(speaker, reported, sequence, missed)?),
+        Request::Run { name, values } => Reply::RunStarted(hub.run(speaker, &name, values)?),
+        Request::RunResult(id) => Reply::RunResult(hub.run_result(speaker, id)?),
+        Request::Commands => Reply::Commands(listed(hub.commands_of(speaker)?)),
     })
+}
+
+/// The commands as a session sees them: never their secrets, nor where they go.
+fn listed(commands: Vec<(repos::CommandName, repos::Command)>) -> Vec<Listed> {
+    let arg = |arg: &repos::Arg| match arg {
+        repos::Arg::Fixed(fixed) => ListedArg::Fixed(fixed.clone()),
+        repos::Arg::Slot {
+            label,
+            kind: repos::SlotKind::Number,
+        } => ListedArg::Number(label.clone()),
+        repos::Arg::Slot {
+            kind: repos::SlotKind::Choice(choices),
+            ..
+        } => ListedArg::Choice(choices.clone()),
+    };
+    let listed = |(name, command): (repos::CommandName, repos::Command)| Listed {
+        name: name.to_string(),
+        program: command.program().display().to_string(),
+        args: command.args().iter().map(arg).collect(),
+        standing: command.standing(),
+    };
+    commands.into_iter().map(listed).collect()
 }
 
 fn obey(hub: &Hub, command: Command) -> Result<Reply, HubError> {
@@ -400,6 +432,7 @@ fn obey(hub: &Hub, command: Command) -> Result<Reply, HubError> {
         Command::Start { repo, conversation } => done(hub.start(&repo, conversation)?),
         Command::Stop { repo, run } => done(hub.stop(&repo, &run)?),
         Command::Run(repo) => Reply::Run(run_now(hub.run_of(&repo))?),
+        Command::RunAnswer { id, run } => done(hub.answer_run(id, run)?),
     })
 }
 
@@ -600,6 +633,93 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_runs_its_commands_through_its_own_door_and_only_the_operator_answers() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let name: bus::RepoName = "mdma".parse().unwrap();
+        let (secret, env) = ("key-1".parse().unwrap(), "GH_TOKEN".parse().unwrap());
+        let limit = Duration::from_secs(60);
+        let args = vec![repos::Arg::Fixed("status".into())];
+        let ci = repos::Command::for_tests("/usr/bin/gh", args, secret, env, false, limit);
+        let repo = Repo {
+            name: name.clone(),
+            dir: "/projects/mdma".into(),
+            read: vec![],
+            memory: Bytes::gb(8),
+            ssh: vec![],
+            color: None,
+            commands: [("ci".parse().unwrap(), ci)].into(),
+        };
+        let secrets = secrets::MemorySecrets::default().with(
+            &name,
+            &"key-1".parse().unwrap(),
+            b"s3cr3t-token",
+        );
+        let errands = errand::MemoryErrands::default().then(Ok((0, b"green".to_vec())));
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(vec![repo], MemoryUnits::new(now)),
+            no_sessions(),
+            MemoryFiles::default(),
+            vec![],
+        )
+        .unwrap()
+        .with_errands(errands, secrets, |job| job());
+        let sender = Sender {
+            id: "session-m".parse().unwrap(),
+            dir: "/projects/mdma".into(),
+            repo: name.clone(),
+        };
+        let own = Door::Of(name.clone());
+        let run = || Request::Run {
+            name: "ci".into(),
+            values: vec![],
+        };
+        let id = "1".parse().unwrap();
+        let Reply::Refused(why) = reply(&hub, &Door::Shared, call(&sender, run())) else {
+            panic!("a run through the shared socket was taken");
+        };
+        assert!(why.contains("only its repo has"), "{why}");
+        assert_eq!(
+            reply(&hub, &own, call(&sender, run())),
+            Reply::RunStarted(id)
+        );
+        let result = || reply(&hub, &own, call(&sender, Request::RunResult(id)));
+        assert_eq!(result(), Reply::RunResult(bus::RunResult::Open));
+        let listed = Listed {
+            name: "ci".into(),
+            program: "/usr/bin/gh".into(),
+            args: vec![ListedArg::Fixed("status".into())],
+            standing: false,
+        };
+        let commands = reply(&hub, &own, call(&sender, Request::Commands));
+        assert_eq!(commands, Reply::Commands(vec![listed]));
+        let Reply::Refused(why) = reply(&hub, &Door::Shared, call(&sender, Request::Commands))
+        else {
+            panic!("the commands were listed through the shared socket");
+        };
+        assert!(why.contains("only its repo has"), "{why}");
+
+        let answer = Call::Operator(Command::RunAnswer { id, run: true });
+        assert_eq!(
+            reply(&hub, &own, answer.clone()),
+            refused(
+                "only the operator starts, stops and looks at sessions, so the repo mdma can't"
+            )
+        );
+        assert_eq!(result(), Reply::RunResult(bus::RunResult::Open));
+        assert_eq!(reply(&hub, &Door::Shared, answer), Reply::Done);
+        let done = bus::RunResult::Done {
+            exit: 0,
+            output: b"green".to_vec(),
+            truncated: false,
+        };
+        assert_eq!(result(), Reply::RunResult(done));
+    }
+
+    #[test]
     fn repos_talk_through_the_hub() {
         let now = || "2026-12-21T11:03:00Z".parse().unwrap();
         let hub = Hub::open(
@@ -687,6 +807,7 @@ mod tests {
             memory: Bytes::gb(8),
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         };
         let hub = Hub::open(
             MemoryLog::default(),
@@ -910,6 +1031,7 @@ mod tests {
             memory: Bytes::gb(8),
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         };
         let (go_on, wait) = channel();
         let units = SlowStart(MemoryUnits::new(now), Mutex::new(wait));

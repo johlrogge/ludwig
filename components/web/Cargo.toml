@@ -23,9 +23,11 @@ tokio-stream.workspace = true
 
 [dev-dependencies]
 chrono.workspace = true
+errand.workspace = true
 fact-log.workspace = true
 file-store.workspace = true
-repos.workspace = true
+repos = { workspace = true, features = ["test-support"] }
+secrets.workspace = true
 sessions.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower = { version = "0.5", features = ["util"] }

@@ -15,6 +15,7 @@ base64 = "0.22"
 bus = { path = "components/bus" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 devices = { path = "components/devices" }
+errand = { path = "components/errand" }
 fact-log = { path = "components/fact_log" }
 file-store = { path = "components/file_store" }
 getrandom = "0.4"

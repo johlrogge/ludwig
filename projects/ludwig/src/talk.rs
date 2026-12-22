@@ -299,9 +299,14 @@ pub fn client(ctx: &Ctx) -> Result<Client, Box<dyn Error>> {
 }
 
 pub fn sender(session: Session) -> Result<Sender, Box<dyn Error>> {
+    sender_of(session.0)
+}
+
+/// The session, in the repo of the directory that it is in.
+pub fn sender_of(id: SessionId) -> Result<Sender, Box<dyn Error>> {
     let dir = std::env::current_dir()?;
     Ok(Sender {
-        id: session.0,
+        id,
         repo: repo_of(&dir)?,
         dir: dir.to_string_lossy().into_owned(),
     })

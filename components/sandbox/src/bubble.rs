@@ -36,12 +36,11 @@ const SOCKET: &str = "ludwig.sock";
 
 const NIX_DAEMON: &str = "/nix/var/nix/daemon-socket";
 
-/// The computer and the operator's account.
+/// The computer and the operator's account, but not their home.
 pub struct Host {
     pub uid: u32,
     pub gid: u32,
     pub user: String,
-    pub home: PathBuf,
     /// Such as `/bin` to `usr/bin`.
     pub links: Vec<(PathBuf, PathBuf)>,
     pub addresses: Addresses,
@@ -130,9 +129,9 @@ impl Seen {
     }
 }
 
-/// Everything up to the command that runs in the sandbox. `devenv` is where that program
-/// is.
-pub fn arguments(seen: &Seen, host: &Host, devenv: &Path) -> Vec<OsString> {
+/// Everything up to the command that runs in the sandbox. `home` is the operator's, where
+/// the session's own is mounted, and `devenv` is where that program is.
+pub fn arguments(seen: &Seen, host: &Host, home: &Path, devenv: &Path) -> Vec<OsString> {
     let mut args = Args(Vec::new());
     let runtime = PathBuf::from(format!("/run/user/{}", host.uid));
     args.add(["--unshare-user", "--unshare-pid", "--unshare-ipc"]);
@@ -176,7 +175,7 @@ pub fn arguments(seen: &Seen, host: &Host, devenv: &Path) -> Vec<OsString> {
         args.bind(Access::Read, dir, inside);
     }
 
-    args.bind(Access::Write, &seen.places.home, &host.home);
+    args.bind(Access::Write, &seen.places.home, home);
     for (dir, access) in seen.mounts() {
         args.bind(access, dir, dir);
     }
@@ -191,7 +190,7 @@ pub fn arguments(seen: &Seen, host: &Host, devenv: &Path) -> Vec<OsString> {
     path.push(":/usr/bin:");
     path.push(&seen.ludwig);
     args.set("PATH", path);
-    args.set("HOME", &host.home);
+    args.set("HOME", home);
     args.set("USER", &host.user);
     args.set("LOGNAME", &host.user);
     args.set("SHELL", "/bin/sh");
@@ -206,6 +205,57 @@ pub fn arguments(seen: &Seen, host: &Host, devenv: &Path) -> Vec<OsString> {
         args.set("SSH_AUTH_SOCK", agent_socket);
     }
     args.add(["--"]);
+    args.0
+}
+
+/// An errand's home and working directory, both empty, in memory, and gone with it.
+pub const ERRAND_HOME: &str = "/home/errand";
+const ERRAND_WORK: &str = "/work";
+
+/// What the shell between pasta and bubblewrap, and bubblewrap itself, put in the
+/// environment of their own accord. bubblewrap sets `PWD` after its last option, so `env`
+/// takes them out, as the last step before the program.
+const NOT_GIVEN: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
+
+/// Everything up to the program of an errand: one run of a command with a secret, outside
+/// every session's sandbox and without the operator's files. It sees the store and the
+/// system's programs, read-only, what [`ETC`] names, and an empty home and working
+/// directory: no repo, nothing of the operator's home, no Nix daemon, runtime directory,
+/// D-Bus or ssh agent.
+///
+/// The environment isn't here, so that no value is in an argument, where every process on
+/// the computer could read it: the box passes on its own, but for [`NOT_GIVEN`].
+pub fn errand_arguments(host: &Host) -> Vec<OsString> {
+    let mut args = Args(Vec::new());
+    args.add(["--unshare-user", "--unshare-pid", "--unshare-ipc"]);
+    args.add(["--unshare-uts", "--unshare-cgroup-try", "--die-with-parent"]);
+    // No terminal to type into, should it get one.
+    args.add(["--new-session"]);
+    args.add(["--uid", &host.uid.to_string()]);
+    args.add(["--gid", &host.gid.to_string()]);
+    args.add(["--cap-drop", "ALL"]);
+    for dir in program::FIXED {
+        args.bind(Access::Read, dir, dir);
+    }
+    for (link, to) in &host.links {
+        args.add([OsString::from("--symlink"), to.into(), link.into()]);
+    }
+    for file in ETC {
+        let file = Path::new("/etc").join(file);
+        args.add([
+            OsString::from("--ro-bind-try"),
+            file.clone().into(),
+            file.into(),
+        ]);
+    }
+    args.add(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    args.add(["--perms", "0700", "--tmpfs", ERRAND_HOME]);
+    args.add(["--perms", "0700", "--tmpfs", ERRAND_WORK]);
+    args.add(["--chdir", ERRAND_WORK]);
+    args.add(["--", "/usr/bin/env"]);
+    for name in NOT_GIVEN {
+        args.add(["-u", name]);
+    }
     args.0
 }
 
@@ -258,11 +308,11 @@ mod tests {
             uid: 7,
             gid: 8,
             user: "n".into(),
-            home: "/home/n".into(),
             links: vec![("/bin".into(), "usr/bin".into())],
             addresses: Addresses::default(),
         };
-        let args = arguments(seen, &host, Path::new("/nix/store/x/bin/devenv"));
+        let devenv = Path::new("/nix/store/x/bin/devenv");
+        let args = arguments(seen, &host, Path::new("/home/n"), devenv);
         args.into_iter().map(|a| a.into_string().unwrap()).collect()
     }
 
@@ -433,5 +483,62 @@ mod tests {
             assert!(told.contains(part), "{part}");
         }
         assert!(!seen(&[]).told().contains("also read"));
+    }
+
+    #[test]
+    fn an_errand_sees_the_store_and_nothing_of_the_operator() {
+        let host = Host {
+            uid: 7,
+            gid: 8,
+            user: "n".into(),
+            links: vec![("/bin".into(), "usr/bin".into())],
+            addresses: Addresses::default(),
+        };
+        let args: Vec<String> = errand_arguments(&host)
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        let (etc, rest): (Vec<_>, Vec<_>) = mounted(&args)
+            .into_iter()
+            .partition(|(_, from, _)| from.starts_with("/etc/"));
+        assert_eq!(etc.len(), ETC.len());
+        assert!(
+            etc.iter()
+                .all(|(how, from, to)| *how == "--ro-bind-try" && from == to)
+        );
+        let expected = [
+            ("--ro-bind", "/nix/store", "/nix/store"),
+            ("--ro-bind", "/usr", "/usr"),
+        ];
+        assert_eq!(
+            rest, expected,
+            "no daemon socket, home, repo or runtime directory"
+        );
+        for empty in [ERRAND_HOME, "/work", "/tmp"] {
+            let at = args.iter().position(|a| a == empty).unwrap();
+            assert_eq!(args[at - 1], "--tmpfs", "{empty}");
+        }
+        assert!(args.windows(2).any(|a| a == ["--chdir", "/work"]));
+        for flag in [
+            "--unshare-user",
+            "--unshare-pid",
+            "--die-with-parent",
+            "--new-session",
+        ] {
+            assert!(args.iter().any(|a| a == flag), "{flag}");
+        }
+        assert!(args.windows(2).any(|a| a == ["--cap-drop", "ALL"]));
+        assert!(!args.iter().any(|a| a == "--setenv" || a == "--clearenv"));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("/run") || a.contains("/home/n"))
+        );
+        let program = args.iter().position(|a| a == "--").unwrap();
+        let unset = ["-u", "PWD", "-u", "OLDPWD", "-u", "SHLVL", "-u", "_"];
+        assert_eq!(
+            args[program + 1..],
+            [&["/usr/bin/env"][..], &unset].concat()
+        );
     }
 }

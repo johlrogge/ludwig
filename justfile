@@ -44,8 +44,10 @@ fmt:
 serve *args:
     @cargo run --quiet -p ludwig -- serve {{args}}
 
-# Try to break out of a session's sandbox; needs systemd, Nix and the internet
+# Try to break out of a session's sandbox, and of a command's box; needs systemd, Nix and
+# the internet
 probe-sandbox:
+    cargo test --quiet -p errand -- --ignored
     cargo build --quiet -p ludwig --bins --examples
     cargo run --quiet -p ludwig --example probe
 

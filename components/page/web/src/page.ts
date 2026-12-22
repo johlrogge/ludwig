@@ -17,6 +17,9 @@ import type {
   MessageReply,
   Need,
   Run,
+  RunCard,
+  RunLine,
+  RunState,
   Session,
   Stage,
   View as Data,
@@ -24,6 +27,8 @@ import type {
 import {
   type Act,
   type Action,
+  answeringOf,
+  answerRequest,
   canHand,
   canStart,
   type CardSubject,
@@ -169,7 +174,7 @@ export function page(state: State): Screen {
 }
 
 function title({ view, connection }: State): string {
-  const count = view?.waiting.length ?? 0;
+  const count = (view?.waiting.length ?? 0) + (view?.runs.length ?? 0);
   const name = count > 0 ? `(${count}) Ludwig` : "Ludwig";
   return connection === "lost" ? `Not connected: ${name}` : name;
 }
@@ -192,7 +197,7 @@ function overview(state: State, { decks }: Data): View<Action>[] {
 
 /** Ids come from the position: a repo's name may have spaces, which split a reference. */
 function deckOf(state: State, deck: Deck, position: number): View<Action> {
-  const { repo, color, forYou, untaken, blocked, doing, ssh } = deck;
+  const { repo, color, forYou, untaken, blocked, doing, ssh, runs } = deck;
   const id = `deck-${position}`;
   return h(
     "section",
@@ -220,6 +225,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
       untaken === 0
         ? null
         : h("p", { class: "untaken" }, `Messages not taken yet: ${untaken}`),
+      runs.length === 0 ? null : h("div", { class: "ran" }, runs.map(ranLine)),
     ),
     ...cardsOf(state, deck, id),
   );
@@ -508,16 +514,125 @@ function stageNote(stage: Stage): View<Action> | null {
   }
 }
 
-function waiting(state: State, { waiting }: Data): View<Action> {
+function waiting(state: State, { waiting, runs }: Data): View<Action> {
   return h(
     "section",
     { key: "waiting", class: "waiting", "aria-labelledby": "waiting" },
     h("h2", { id: "waiting" }, "Waiting for you"),
-    waiting.length === 0
+    waiting.length + runs.length === 0
       ? h("p", { class: "empty" }, NOTHING_WAITING[state.connection])
-      : waiting.map((item) => waitingItem(state, item)),
+      : [
+        ...runs.map((run) => runCard(state, run)),
+        ...waiting.map((item) => waitingItem(state, item)),
+      ],
     unsent(state, ["waiting", "later"], "history"),
   );
+}
+
+/**
+ * A run of a command with a secret that waits for the operator: a question from Ludwig
+ * itself, for the repo, in a frame of its own that no session's question has, with each
+ * argument that runs in a box of its own. Nothing in it is a session's markdown, and it is
+ * no article, as every question of a session's is.
+ */
+function runCard(state: State, run: RunCard): View<Action> {
+  const { id, repo, name, argv, at, until, color } = run;
+  const about = `run-${id}`;
+  const answer = (yes: boolean, label: string) => {
+    const attempt = answeringOf(state, id, yes);
+    return h("button", {
+      key: label,
+      class: yes ? "run-it" : "refuse",
+      type: "button",
+      "aria-describedby": about,
+      disabled: answerRequest(state, id, yes) === null,
+      on: { click: { type: "answerRun", id, run: yes } },
+    }, progressOr(label, attempt));
+  };
+  const failed = [true, false].flatMap((yes) =>
+    failure({ attempt: answeringOf(state, id, yes) })
+  );
+  return h(
+    "div",
+    {
+      key: about,
+      class: `item run ${band(color)}`,
+      role: "group",
+      "aria-label": `Ludwig asks, for ${repo}: run ${name}?`,
+    },
+    h(
+      "p",
+      { class: "byline" },
+      h("span", { class: "ludwig" }, "Ludwig"),
+      " for ",
+      named(repo),
+      " ",
+      h("span", { class: "at" }, at),
+    ),
+    h(
+      "div",
+      { id: about, class: "content" },
+      h(
+        "p",
+        { class: "text" },
+        "Run ",
+        h("code", { class: "command" }, name),
+        ` with ${repo}'s secret? Exactly this runs, each argument in a box:`,
+      ),
+      h(
+        "div",
+        { class: "argv", "aria-label": "What runs, one argument a box" },
+        argv.map((arg, n) => h("code", { key: n, class: "arg" }, arg)),
+      ),
+      h(
+        "p",
+        { class: "until" },
+        `Answer by ${until}; after that it can't run.`,
+      ),
+    ),
+    h("div", { class: "acts" }, answer(true, "Run"), answer(false, "Refuse")),
+    ...failed,
+  );
+}
+
+/** What a run on a deck came to. */
+function ranLine({ id, name, at, stage }: RunLine): View<Action> {
+  return h(
+    "p",
+    { key: id, class: "ran-line" },
+    "Command ",
+    h("code", { class: "command" }, name),
+    `, ${at}: ${outcomeOf(stage)}`,
+  );
+}
+
+function outcomeOf(stage: RunState): string {
+  switch (stage.state) {
+    case "waiting":
+      return "waits for you";
+    case "running":
+      return "running";
+    case "exited":
+      return `ran, exit ${stage.exit}`;
+    case "timedOut":
+      return "timed out";
+    case "withheld":
+      return "ran, output withheld: it held the secret";
+    case "unchecked":
+      return "ran, output withheld: it was cut, and the secret is too long to check across the cut";
+    case "notRun":
+      return `not run: ${stage.why}`;
+    case "refused":
+      return "refused";
+    case "expired":
+      return "expired unanswered";
+    case "unknown":
+      return "unknown: Ludwig restarted";
+    case "unanswered":
+      return "not run: Ludwig restarted before it was answered";
+    case "lost":
+      return `ended, but not recorded: ${stage.why}`;
+  }
 }
 
 function waitingItem(state: State, item: Item): View<Action> {

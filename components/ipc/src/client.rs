@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use attachment::File;
-use bus::{Answer, Ask, Incoming, MessageId, RepoName, Sender};
+use bus::{Answer, Ask, ErrandId, Incoming, MessageId, RepoName, RunResult, Sender};
 use issue::IssueNumber;
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
@@ -9,7 +9,7 @@ use nng::{Error, Protocol, Socket};
 use runner::{Conversation, RunId};
 use sessions::{Missed, Reported};
 
-use crate::{Call, Command, Guide, MAX_MESSAGE, Reply, Request, RunNow, Sent, UNREADABLE};
+use crate::{Call, Command, Guide, Listed, MAX_MESSAGE, Reply, Request, RunNow, Sent, UNREADABLE};
 
 /// Most replies are immediate, so this only bounds a daemon that hangs.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -235,6 +235,41 @@ impl Client {
             Reply::Run(run) => Ok(run),
             other => Err(unexpected(other)),
         }
+    }
+
+    /// Ask for a run of one of the commands of the sender's repo, with `values` in its
+    /// slots. It may wait for the operator: [`run_result`](Self::run_result) tells.
+    pub fn run_command(
+        &self,
+        sender: Sender,
+        name: String,
+        values: Vec<String>,
+    ) -> Result<ErrandId, ClientError> {
+        match self.request(sender, Request::Run { name, values })? {
+            Reply::RunStarted(id) => Ok(id),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// Where a run of the sender's repo stands. What it printed is given once.
+    pub fn run_result(&self, sender: Sender, id: ErrandId) -> Result<RunResult, ClientError> {
+        match self.request(sender, Request::RunResult(id))? {
+            Reply::RunResult(result) => Ok(result),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The commands that the operator's list gives the sender's repo.
+    pub fn commands(&self, sender: Sender) -> Result<Vec<Listed>, ClientError> {
+        match self.request(sender, Request::Commands)? {
+            Reply::Commands(commands) => Ok(commands),
+            other => Err(unexpected(other)),
+        }
+    }
+
+    /// The operator's yes or no to a run that waits for it.
+    pub fn answer_run(&self, id: ErrandId, run: bool) -> Result<(), ClientError> {
+        done(self.command(Command::RunAnswer { id, run })?)
     }
 
     fn request(&self, from: Sender, what: Request) -> Result<Reply, ClientError> {

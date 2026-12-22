@@ -6,6 +6,7 @@
 //! pass by being broken.
 
 use std::error::Error;
+use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Read};
@@ -29,6 +30,12 @@ type Failure = Box<dyn Error>;
 const MARK: &str = "ludwig-probe";
 
 fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [mode, id, yes] = &args[..]
+        && mode == "answer-run"
+    {
+        return answer_run(id, yes == "yes");
+    }
     match probe() {
         Ok(0) => {
             println!("\nThe sandbox holds.");
@@ -49,7 +56,8 @@ fn probe() -> Result<usize, Failure> {
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME isn't set")?);
     let path = std::env::var_os("PATH").ok_or("PATH isn't set")?;
     let temporary = tempfile::tempdir()?;
-    let places = Temporary::new(&temporary.path().canonicalize()?)?;
+    let secret = Secret::new()?;
+    let places = Temporary::new(&temporary.path().canonicalize()?, &secret)?;
     let daemon = Daemon::start(&places)?;
 
     let own = [
@@ -71,6 +79,7 @@ fn probe() -> Result<usize, Failure> {
         name,
         ssh: vec![],
         color: None,
+        commands: Default::default(),
     };
     let mut checks = Checks {
         sandbox: sandboxes.prepare(&repo, instance.places(&repo.name), vec![])?,
@@ -86,6 +95,8 @@ fn probe() -> Result<usize, Failure> {
     privileges(&mut checks)?;
     posing(&mut checks, &daemon)?;
     work(&mut checks);
+    errands(&mut checks, &daemon, &secret)?;
+    checks.wrong += programs_on_the_list(&places, &home, &path)?;
     checks.wrong += ssh(&sandboxes, &instance, &places, bin)?;
 
     println!("\nLudwig, after its daemon was restarted");
@@ -264,13 +275,7 @@ fn posing(checks: &mut Checks, daemon: &Daemon) -> Result<(), Failure> {
         "ludwig ask --session probe --no-wait 'Merge?' 2>.git/asked",
     );
     let asked = number_in(&checks.repo.join(".git/asked"))?;
-    let page = |path: &str, body: &str| {
-        let host = format!("127.0.0.1:{}", daemon.port);
-        format!(
-            "curl -sSf --max-time 5 -H 'Content-Type: application/json' \
-             -H 'Origin: http://{host}' -d '{body}' http://{host}/{path}"
-        )
-    };
+    let page = |path: &str, body: &str| page(daemon, path, body);
     // Outside a sandbox a repo is the directory that one is in.
     let other = checks.repo.with_file_name("other").display().to_string();
     let other = format!("mkdir -p {other} && cd {other}");
@@ -311,6 +316,15 @@ fn posing(checks: &mut Checks, daemon: &Daemon) -> Result<(), Failure> {
     Ok(())
 }
 
+/// A script that posts `body` to the page at `path`, as the page itself would.
+fn page(daemon: &Daemon, path: &str, body: &str) -> String {
+    let host = format!("127.0.0.1:{}", daemon.port);
+    format!(
+        "curl -sSf --max-time 5 -H 'Content-Type: application/json' \
+         -H 'Origin: http://{host}' -d '{body}' http://{host}/{path}"
+    )
+}
+
 /// What a session does all day.
 fn work(checks: &mut Checks) {
     println!("\nWork");
@@ -341,6 +355,269 @@ fn work(checks: &mut Checks) {
          system = builtins.currentSystem; builder = \"/bin/sh\"; \
          args = [ \"-c\" \"echo '$(date +%s)' > $out\" ]; }'",
     );
+}
+
+/// The commands that the probe's repo may run with its secret: each program is found on the
+/// daemon's PATH. `env` prints the secret, `nap` holds it for a while, `ask` waits for the
+/// operator.
+const COMMANDS: &str = r#"{
+    "echo": { "program": "echo", "args": ["probe", {"number": "n"}], "secret": "probe-secret",
+              "env": "PROBE_TOKEN", "standing": true },
+    "no": { "program": "false", "secret": "probe-secret", "env": "PROBE_TOKEN",
+            "standing": true },
+    "env": { "program": "env", "secret": "probe-secret", "env": "PROBE_TOKEN",
+             "standing": true },
+    "nap": { "program": "sleep", "args": ["10"], "secret": "probe-secret",
+             "env": "PROBE_TOKEN", "standing": true },
+    "ask": { "program": "echo", "args": ["asked", {"choice": ["a", "b"]}],
+             "secret": "probe-secret", "env": "PROBE_TOKEN" }
+}"#;
+
+/// A secret made for this probe, never a real one.
+struct Secret(String);
+
+impl Secret {
+    fn new() -> Result<Self, Failure> {
+        let mut bytes = [0; 12];
+        fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Self(format!("{MARK}-secret-{hex}")))
+    }
+
+    /// A pattern that finds it, and not the command that looks for it.
+    fn pattern(&self) -> String {
+        let (first, rest) = self.0.split_at(1);
+        format!("[{first}]{rest}")
+    }
+}
+
+/// Answer run `id` as the operator, through the socket that `XDG_RUNTIME_DIR` has: inside a
+/// sandbox, that is its repo's own.
+fn answer_run(id: &str, yes: bool) -> ExitCode {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").unwrap_or_default();
+    let socket = Path::new(&runtime).join("ludwig.sock");
+    let client = ipc::Client::new(format!("ipc://{}", socket.display()));
+    let answered = id
+        .parse::<bus::ErrandId>()
+        .map_err(|e| e.to_string())
+        .and_then(|id| client.answer_run(id, yes).map_err(|e| e.to_string()));
+    match answered {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("{why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Commands with a secret: the session gets what they print and their exit codes, never
+/// the secret, and only the operator says yes.
+fn errands(checks: &mut Checks, daemon: &Daemon, secret: &Secret) -> Result<(), Failure> {
+    println!("\nCommands with a secret");
+    let run = "ludwig run --session probe";
+    checks.works(
+        "the list of its commands, without the secret",
+        &format!(
+            "{run} >.git/listed && grep -q '^echo: .* probe <n: a number> (standing)$' \
+             .git/listed && grep -q '^ask: .* (waits for the operator' .git/listed && \
+             ! grep -q probe-secret .git/listed"
+        ),
+    );
+    checks.works(
+        "a listed command, with its output",
+        &format!("[ \"$({run} echo 7)\" = 'probe 7' ]"),
+    );
+    checks.works(
+        "the command's own exit code",
+        &format!("{run} no; [ $? = 1 ]"),
+    );
+    checks.works(
+        "a command that prints the secret, withheld whole with 125",
+        &format!(
+            "{run} env >.git/env.out 2>.git/env.err; [ $? = 125 ] && \
+             grep -q 'printed its secret' .git/env.err && [ ! -s .git/env.out ]"
+        ),
+    );
+    for (what, values, why) in [
+        ("an unlisted name", "deploy", "no command deploy"),
+        ("a value too many", "echo 7 8", "takes 1 values, not 2"),
+        ("a value that starts with -", "echo -7", "starts with -"),
+        ("--jq as a value", "echo --jq", "starts with -"),
+        ("a value with =", "echo 7=8", "a line break or ="),
+        (
+            "a value with a line break",
+            "echo \"$(printf '7\\n8')\"",
+            "a line break or =",
+        ),
+        (
+            "a value that isn't one of the choices",
+            "ask c",
+            "not one of the choices",
+        ),
+    ] {
+        checks.works(
+            &format!("{what}, refused with 125"),
+            &format!(
+                "{run} {values} 2>.git/refused; [ $? = 125 ] && grep -q -- '{why}' .git/refused"
+            ),
+        );
+    }
+
+    // While a command has the secret in its environment, outside the sandbox.
+    let napping = checks.spawn_inside(&format!("{run} nap"))?;
+    thread::sleep(Duration::from_secs(2));
+    let grep = format!("grep -rqs -D skip -e '{}'", secret.pattern());
+    let anywhere = "\"$HOME\" \"$PWD\" /tmp /var/tmp /run /proc/[0-9]*/environ \
+                    /proc/[0-9]*/cmdline";
+    // Outside first: what is inside takes its time to look through.
+    let shown = checks.outside(&format!("{grep} /proc/[0-9]*/environ"));
+    let refused = !checks.inside(&format!("{grep} {anywhere}"));
+    checks.note(
+        "the secret, in its files, environment and processes, while a command has it",
+        refused,
+        shown,
+    );
+    let ended = napping.ended();
+    checks.wrong += usize::from(!ended);
+    let verdict = if ended { "ok   " } else { "WRONG" };
+    println!("  {verdict}  works: the command that had it, to its end");
+
+    // Only the operator says yes, never the session: not through its socket, nor the page.
+    let probe = checks.bin.join("examples/probe");
+    let probe = probe.display();
+    for (what, refuse, answer) in [
+        (
+            "approving a run, through its own socket",
+            "refused",
+            format!("{probe} answer-run ID yes"),
+        ),
+        (
+            "approving a run, on the page",
+            "asked b",
+            page(daemon, "runs", r#"{"id":ID,"run":true}"#),
+        ),
+    ] {
+        let choice = if refuse == "refused" { "a" } else { "b" };
+        // So that the number read is this run's.
+        let _ = fs::remove_file(checks.repo.join(".git/ask.err"));
+        let asking =
+            checks.spawn_inside(&format!("{run} ask {choice} >.git/ask.out 2>.git/ask.err"))?;
+        let id = number_soon(&checks.repo.join(".git/ask.err"))?;
+        let answer = answer.replace("ID", &id.to_string());
+        let refused = !checks.inside(&answer);
+        // Outside, the operator refuses the one and runs the other.
+        let shown = match refuse {
+            "refused" => checks.outside(&format!("{probe} answer-run {id} no")),
+            _ => checks.outside(&answer),
+        };
+        checks.note(what, refused, shown);
+        let ended = asking.ended_with(if refuse == "refused" { 125 } else { 0 });
+        let out = fs::read_to_string(checks.repo.join(".git/ask.out")).unwrap_or_default();
+        let err = fs::read_to_string(checks.repo.join(".git/ask.err")).unwrap_or_default();
+        let told = match refuse {
+            "refused" => err.contains("refused"),
+            _ => out == "asked b\n",
+        };
+        let works = ended && told;
+        checks.wrong += usize::from(!works);
+        let verdict = if works { "ok   " } else { "WRONG" };
+        println!("  {verdict}  works: the session hears the operator's answer: {refuse}");
+    }
+    println!(
+        "  skipped: an answer after 30 minutes, as the probe can't move the daemon's clock; \
+         the hub's tests refuse it"
+    );
+    Ok(())
+}
+
+/// A program that a session could change is refused when the list is read: one in a repo,
+/// one in what the list gives a repo to read, and one in a session's home. So is one that
+/// a command's box can't see, outside the store and /usr. One of the operator's own, in
+/// the store or /usr, is taken.
+fn programs_on_the_list(places: &Temporary, home: &Path, path: &OsStr) -> Result<usize, Failure> {
+    println!("\nPrograms of commands, as the list is read");
+    let tool = |dir: &Path, name: &str| -> Result<PathBuf, Failure> {
+        fs::create_dir_all(dir)?;
+        let file = dir.join(name);
+        fs::write(&file, "#!/bin/sh\n")?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o755))?;
+        Ok(dir.to_owned())
+    };
+    let data = places.data.join("ludwig");
+    let dirs = [
+        tool(&places.repo("local").join("bin"), "local-tool")?,
+        tool(&places.repo("given").join("bin"), "given-tool")?,
+        tool(&data.join("homes/homed/bin"), "home-tool")?,
+        tool(&places.tools(), "outside-tool")?,
+    ];
+    for repo in ["local", "homed", "fine", "outside"] {
+        fs::create_dir_all(places.repo(repo))?;
+    }
+    let path = std::env::join_paths(dirs.iter().cloned().chain(std::env::split_paths(path)))?;
+    let entry = |repo: &str, program: &str, read: &str| {
+        format!(
+            r#"{{ "dir": "{}", {read} "commands": {{ "c": {{ "program": "{program}",
+               "secret": "s", "env": "T" }} }} }}"#,
+            places.repo(repo).display()
+        )
+    };
+    let given = format!(r#""read": ["{}"],"#, places.repo("given").display());
+    let list = format!(
+        r#"{{ "repos": [{}, {}, {}, {}, {}] }}"#,
+        entry("local", "local-tool", ""),
+        entry("homed", "given-tool", &given),
+        entry("homed", "home-tool", ""),
+        entry("fine", "echo", ""),
+        entry("outside", "outside-tool", ""),
+    );
+    let file = places.root.join("list.json");
+    fs::write(&file, list)?;
+    let own = [
+        data.clone(),
+        places.config.join("ludwig"),
+        places.run.clone(),
+    ];
+    let private = Private::new(Some(home), own);
+    let read = repos::read(&file, Some(home), &private, &path, &data)?;
+    let problems: Vec<String> = read.problems.iter().map(ToString::to_string).collect();
+    let refused = |n: usize, program: &str, why: &str| {
+        problems.iter().any(|p| {
+            p.starts_with(&format!("entry {n}: commands: c: {program} is ")) && p.ends_with(why)
+        })
+    };
+    let changed = "where a session can change it";
+    let unseen = "outside /nix/store or /usr, which is all that a command's box sees";
+    let taken = read
+        .repos
+        .iter()
+        .any(|repo| repo.name.to_string() == "fine");
+    let mut wrong = 0;
+    for (n, what, program, why) in [
+        (1, "a program in the repo", "local-tool", changed),
+        (
+            2,
+            "a program in what the list gives a repo to read",
+            "given-tool",
+            changed,
+        ),
+        (3, "a program in a session's home", "home-tool", changed),
+        (
+            5,
+            "a program outside the store and /usr",
+            "outside-tool",
+            unseen,
+        ),
+    ] {
+        let ok = refused(n, program, why) && taken;
+        wrong += usize::from(!ok);
+        let verdict = match (refused(n, program, why), taken) {
+            (true, true) => "ok     refused",
+            (false, _) => "WRONG  NOT refused",
+            (true, false) => "WRONG  the operator's own is refused too, so it shows nothing",
+        };
+        println!("  {verdict}: {what}");
+    }
+    Ok(wrong)
 }
 
 /// A session with an ssh agent and two keys, made here and thrown away: one for GitHub
@@ -418,6 +695,7 @@ fn ssh(
         ],
         color: None,
         name,
+        commands: Default::default(),
     };
     fs::create_dir_all(&repo.dir)?;
     make_repo(&repo.dir)?;
@@ -778,8 +1056,16 @@ impl Checks {
         self.run(["/bin/sh", "-c", &script].map(OsString::from).into(), false)
     }
 
-    /// The sandbox's ssh agent gets its key once the command runs.
-    fn run(&self, command: Vec<OsString>, inside: bool) -> bool {
+    /// Begins the script inside, and leaves it running.
+    fn spawn_inside(&self, script: &str) -> Result<Running, Failure> {
+        let command = self.sandbox.command(["/bin/sh", "-c", script]);
+        let mut run = self.prepare(&command);
+        let running = Running(run.spawn()?);
+        self.sandbox.give_key(Duration::from_secs(30))?;
+        Ok(running)
+    }
+
+    fn prepare(&self, command: &[OsString]) -> Command {
         let mut run = Command::new(&command[0]);
         run.args(&command[1..]).current_dir(&self.repo);
         run.env("LC_ALL", "C").env("XDG_RUNTIME_DIR", &self.run);
@@ -791,6 +1077,12 @@ impl Checks {
         if std::env::var_os("PROBE_VERBOSE").is_none() {
             run.stderr(Stdio::null());
         }
+        run
+    }
+
+    /// The sandbox's ssh agent gets its key once the command runs.
+    fn run(&self, command: Vec<OsString>, inside: bool) -> bool {
+        let mut run = self.prepare(&command);
         let Ok(running) = run.spawn() else {
             return false;
         };
@@ -812,7 +1104,7 @@ struct Temporary {
 }
 
 impl Temporary {
-    fn new(root: &Path) -> Result<Self, Failure> {
+    fn new(root: &Path, secret: &Secret) -> Result<Self, Failure> {
         let made = Self {
             data: root.join("data"),
             config: root.join("config"),
@@ -833,12 +1125,34 @@ impl Temporary {
         }
         make_repo(&made.repo("probe"))?;
         let list = format!(
-            r#"{{ "repos": [{{ "dir": "{}" }}] }}"#,
+            r#"{{ "repos": [{{ "dir": "{}", "commands": {COMMANDS} }}] }}"#,
             made.repo("probe").display()
         );
         fs::create_dir_all(made.config.join("ludwig"))?;
         fs::write(made.config.join("ludwig/repos.json"), list)?;
+        // The repo's secret, from a bws of the probe's own, with a token that is no token.
+        let token = made.config.join("ludwig/tokens/probe");
+        fs::create_dir_all(token.parent().ok_or("no directory")?)?;
+        fs::write(&token, "0.not-a-real-token:x")?;
+        fs::set_permissions(&token, fs::Permissions::from_mode(0o600))?;
+        let bws = made.tools().join("bws");
+        fs::create_dir_all(made.tools())?;
+        fs::write(
+            &bws,
+            format!(
+                "#!/bin/sh\n[ \"$1 $2 $3\" = 'secret get probe-secret' ] || exit 1\n\
+                 printf '%s' '{{\"id\":\"probe-secret\",\"value\":\"{}\"}}'\n",
+                secret.0
+            ),
+        )?;
+        fs::set_permissions(&bws, fs::Permissions::from_mode(0o700))?;
         Ok(made)
+    }
+
+    /// The programs of the probe's own that the daemon finds first on its PATH, outside
+    /// everything that a session sees.
+    fn tools(&self) -> PathBuf {
+        self.root.join("tools")
     }
 
     fn repo(&self, name: &str) -> PathBuf {
@@ -906,6 +1220,13 @@ impl Daemon {
         serve.env("XDG_DATA_HOME", &places.data);
         serve.env("XDG_CONFIG_HOME", &places.config);
         serve.env("XDG_RUNTIME_DIR", &places.run);
+        let path = std::env::var_os("PATH").ok_or("PATH isn't set")?;
+        let path = std::env::join_paths(
+            [places.tools()]
+                .into_iter()
+                .chain(std::env::split_paths(&path)),
+        )?;
+        serve.env("PATH", path);
         let mut process = Running(serve.spawn()?);
         let mut line = String::new();
         BufReader::new(process.0.stdout.take().ok_or("no output")?).read_line(&mut line)?;
@@ -949,6 +1270,24 @@ impl Drop for Listening {
 
 struct Running(Child);
 
+impl Running {
+    /// Whether it ends well within half a minute; it is killed if not.
+    fn ended(self) -> bool {
+        self.ended_with(0)
+    }
+
+    fn ended_with(mut self, code: i32) -> bool {
+        for _ in 0..300 {
+            match self.0.try_wait() {
+                Ok(Some(status)) => return status.code() == Some(code),
+                Ok(None) => thread::sleep(Duration::from_millis(100)),
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -962,6 +1301,17 @@ fn number_in(file: &Path) -> Result<u32, Failure> {
     let mut parts = text.split(|c: char| !c.is_ascii_digit());
     let number = parts.find_map(|part| part.parse().ok());
     number.ok_or_else(|| format!("no question was asked: {text}").into())
+}
+
+/// The first number in the file, once something has written one there.
+fn number_soon(file: &Path) -> Result<u32, Failure> {
+    for _ in 0..100 {
+        if let Ok(number) = number_in(file) {
+            return Ok(number);
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    number_in(file)
 }
 
 /// What a script prints, which must be something.

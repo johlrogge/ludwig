@@ -60,6 +60,7 @@ fn managing() -> (Hub, MemoryUnits) {
         memory: Bytes::gb(8),
         ssh: vec![],
         color: None,
+        commands: Default::default(),
     };
     let units = MemoryUnits::new(now);
     let runner = Runner::new(vec![repo], units.clone());
@@ -203,6 +204,90 @@ async fn a_reply_is_recorded() {
             }
         );
     }
+}
+
+/// A hub where mdma may run `ci`, which waits for the operator, on a clock that the test
+/// moves, and mdma's session through its own door.
+fn running() -> (
+    Hub,
+    Speaker,
+    std::sync::Arc<std::sync::Mutex<DateTime<Utc>>>,
+) {
+    use std::sync::{Arc, Mutex};
+    let clock = Arc::new(Mutex::new(now()));
+    let read = clock.clone();
+    let at = move || *read.lock().unwrap();
+    let name: RepoName = "mdma".parse().unwrap();
+    let secret: secrets::SecretId = "key-1".parse().unwrap();
+    let limit = std::time::Duration::from_secs(60);
+    let args = vec![repos::Arg::Fixed("status".into())];
+    let env = "GH_TOKEN".parse().unwrap();
+    let ci = repos::Command::for_tests("/usr/bin/gh", args, secret.clone(), env, false, limit);
+    let repo = Repo {
+        name: name.clone(),
+        dir: "/projects/mdma".into(),
+        read: vec![],
+        memory: Bytes::gb(8),
+        ssh: vec![],
+        color: None,
+        commands: [("ci".parse().unwrap(), ci)].into(),
+    };
+    let secrets = secrets::MemorySecrets::default().with(&name, &secret, b"s3cr3t");
+    let errands = errand::MemoryErrands::default().then(Ok((0, b"green".to_vec())));
+    let hub = Hub::open(
+        MemoryLog::default(),
+        FileStore::new(MemoryStorage::default()),
+        at.clone(),
+        Utc,
+        Runner::new(vec![repo], MemoryUnits::new(at)),
+        no_sessions(),
+        MemoryFiles::default(),
+        vec![],
+    )
+    .unwrap()
+    .with_errands(errands, secrets, |job| job());
+    let claim = Sender {
+        id: "session of mdma".parse().unwrap(),
+        dir: "/projects/mdma".into(),
+        repo: name.clone(),
+    };
+    let session = bus::Door::Of(name).admit(claim, &Bus::default()).unwrap();
+    (hub, session, clock)
+}
+
+#[tokio::test]
+async fn the_operator_answers_a_run_once_and_in_time() {
+    let (hub, session, clock) = running();
+    let id = hub.run(&session, "ci", vec![]).unwrap();
+    let runs = || hub.subscribe().unwrap().borrow().runs.len();
+    assert_eq!(runs(), 1);
+    let yes = r#"{"id":1,"run":true}"#;
+    let response = send(&hub, post("/runs"), yes).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(runs(), 0);
+    let done = bus::RunResult::Done {
+        exit: 0,
+        output: b"green".to_vec(),
+        truncated: false,
+    };
+    assert_eq!(hub.run_result(&session, id).unwrap(), done);
+    let again = send(&hub, post("/runs"), r#"{"id":1,"run":false}"#).await;
+    assert_eq!(again.status(), StatusCode::CONFLICT);
+    assert_eq!(error_of(again).await, "run 1 doesn't wait for an answer");
+
+    let late = hub.run(&session, "ci", vec![]).unwrap();
+    *clock.lock().unwrap() += chrono::TimeDelta::minutes(30);
+    let response = send(&hub, post("/runs"), r#"{"id":2,"run":true}"#).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(error_of(response).await.contains("expired"));
+    let expired = "the operator did not answer within 30 minutes, so it did not run";
+    let failed = bus::RunResult::Failed(expired.into());
+    assert_eq!(hub.run_result(&session, late).unwrap(), failed);
+
+    let unknown = send(&hub, post("/runs"), r#"{"id":9,"run":true}"#).await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let bad = send(&hub, post("/runs"), r#"{"id":2,"run":"yes"}"#).await;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -535,6 +620,7 @@ async fn an_issue_is_handed_to_its_repo() {
         memory: Bytes::gb(8),
         ssh: vec![],
         color: None,
+        commands: Default::default(),
     };
     let units = MemoryUnits::new(now);
     let hub = Hub::open(

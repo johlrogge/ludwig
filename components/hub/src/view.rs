@@ -9,6 +9,7 @@ use devices::DeviceId;
 use runner::{Run, RunId, TOTAL_MEMORY};
 use serde::Serialize;
 
+use crate::RunCard;
 use crate::decks::{Deck, Sources, decks};
 use crate::runs::Known;
 use crate::sessions::Session;
@@ -30,6 +31,9 @@ pub struct View {
     /// The devices that may use the page over the network, oldest first. Never their keys,
     /// nor a pairing code.
     pub devices: Vec<DeviceView>,
+    /// The runs that wait for the operator's yes or no, oldest first: questions from
+    /// Ludwig, for the repo whose session asked.
+    pub runs: Vec<RunCard>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -85,6 +89,7 @@ impl View {
             runs,
             activities,
             devices,
+            errands,
             network,
             now,
             ..
@@ -108,6 +113,7 @@ impl View {
                 .collect(),
             problem: (!problems.is_empty()).then(|| problems.join("\n")),
             shared_limit: TOTAL_MEMORY.to_string(),
+            runs: errands.cards(&runs.colors, zone, *now),
             devices: devices
                 .list()
                 .map(|device| DeviceView {

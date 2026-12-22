@@ -5,6 +5,7 @@
 
 mod blocks;
 mod door;
+mod errands;
 mod fact;
 mod options;
 mod repo;
@@ -23,9 +24,10 @@ use stainless_facts::Operation;
 
 pub use blocks::Block;
 pub use door::{Door, Speaker};
+pub use errands::{Asked, RunResult};
 pub use fact::{
-    EmptySessionId, Fact, Files, MessageId, NoFiles, Sender, SessionId, Source, Subject, Value,
-    device_fact,
+    EmptySessionId, ErrandId, Fact, Files, MessageId, NoFiles, RunOutcome, Sender, SessionId,
+    Source, Subject, Value, device_fact,
 };
 pub use options::{Ask, BadOptions, LONGEST_OPTION, MOST_OPTIONS, Options};
 pub use repo::{BadRepoName, RepoName};
@@ -279,7 +281,7 @@ impl Bus {
         // What the operator does with a session's item is no sign of life from it.
         let proven = source == Source::Started;
         let repo = match source {
-            Source::Operator => None,
+            Source::Operator | Source::Ludwig => None,
             Source::Session | Source::Started => {
                 self.heard_from(&session, place_of(&value), proven, at)
             }
@@ -370,7 +372,7 @@ impl Bus {
                 // A session without a repo can't have replied, and must not pass for the
                 // operator.
                 let from = match (source, repo) {
-                    (Source::Operator, _) => None,
+                    (Source::Operator | Source::Ludwig, _) => None,
                     (Source::Session | Source::Started, Some(repo)) => {
                         Some(Origin { repo, proven })
                     }
@@ -401,6 +403,8 @@ impl Bus {
             Value::Message { .. } | Value::Blocked { .. } | Value::Unblocked { .. } => {}
             // Only ever about a device.
             Value::DevicePaired { .. } | Value::DeviceRevoked => {}
+            // Folded by the hub.
+            Value::RunAsked { .. } | Value::RunAnswered { .. } | Value::RunEnded { .. } => {}
         }
     }
 

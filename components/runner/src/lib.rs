@@ -301,6 +301,7 @@ mod tests {
             memory: Bytes::gb(8),
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         }
     }
 

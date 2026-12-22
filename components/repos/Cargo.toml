@@ -6,6 +6,10 @@ rust-version.workspace = true
 publish.workspace = true
 description = "Which repo a directory is in, and the repos the operator lets Ludwig start"
 
+[features]
+# `Command::for_tests`, for the tests of crates that use commands.
+test-support = []
+
 [dependencies]
 bus.workspace = true
 palette.workspace = true

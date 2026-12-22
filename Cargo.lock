@@ -338,6 +338,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 
 [[package]]
+name = "errand"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "program",
+ "repos",
+ "sandbox",
+ "secrets",
+ "tempfile",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "errno"
 version = "0.3.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -565,15 +579,18 @@ dependencies = [
  "bus",
  "chrono",
  "devices",
+ "errand",
  "fact-log",
  "file-store",
  "issue",
  "palette",
  "repos",
  "runner",
+ "secrets",
  "serde",
  "serde_json",
  "sessions",
+ "stainless-facts",
  "thiserror 2.0.21",
  "tokio",
 ]
@@ -739,6 +756,7 @@ dependencies = [
  "axum",
  "bus",
  "chrono",
+ "errand",
  "fact-log",
  "file-store",
  "hicli",
@@ -1622,6 +1640,7 @@ dependencies = [
  "bus",
  "chrono",
  "devices",
+ "errand",
  "fact-log",
  "file-store",
  "hub",
@@ -1630,6 +1649,7 @@ dependencies = [
  "qrcode",
  "repos",
  "runner",
+ "secrets",
  "serde",
  "serde_json",
  "sessions",
