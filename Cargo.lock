@@ -560,6 +560,7 @@ dependencies = [
  "hub",
  "ipc",
  "issue",
+ "nng",
  "repos",
  "runner",
  "sandbox",

@@ -166,7 +166,7 @@ fn in_doubt(error: ClientError, session: &str) -> String {
         | ClientError::Refused(_)
         | ClientError::OtherVersion(_)
         | ClientError::TooLarge => error.to_string(),
-        ClientError::Lost(cause) | ClientError::Transport(cause) => {
+        ClientError::Lost(cause) | ClientError::NoReply(cause) | ClientError::Transport(cause) => {
             format!(
                 "no reply from the ludwig daemon ({cause}): {session}; the page shows what runs"
             )

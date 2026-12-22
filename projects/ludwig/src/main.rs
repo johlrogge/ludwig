@@ -2,10 +2,13 @@ mod doors;
 mod files;
 mod inbox;
 mod paths;
+mod patience;
 mod quote;
 mod serve;
 mod sessions;
 mod talk;
+#[cfg(test)]
+mod test_daemon;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

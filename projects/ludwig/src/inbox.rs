@@ -3,15 +3,16 @@
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::thread;
 
 use attachment::File;
+use bus::Sender;
 use bus::{Incoming, MessageId, Wants};
 use hicli::{Arg, Success, command};
-use ipc::ClientError;
+use ipc::{Client, ClientError};
 
 use crate::Ctx;
 use crate::files::save_files;
+use crate::patience::Patience;
 use crate::quote::{author, quote};
 use crate::talk::{Item, NoWait, POLL_INTERVAL, STILL_OPEN, Session, Text, client, sender};
 
@@ -44,25 +45,46 @@ pub fn inbox(
 ) -> Result<Success, Box<dyn Error>> {
     let sender = sender(session)?;
     let client = client(ctx)?;
-    let repo = &sender.repo;
     if let Some(message) = save.0 {
         for path in save_files_of(message, &client.files(sender, message)?)? {
             println!("{}", path.display());
         }
         return Ok(Success::code(0));
     }
-    client.arrive(sender.clone())?;
+    let mut out = io::stdout().lock();
+    receive(
+        &client,
+        &sender,
+        no_wait,
+        open,
+        &mut Patience::real(),
+        &mut out,
+    )
+}
+
+/// What `inbox` does but for `--save`. Only a wait outlasts a daemon that is down.
+fn receive(
+    client: &Client,
+    sender: &Sender,
+    no_wait: NoWait,
+    open: Open,
+    patience: &mut Patience,
+    out: &mut impl Write,
+) -> Result<Success, Box<dyn Error>> {
+    let repo = &sender.repo;
+    let arrive = || client.arrive(sender.clone());
+    if no_wait.0 || open.0 {
+        arrive()?;
+    } else {
+        patience.call(arrive)?;
+    }
     if open.0 {
         let messages = client.unanswered(sender.clone())?;
         if messages.is_empty() {
             eprintln!("{repo} has answered everything it took");
         }
         let unanswered = messages.iter().map(render);
-        write!(
-            io::stdout(),
-            "{}",
-            unanswered.collect::<Vec<_>>().join("\n\n")
-        )?;
+        write!(out, "{}", unanswered.collect::<Vec<_>>().join("\n\n"))?;
         return Ok(Success::code(0));
     }
 
@@ -70,14 +92,20 @@ pub fn inbox(
     let next = if no_wait.0 {
         next()?
     } else {
-        Some(wait_for(next, || thread::sleep(POLL_INTERVAL))?)
+        Some(wait_for(next, patience)?)
     };
     let Some(message) = next else {
         eprintln!("nothing new for {repo}");
         return Ok(Success::code(STILL_OPEN));
     };
-    deliver(&message, &mut io::stdout().lock(), |id| {
-        client.take(sender.clone(), id)
+    // A session that takes it again, not knowing that it had, still has it.
+    deliver(&message, out, |id| {
+        let take = || client.take(sender.clone(), id);
+        if no_wait.0 {
+            take()
+        } else {
+            patience.call(take)
+        }
     })?;
     Ok(Success::code(0))
 }
@@ -103,16 +131,16 @@ fn save_files_of(message: MessageId, files: &[File]) -> Result<Vec<PathBuf>, Box
     Ok(saved)
 }
 
-/// Any error ends the wait, one from a daemon that went away included.
+/// A daemon that is down is waited for; any other error ends the wait.
 fn wait_for<T>(
     mut next: impl FnMut() -> Result<Option<T>, ClientError>,
-    mut pause: impl FnMut(),
+    patience: &mut Patience,
 ) -> Result<T, ClientError> {
     loop {
-        if let Some(next) = next()? {
+        if let Some(next) = patience.call(&mut next)? {
             return Ok(next);
         }
-        pause();
+        patience.pause(POLL_INTERVAL);
     }
 }
 
@@ -163,7 +191,12 @@ fn render(message: &Incoming) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::patience::tests::Seen;
+    use crate::patience::{BACK, DOWN};
+    use crate::test_daemon::{Counted, daemon, message as sent_message, sender};
+    use bus::Answer;
     use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
 
     fn message(from: Option<&str>, wants: Wants) -> Incoming {
         Incoming {
@@ -287,14 +320,132 @@ Answer with: ludwig reply 7 \"…\"
 
     #[test]
     fn a_wait_ends_with_a_message_or_an_error() {
+        let seen = Seen::default();
         let mut messages = [Ok(None), Ok(None), Ok(Some(7))].into_iter();
-        let mut pauses = 0;
-        let end = wait_for(|| messages.next().unwrap(), || pauses += 1);
-        assert_eq!((end.unwrap(), pauses), (7, 2));
+        let end = wait_for(|| messages.next().unwrap(), &mut seen.patience());
+        assert_eq!(end.unwrap(), 7);
+        assert_eq!(seen.take(), ["1s", "1s"]);
 
-        let mut messages = [Ok(None::<()>), Err(ClientError::NotRunning)].into_iter();
-        let end = wait_for(|| messages.next().unwrap(), || {});
-        assert!(matches!(end, Err(ClientError::NotRunning)));
+        let refused = Err(ClientError::Refused("who?".into()));
+        let mut messages = [Ok(None::<()>), refused].into_iter();
+        let end = wait_for(|| messages.next().unwrap(), &mut seen.patience());
+        assert!(matches!(end, Err(ClientError::Refused(_))));
+    }
+
+    #[test]
+    fn a_wait_for_a_message_outlasts_a_daemon_that_is_down() {
+        let down = || Err(ClientError::NotRunning);
+        let mut messages = [Ok(None), down(), down(), Ok(None), Ok(Some(7))].into_iter();
+        let seen = Seen::default();
+        let end = wait_for(|| messages.next().unwrap(), &mut seen.patience());
+        assert_eq!(end.unwrap(), 7);
+        assert_eq!(seen.take(), ["1s", DOWN, "500ms", "1s", BACK, "1s"]);
+    }
+
+    /// Output that does `flushed` each time it is flushed.
+    struct Watched<'a> {
+        written: Vec<u8>,
+        flushed: Box<dyn FnMut() + 'a>,
+    }
+
+    impl Write for Watched<'_> {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.written.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            (self.flushed)();
+            Ok(())
+        }
+    }
+
+    fn watched<'a>(flushed: impl FnMut() + 'a) -> Watched<'a> {
+        Watched {
+            written: Vec::new(),
+            flushed: Box::new(flushed),
+        }
+    }
+
+    fn receiving(
+        address: &str,
+        no_wait: bool,
+        open: bool,
+        patience: &mut Patience,
+        out: &mut Watched,
+    ) -> Result<Success, Box<dyn Error>> {
+        let client = Client::new(address);
+        receive(
+            &client,
+            &sender(),
+            NoWait(no_wait),
+            Open(open),
+            patience,
+            out,
+        )
+    }
+
+    fn not_running(received: Result<Success, Box<dyn Error>>) -> bool {
+        let error = received.err();
+        let error = error.as_ref().and_then(|e| e.downcast_ref::<ClientError>());
+        matches!(error, Some(ClientError::NotRunning))
+    }
+
+    #[test]
+    fn only_a_wait_for_a_message_waits_for_the_daemon_to_arrive() {
+        let address = "inproc://inbox-arrive";
+        let seen = Seen::default();
+        for (no_wait, open) in [(true, false), (false, true), (true, true)] {
+            let mut patience = Patience::new(|_| panic!("waited"), |line| panic!("{line}"));
+            let received = receiving(address, no_wait, open, &mut patience, &mut watched(|| {}));
+            assert!(not_running(received), "{no_wait} {open}");
+        }
+
+        let counted = Arc::new(Counted::default());
+        let mut running = None;
+        let mut patience = seen.patience_and(|| {
+            let answer = Answer::Open { later: false };
+            running.get_or_insert_with(|| daemon(address, &answer, &counted));
+        });
+        let mut out = watched(|| {});
+        let received = receiving(address, false, false, &mut patience, &mut out);
+        drop(patience);
+        assert_eq!(received.unwrap(), Success::code(0));
+        assert_eq!(out.written, render(&sent_message()).as_bytes());
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+        assert_eq!(counted.taken(), 1);
+        running.take().unwrap().stop();
+    }
+
+    /// The daemon goes away once the message is printed, before it is taken.
+    #[test]
+    fn a_printed_message_is_taken_once_the_daemon_is_back_unless_there_is_no_wait() {
+        let answer = Answer::Open { later: false };
+        for no_wait in [true, false] {
+            let address = format!("inproc://inbox-take-{no_wait}");
+            let counted = Arc::new(Counted::default());
+            let running = RefCell::new(Some(daemon(&address, &answer, &counted)));
+            let seen = Seen::default();
+            let mut patience = seen.patience_and(|| {
+                assert!(!no_wait, "waited");
+                let mut running = running.borrow_mut();
+                running.get_or_insert_with(|| daemon(&address, &answer, &counted));
+            });
+            let mut out = watched(|| running.borrow_mut().take().unwrap().stop());
+            let received = receiving(&address, no_wait, false, &mut patience, &mut out);
+            drop(patience);
+            assert_eq!(out.written, render(&sent_message()).as_bytes());
+            if no_wait {
+                assert!(not_running(received));
+                assert_eq!(seen.take(), Vec::<String>::new());
+                assert_eq!(counted.taken(), 0);
+            } else {
+                assert_eq!(received.unwrap(), Success::code(0));
+                assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+                assert_eq!(counted.taken(), 1);
+                running.take().unwrap().stop();
+            }
+        }
     }
 
     /// Counts what is written but not flushed yet; full from the start if `room` is false.

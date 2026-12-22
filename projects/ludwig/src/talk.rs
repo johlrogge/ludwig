@@ -3,7 +3,6 @@
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::thread;
 use std::time::Duration;
 
 use bus::{Answer, Ask, MessageId, Options, RepoName, Sender, SessionId};
@@ -14,6 +13,7 @@ use repos::repo_of;
 
 use crate::Ctx;
 use crate::files::read_files;
+use crate::patience::Patience;
 use crate::quote::{author, quote};
 
 /// The exit code of `--no-wait` when there is nothing yet.
@@ -162,18 +162,55 @@ pub fn ask(
     let files = read_files(&attached.0)?;
     let client = client(ctx)?;
     let sender = sender(session)?;
-    let sent = client.ask(sender.clone(), ask, files)?;
+    let mut patience = Patience::real();
+    let wait = (!no_wait.0).then_some(&mut patience);
+    let (question, answer) = ask_once(&client, &sender, ask, files, wait)?;
+    match answer {
+        Some(answer) => Ok(report(question, &answer)?),
+        None => Ok(Success::code(0)),
+    }
+}
+
+/// Post the question, once, and wait for its answer unless there is no `wait`. A daemon
+/// that is down is waited for, before the post too; one that may have got the post is
+/// never sent it again.
+fn ask_once(
+    client: &Client,
+    sender: &Sender,
+    ask: Ask,
+    files: Vec<attachment::File>,
+    mut wait: Option<&mut Patience>,
+) -> Result<(MessageId, Option<Answer>), Box<dyn Error>> {
+    let to = ask.to.clone();
+    let post = || client.ask(sender.clone(), ask.clone(), files.clone());
+    let sent = post_once(wait.as_deref_mut(), post)?;
     let question = sent.id;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
-    warn_of_stranger(to.0.as_ref(), &sent);
-    if no_wait.0 {
-        return Ok(Success::code(0));
-    }
-    Ok(report(
-        question,
-        &wait_for_answer(&client, &sender, question)?,
-    )?)
+    warn_of_stranger(to.as_ref(), &sent);
+    let answer = wait
+        .map(|patience| wait_for_answer(client, sender, question, patience))
+        .transpose()?;
+    Ok((question, answer))
+}
+
+fn post_once(
+    patience: Option<&mut Patience>,
+    mut post: impl FnMut() -> Result<Sent, ClientError>,
+) -> Result<Sent, Box<dyn Error>> {
+    let sent = match patience {
+        Some(patience) => patience.reach(post),
+        None => post(),
+    };
+    sent.map_err(|error| match error {
+        maybe @ (ClientError::Lost(_) | ClientError::NoReply(_)) => format!(
+            "the question was sent, but no reply came, so Ludwig may or may not have it; it \
+             was not sent again: look on the page, or ask the operator, before asking again. \
+             {maybe}"
+        )
+        .into(),
+        other => other.into(),
+    })
 }
 
 /// Show the operator files, without a question
@@ -209,12 +246,22 @@ pub fn answer(
 ) -> Result<Success, Box<dyn Error>> {
     let sender = sender(session)?;
     let client = client(ctx)?;
-    let answer = if no_wait.0 {
-        client.answer_to(sender, item.0)?
-    } else {
-        wait_for_answer(&client, &sender, item.0)?
-    };
+    let answer = answer_of(&client, &sender, item.0, no_wait, &mut Patience::real())?;
     Ok(report(item.0, &answer)?)
+}
+
+fn answer_of(
+    client: &Client,
+    sender: &Sender,
+    item: MessageId,
+    no_wait: NoWait,
+    patience: &mut Patience,
+) -> Result<Answer, ClientError> {
+    if no_wait.0 {
+        client.answer_to(sender.clone(), item)
+    } else {
+        wait_for_answer(client, sender, item, patience)
+    }
 }
 
 /// A message to a repo that was never heard from waits there, but it may be a typo.
@@ -297,24 +344,25 @@ fn wait_for_answer(
     client: &Client,
     sender: &Sender,
     item: MessageId,
+    patience: &mut Patience,
 ) -> Result<Answer, ClientError> {
     poll(
         || client.answer_to(sender.clone(), item),
         || eprintln!("{item} is put off; still waiting"),
-        || thread::sleep(POLL_INTERVAL),
+        patience,
     )
 }
 
 /// The first answer that isn't open. `put_off` is called each time the item is put off.
-/// Any error ends the wait, one from a daemon that went away included.
+/// A daemon that is down is waited for; any other error ends the wait.
 fn poll(
     mut answer: impl FnMut() -> Result<Answer, ClientError>,
     mut put_off: impl FnMut(),
-    mut pause: impl FnMut(),
+    patience: &mut Patience,
 ) -> Result<Answer, ClientError> {
     let mut was_later = false;
     loop {
-        match answer()? {
+        match patience.call(&mut answer)? {
             Answer::Open { later } => {
                 if later && !was_later {
                     put_off();
@@ -323,7 +371,7 @@ fn poll(
             }
             closed => return Ok(closed),
         }
-        pause();
+        patience.pause(POLL_INTERVAL);
     }
 }
 
@@ -331,7 +379,11 @@ fn poll(
 mod tests {
     use super::*;
     use crate::app;
+    use crate::patience::tests::Seen;
+    use crate::patience::{BACK, DOWN};
+    use crate::test_daemon::{Counted, daemon, sender};
     use hicli::{Stop, cli};
+    use std::sync::Arc;
 
     #[test]
     fn a_wait_ends_when_the_item_is_closed() {
@@ -350,19 +402,166 @@ mod tests {
             let end = Ok(closed.clone());
             let answers = [open(false), open(true), open(true), open(false), end];
             let mut answers = answers.into_iter();
-            let (mut told, mut pauses) = (0, 0);
-            let end = poll(|| answers.next().unwrap(), || told += 1, || pauses += 1);
+            let mut told = 0;
+            let seen = Seen::default();
+            let mut patience = seen.patience();
+            let end = poll(|| answers.next().unwrap(), || told += 1, &mut patience);
             assert_eq!(end.unwrap(), closed);
-            assert_eq!((told, pauses), (1, 4));
+            drop(patience);
+            assert_eq!(told, 1);
+            assert_eq!(seen.take(), ["1s"; 4]);
         }
     }
 
     #[test]
-    fn a_wait_ends_when_the_daemon_is_gone() {
-        let open = Ok(Answer::Open { later: false });
-        let mut answers = [open, Err(ClientError::NotRunning)].into_iter();
-        let error = poll(|| answers.next().unwrap(), || {}, || {}).unwrap_err();
-        assert!(error.to_string().contains("isn't running"));
+    fn a_wait_outlasts_a_daemon_that_is_down_and_ends_on_another_error() {
+        let open = || Ok(Answer::Open { later: false });
+        let down = || Err(ClientError::NotRunning);
+        let closed = Answer::Closed { reply: None };
+        let mut answers = [open(), down(), down(), Ok(closed.clone())].into_iter();
+        let seen = Seen::default();
+        let end = poll(|| answers.next().unwrap(), || {}, &mut seen.patience());
+        assert_eq!(end.unwrap(), closed);
+        assert_eq!(seen.take(), ["1s", DOWN, "500ms", "1s", BACK]);
+
+        let refused = Err(ClientError::Refused("not yours".into()));
+        let mut answers = [open(), refused].into_iter();
+        let end = poll(|| answers.next().unwrap(), || {}, &mut seen.patience());
+        assert_eq!(end.unwrap_err().to_string(), "not yours");
+    }
+
+    /// A question asked of a daemon that goes away during the wait, and comes back, is
+    /// asked once and answered.
+    #[test]
+    fn a_question_is_posted_once_and_its_answer_waited_for_through_a_restart() {
+        let address = "inproc://restarted";
+        let asked = Arc::new(Counted::default());
+        let open = Answer::Open { later: false };
+        let closed = Answer::Closed {
+            reply: Some("Yes".into()),
+        };
+        let first = daemon(address, &open, &asked);
+        let mut running = Some(first);
+        let seen = Seen::default();
+        // The first pause is between polls: the daemon goes away there. It comes back in
+        // the second, before the first retry.
+        let mut patience = seen.patience_and(|| match running.take() {
+            Some(first) => first.stop(),
+            None => running = Some(daemon(address, &closed, &asked)),
+        });
+        let client = Client::new(address);
+        let ask = Ask::new(None, "?");
+        let (question, answer) =
+            ask_once(&client, &sender(), ask, vec![], Some(&mut patience)).unwrap();
+        drop(patience);
+        assert_eq!((question, answer), ("7".parse().unwrap(), Some(closed)));
+        assert_eq!(seen.take(), ["1s", DOWN, "500ms", BACK]);
+        assert_eq!(asked.asked(), 1);
+        running.take().unwrap().stop();
+    }
+
+    #[test]
+    fn a_wait_starts_while_the_daemon_is_absent_and_ends_once_it_is_there() {
+        let address = "inproc://absent";
+        let asked = Arc::new(Counted::default());
+        let closed = Answer::Closed { reply: None };
+        let mut running = None;
+        let seen = Seen::default();
+        let mut patience = seen.patience_and(|| {
+            running.get_or_insert_with(|| daemon(address, &closed, &asked));
+        });
+        let client = Client::new(address);
+        let item = "7".parse().unwrap();
+        let answer = wait_for_answer(&client, &sender(), item, &mut patience).unwrap();
+        drop(patience);
+        assert_eq!(answer, closed);
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+        running.take().unwrap().stop();
+    }
+
+    #[test]
+    fn without_a_wait_an_absent_daemon_fails_at_once() {
+        let client = Client::new("inproc://never");
+        let failed = ask_once(&client, &sender(), Ask::new(None, "?"), vec![], None);
+        let failed = failed.unwrap_err();
+        let failed = failed.downcast_ref::<ClientError>();
+        assert!(
+            matches!(failed, Some(ClientError::NotRunning)),
+            "{failed:?}"
+        );
+    }
+
+    #[test]
+    fn a_question_waits_for_a_daemon_that_is_absent_before_it_is_posted() {
+        let address = "inproc://absent-at-first";
+        let asked = Arc::new(Counted::default());
+        let closed = Answer::Closed { reply: None };
+        let mut running = None;
+        let seen = Seen::default();
+        let mut patience = seen.patience_and(|| {
+            running.get_or_insert_with(|| daemon(address, &closed, &asked));
+        });
+        let client = Client::new(address);
+        let ask = Ask::new(None, "?");
+        let (_, answer) = ask_once(&client, &sender(), ask, vec![], Some(&mut patience)).unwrap();
+        drop(patience);
+        assert_eq!(answer, Some(closed));
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+        assert_eq!(asked.asked(), 1);
+        running.take().unwrap().stop();
+    }
+
+    #[test]
+    fn a_question_that_a_daemon_may_have_got_is_never_posted_again() {
+        let sent = || {
+            Ok(Sent {
+                id: "7".parse().unwrap(),
+                known_repos: vec![],
+            })
+        };
+        for unanswered in [
+            ClientError::Lost(nng::Error::ConnectionReset),
+            ClientError::NoReply(nng::Error::TimedOut),
+        ] {
+            let mut posts = [Err(ClientError::NotRunning), Err(unanswered), sent()].into_iter();
+            let mut posted = 0;
+            let seen = Seen::default();
+            let failed = post_once(Some(&mut seen.patience()), || {
+                posted += 1;
+                posts.next().unwrap()
+            })
+            .unwrap_err();
+            assert_eq!(posted, 2);
+            assert!(failed.to_string().contains("not sent again"), "{failed}");
+            assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+        }
+    }
+
+    #[test]
+    fn an_answer_without_a_wait_fails_at_once_and_with_one_waits() {
+        let address = "inproc://answer-glue";
+        let client = Client::new(address);
+        let item = "7".parse().unwrap();
+        let mut patience = Patience::new(|_| panic!("waited"), |line| panic!("{line}"));
+        let at_once = answer_of(&client, &sender(), item, NoWait(true), &mut patience);
+        assert!(
+            matches!(at_once, Err(ClientError::NotRunning)),
+            "{at_once:?}"
+        );
+
+        let seen = Seen::default();
+
+        let asked = Arc::new(Counted::default());
+        let closed = Answer::Closed { reply: None };
+        let mut running = None;
+        let mut patience = seen.patience_and(|| {
+            running.get_or_insert_with(|| daemon(address, &closed, &asked));
+        });
+        let waited = answer_of(&client, &sender(), item, NoWait(false), &mut patience);
+        drop(patience);
+        assert_eq!(waited.unwrap(), closed);
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+        running.take().unwrap().stop();
     }
 
     #[test]
