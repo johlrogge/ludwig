@@ -856,21 +856,70 @@ function fileOf(state: State, file: FileLink): View<Action> {
       },
     },
     h("summary", {}, name),
-    open ? [fileContent(name, content), fileLink(url)] : null,
+    open ? [...fileContent(name, content), fileLink(url)] : null,
   );
 }
 
-function fileContent(name: string, content: FileContent): View<Action> {
+function fileContent(name: string, content: FileContent): View<Action>[] {
   switch (content.state) {
     case "loading":
-      return h("p", { class: "empty" }, "Loading…");
+      return [h("p", { class: "empty" }, "Loading…")];
     case "failed":
-      return h("p", { class: "error" }, content.error);
+      return [h("p", { class: "error" }, content.error)];
     case "loaded":
-      return isMarkdown(name)
-        ? h("div", { class: "text markdown" }, markdown(content.text))
-        : h("pre", { class: "file-text" }, content.text);
+      return loadedFile(name, content);
   }
+}
+
+/** How much of a file shows here: more would stall the page. */
+export const SHOWN_BYTES = 256 * 1024;
+
+/**
+ * Made once for each file that arrived, which stays as it is in the state: a file is up
+ * to 8 MiB, and the page is drawn on every key typed.
+ */
+const loadedFiles = new WeakMap<LoadedFile, View<Action>[]>();
+
+type LoadedFile = Extract<FileContent, { state: "loaded" }>;
+
+function loadedFile(name: string, content: LoadedFile): View<Action>[] {
+  const made = loadedFiles.get(content);
+  if (made !== undefined) return made;
+  const views = fileText(name, content.text);
+  loadedFiles.set(content, views);
+  return views;
+}
+
+/** Markdown rendered, other text as it is; past `SHOWN_BYTES`, its start as text. */
+function fileText(name: string, text: string): View<Action>[] {
+  const start = startOf(text, SHOWN_BYTES);
+  if (start !== null) {
+    return [
+      h("pre", { class: "file-text" }, start),
+      h(
+        "p",
+        { class: "empty" },
+        "The file goes on: only its first 256 KiB show here, as plain text.",
+      ),
+    ];
+  }
+  return [
+    isMarkdown(name)
+      ? h("div", { class: "text markdown" }, markdown(text))
+      : h("pre", { class: "file-text" }, text),
+  ];
+}
+
+/** The text in the first `bytes` of its UTF-8, whole characters; null if it all fits. */
+export function startOf(text: string, bytes: number): string | null {
+  // A UTF-16 unit is at most three bytes of UTF-8.
+  if (text.length <= bytes / 3) return null;
+  const utf8 = new TextEncoder().encode(text);
+  if (utf8.length <= bytes) return null;
+  let cut = bytes;
+  // Not inside a character: a continuation byte is 10xxxxxx.
+  while (cut > 0 && (utf8[cut]! & 0xc0) === 0x80) cut--;
+  return new TextDecoder().decode(utf8.subarray(0, cut));
 }
 
 function isMarkdown(name: string): boolean {

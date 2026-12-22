@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import type { Activity, Deck } from "../src/api.ts";
 import { start } from "../src/app.ts";
-import { page } from "../src/page.ts";
+import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
+import type { View } from "../src/view.ts";
 import { renderer } from "../src/reconcile.ts";
 import { type Action, type Effect, init, update } from "../src/state.ts";
 import { FakeDocument, FakeElement } from "./dom.ts";
@@ -37,6 +38,20 @@ function open(...actions: Action[]) {
 }
 
 const arrived = (view = sample): Action => ({ type: "view", view });
+const showVision: Action = { type: "showFile", url: "/files/3/0", open: true };
+
+/** What an open file shows, from the views of the page, as they are. */
+function fileViewsIn(views: readonly View<Action>[]): View<Action>[] {
+  return views.flatMap((view) => {
+    if (typeof view === "string") return [];
+    if (view.tag === "details" && view.attrs.class === "file") {
+      return view.children.filter((child) =>
+        typeof child !== "string" && child.tag !== "summary"
+      ).slice(0, 1);
+    }
+    return fileViewsIn(view.children);
+  });
+}
 const texts = (nodes: FakeElement[]) => nodes.map((node) => node.text);
 
 /** The paragraphs and the headlines that open cards, in document order. */
@@ -249,6 +264,47 @@ Deno.test("a text file opens to show it, markdown rendered, loaded once", () => 
   dispatch(arrived());
   assert.deepEqual(texts(fold().all("h3")), ["Vision"]);
   assert.equal(effects.length, count);
+});
+
+Deno.test("an opened file is rendered once, not on every key typed", () => {
+  const states = [arrived(), showVision, {
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: { state: "loaded", text: "# Vision\n\n*yes*" },
+  }, { type: "draft", item: 3, text: "typing" }] satisfies Action[];
+  const state = states.reduce((s, a) => update(s, a).state, init.state);
+  const before = fileViewsIn(page(state).body);
+  const typed = update(state, { type: "draft", item: 3, text: "typing on" });
+  const after = fileViewsIn(page(typed.state).body);
+  assert.equal(before.length, 1);
+  assert.equal(after[0], before[0]);
+});
+
+Deno.test("a file past 256 KiB shows its start as plain text, cut, with a note", () => {
+  const { root, dispatch } = open(arrived(), showVision);
+  const fold = () => root.all("article")[0]!.all("details")[0]!;
+  // Three bytes each in UTF-8, so the cut falls inside one and backs off to its start.
+  const text = "# Heading\n" + "€".repeat(SHOWN_BYTES / 3 + 10);
+  dispatch({
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: { state: "loaded", text },
+  });
+  assert.deepEqual(fold().all("h3"), []);
+  const [pre] = fold().all("pre");
+  const shown = new TextEncoder().encode(pre!.text).length;
+  assert.ok(text.startsWith(pre!.text));
+  assert.ok(shown <= SHOWN_BYTES && shown > SHOWN_BYTES - 3, `${shown}`);
+  assert.match(fold().text, /only its first 256 KiB show here/);
+  assert.deepEqual(texts(fold().all("a")), ["Open it in a new tab"]);
+});
+
+Deno.test("a file of exactly 256 KiB shows whole", () => {
+  assert.equal(startOf("a".repeat(SHOWN_BYTES), SHOWN_BYTES), null);
+  assert.equal(
+    startOf("a".repeat(SHOWN_BYTES + 1), SHOWN_BYTES)?.length,
+    SHOWN_BYTES,
+  );
 });
 
 Deno.test("a text file that isn't markdown is shown as it is", () => {
