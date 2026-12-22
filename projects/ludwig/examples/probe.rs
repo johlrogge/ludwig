@@ -21,7 +21,7 @@ use std::time::Duration;
 use repos::{Bytes, Private, Repo, Ssh};
 use runner::Instance;
 use sandbox::{Sandbox, Sandboxes, Tools};
-use secrets::{MemorySecrets, Secret, Secrets};
+use secrets::{MemorySecrets, Secrets};
 
 type Failure = Box<dyn Error>;
 
@@ -72,11 +72,10 @@ fn probe() -> Result<usize, Failure> {
         ssh: None,
     };
     let mut checks = Checks {
-        sandbox: sandboxes.prepare(&repo, instance.places(&repo.name))?,
+        sandbox: sandboxes.prepare(&repo, instance.places(&repo.name), None)?,
         repo: repo.dir,
         run: places.run.clone(),
         bin: bin.clone(),
-        key: None,
         wrong: 0,
     };
     files(&mut checks, &home, &places);
@@ -382,8 +381,11 @@ fn ssh(
     fs::create_dir_all(&repo.dir)?;
     make_repo(&repo.dir)?;
     let mut checks = Checks {
-        sandbox: sandboxes.prepare(&repo, instance.places(&repo.name))?,
-        key: Some(secrets.fetch(&repo.name, &id)?),
+        sandbox: sandboxes.prepare(
+            &repo,
+            instance.places(&repo.name),
+            Some(secrets.fetch(&repo.name, &id)?),
+        )?,
         repo: repo.dir,
         run: places.run.clone(),
         bin,
@@ -571,8 +573,6 @@ struct Checks {
     run: PathBuf,
     /// Where `ludwig` is.
     bin: PathBuf,
-    /// For the sandbox's ssh agent, if it has one.
-    key: Option<Secret>,
     wrong: usize,
 }
 
@@ -630,10 +630,7 @@ impl Checks {
             return false;
         };
         let mut running = Running(running);
-        let agent = self.sandbox.agent().filter(|_| inside);
-        if let (Some(agent), Some(key)) = (agent, &self.key)
-            && let Err(e) = agent.load(key.bytes(), Duration::from_secs(30))
-        {
+        if inside && let Err(e) = self.sandbox.give_key(Duration::from_secs(30)) {
             println!("  (the agent got no key: {e})");
             return false;
         }

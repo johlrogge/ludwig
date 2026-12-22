@@ -224,6 +224,10 @@ impl Args {
 mod tests {
     use super::*;
 
+    fn key() -> secrets::Secret {
+        secrets::Secret::new(zeroize::Zeroizing::new(b"key".to_vec()))
+    }
+
     fn seen(read: &[&str]) -> Seen {
         Seen {
             dir: "/home/n/projects/utsikt".into(),
@@ -364,7 +368,7 @@ mod tests {
                 address: [192, 168, 1, 5].into(),
             }],
             known_hosts: String::new(),
-            agent: Agent::prepare(&dir, Path::new("/usr/bin/ssh-add")).unwrap(),
+            agent: Agent::prepare(&dir, Path::new("/usr/bin/ssh-add"), key()).unwrap(),
         });
         let args = args(&seen);
         let dir = dir.to_str().unwrap();

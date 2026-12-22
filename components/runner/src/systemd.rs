@@ -223,7 +223,7 @@ impl Units for SystemdUnits {
         self.prepare(&repo.name, dtach)
             .map_err(|e| UnitsError(format!("cannot prepare {terminals}: {e}")))?;
         let places = self.instance.places(&repo.name);
-        let sandbox = self.sandboxes.prepare(repo, places);
+        let sandbox = self.sandboxes.prepare(repo, places, key);
         let sandbox = sandbox.map_err(|e| UnitsError(e.to_string()))?;
         let claude = claude(conversation, kickoff, sandbox.told());
         let mut session = ["/bin/sh", "-c", SESSION].map(OsString::from).to_vec();
@@ -241,21 +241,21 @@ impl Units for SystemdUnits {
             &self.instance.slice(),
             &format!("MemoryMax={}", TOTAL_MEMORY.0),
         ])?;
-        match self.call(&self.programs.systemd_run, &args, START_LIMIT)? {
-            Ok(_) => {}
+        let run = || match self.call(&self.programs.systemd_run, &args, START_LIMIT)? {
+            Ok(_) => Ok(()),
             Err(e @ CallError::TimedOut { .. }) => {
                 let error = format!("{e}, so the session may or may not have started");
-                return Err(UnitsError(error));
+                Err(UnitsError(error))
             }
-            Err(e) => return Err(in_words(e)),
-        }
-        // The session waits for it, and without it gives up and fails.
-        match (sandbox.agent(), key) {
-            (Some(agent), Some(key)) => agent
-                .load(key.bytes(), START_LIMIT)
-                .map_err(|e| UnitsError(e.to_string())),
-            _ => Ok(()),
-        }
+            Err(e) => Err(in_words(e)),
+        };
+        let give_key = || {
+            let given = sandbox.give_key(START_LIMIT);
+            given.map_err(|e| UnitsError(e.to_string()))
+        };
+        let unit = self.instance.unit(&repo.name);
+        let stop = || self.systemctl(&["stop", "--no-block", &unit]).map(drop);
+        start_then_key(run, give_key, stop)
     }
 
     fn stop(&self, repo: &RepoName) -> Result<(), UnitsError> {
@@ -289,6 +289,24 @@ impl Units for SystemdUnits {
         }
         Ok(found)
     }
+}
+
+/// Start the unit, and then give the ssh agent in it the key that it waits for, if it has
+/// one. A unit whose agent got none is stopped: it would wait, and then fail.
+fn start_then_key(
+    start: impl FnOnce() -> Result<(), UnitsError>,
+    give_key: impl FnOnce() -> Result<(), UnitsError>,
+    stop: impl FnOnce() -> Result<(), UnitsError>,
+) -> Result<(), UnitsError> {
+    start()?;
+    let Err(error) = give_key() else {
+        return Ok(());
+    };
+    let error = match stop() {
+        Ok(()) => format!("{error}, so the session is stopped"),
+        Err(e) => format!("{error}, and the session can't be stopped: {e}"),
+    };
+    Err(UnitsError(error))
 }
 
 /// The arguments for `systemd-run --user`. `session` is what runs in the terminal.
@@ -619,6 +637,39 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
         assert_eq!(fs::read_link(units.instance.dtach()).unwrap(), dtach);
         let mode = fs::metadata(units.instance.terminals()).unwrap().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn the_key_is_given_once_the_unit_runs_and_without_it_the_unit_stops() {
+        use std::cell::RefCell;
+        let done = RefCell::new(Vec::new());
+        let step = |name: &'static str, works: bool| {
+            let done = &done;
+            move || {
+                done.borrow_mut().push(name);
+                match works {
+                    true => Ok(()),
+                    false => Err(UnitsError(format!("{name} failed"))),
+                }
+            }
+        };
+        let steps = |start, key, stop| {
+            done.borrow_mut().clear();
+            let started =
+                start_then_key(step("start", start), step("key", key), step("stop", stop));
+            let done = done.borrow().clone();
+            (started.map_err(|e| e.to_string()), done)
+        };
+        assert_eq!(steps(true, true, true), (Ok(()), vec!["start", "key"]));
+        let not_started = (Err("start failed".into()), vec!["start"]);
+        assert_eq!(steps(false, true, true), not_started);
+        let stopped = Err("key failed, so the session is stopped".into());
+        assert_eq!(
+            steps(true, false, true),
+            (stopped, vec!["start", "key", "stop"])
+        );
+        let running = Err("key failed, and the session can't be stopped: stop failed".into());
+        assert_eq!(steps(true, false, false).0, running);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use program::{CallError, call, call_with};
 use repos::SshHost;
+use secrets::Secret;
 use zeroize::Zeroizing;
 
 use crate::SandboxError;
@@ -161,16 +162,17 @@ fn replace(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     fs::rename(new, dir.join(name))
 }
 
-/// The ssh agent of one session.
-#[derive(Debug, Clone)]
+/// The ssh agent of one session, with the key that it is to get.
+#[derive(Debug)]
 pub struct Agent {
     dir: PathBuf,
     ssh_add: PathBuf,
+    key: Secret,
 }
 
 impl Agent {
     /// Ready for a new agent: no socket of an old one is left.
-    pub(crate) fn prepare(dir: &Path, ssh_add: &Path) -> io::Result<Self> {
+    pub(crate) fn prepare(dir: &Path, ssh_add: &Path, key: Secret) -> io::Result<Self> {
         let socket = dir.join(SOCKET);
         if socket.as_os_str().len() > 107 {
             let error = format!("{} is too long for a socket", socket.display());
@@ -181,6 +183,7 @@ impl Agent {
         Ok(Self {
             dir: dir.to_owned(),
             ssh_add: ssh_add.to_owned(),
+            key,
         })
     }
 
@@ -191,7 +194,8 @@ impl Agent {
 
     /// Give the key to the agent of a command that was started, once it listens. The key
     /// goes through a pipe, and never to a file.
-    pub fn load(&self, key: &[u8], limit: Duration) -> Result<(), SandboxError> {
+    pub(crate) fn load(&self, limit: Duration) -> Result<(), SandboxError> {
+        let key = self.key.bytes();
         let deadline = Instant::now() + limit;
         let socket = self.dir.join(SOCKET);
         while UnixStream::connect(&socket).is_err() {
@@ -436,7 +440,11 @@ bmRsZQAAAAAAAAAFcHJvYmUBAgMEBQY=
             .status()
             .unwrap();
         assert!(made.success());
-        let agent = Agent::prepare(&root.path().join("agent"), Path::new("ssh-add")).unwrap();
+        let private = fs::read(&key).unwrap();
+        let without_ending = &private[..private.len() - 1];
+        let secret = Secret::new(Zeroizing::new(without_ending.to_vec()));
+        let agent = Agent::prepare(&root.path().join("agent"), Path::new("ssh-add"), secret);
+        let agent = agent.unwrap();
         let socket = agent.dir().join(SOCKET);
         let inside = format!("SSH_AUTH_SOCK={} ssh-add -L", socket.display());
         let mut run = Command::new("/bin/sh");
@@ -445,16 +453,14 @@ bmRsZQAAAAAAAAAFcHJvYmUBAgMEBQY=
             .args(["ssh-agent", "ssh-add"]);
         run.args(["/bin/sh", "-c", &inside]);
         let running = run.stdout(std::process::Stdio::piped()).spawn().unwrap();
-        let private = fs::read(&key).unwrap();
-        let without_ending = &private[..private.len() - 1];
-        agent.load(without_ending, Duration::from_secs(10)).unwrap();
+        agent.load(Duration::from_secs(10)).unwrap();
         let output = running.wait_with_output().unwrap();
         assert!(output.status.success());
         let public = fs::read_to_string(key.with_extension("pub")).unwrap();
         assert_eq!(String::from_utf8(output.stdout).unwrap(), public);
         assert!(!socket.exists(), "the agent ended with the command");
 
-        let error = agent.load(b"not a key", Duration::ZERO).unwrap_err();
+        let error = agent.load(Duration::ZERO).unwrap_err();
         assert_eq!(
             error.to_string(),
             "cannot give the key to the ssh agent: it did not start"
