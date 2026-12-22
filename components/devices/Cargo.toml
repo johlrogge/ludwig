@@ -1,0 +1,22 @@
+[package]
+name = "devices"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Devices that may use the page over the network: pairing codes, their keys, and the fold of who is paired"
+
+[dependencies]
+base64.workspace = true
+chrono.workspace = true
+getrandom.workspace = true
+serde.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true
