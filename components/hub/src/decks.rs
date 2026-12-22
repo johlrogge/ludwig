@@ -13,7 +13,7 @@ use runner::Run;
 use serde::Serialize;
 
 use crate::calls::Calls;
-use crate::goal_tree::{Goals, goals_of};
+use crate::goal_tree::Goals;
 use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
 use crate::progress::{self, Progress, UNHEARD};
@@ -229,7 +229,13 @@ where
     let asking = calls.asking(repo, *now).into_iter();
     let block = sources.block_of(repo);
     let shelf = sources.shelves.of(repo);
-    let goals = goals_of(sources.shelves.goals_of(repo), shelf.flatten());
+    let goals = match sources.shelves.goals_of(repo) {
+        None => Goals::None {
+            why: "not on the list".into(),
+        },
+        Some(None) => Goals::Unread,
+        Some(Some(goals)) => goals.clone(),
+    };
     let issues = match shelf {
         None => Issues::None {
             why: "not on the list".into(),

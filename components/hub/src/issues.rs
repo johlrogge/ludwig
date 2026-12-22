@@ -10,6 +10,8 @@ use goals::Ledger;
 use issue::Shelf;
 use runner::Runner;
 
+use crate::goal_tree::{self, Goals};
+
 /// For how long a look tells what the files say now.
 const FRESH: TimeDelta = TimeDelta::seconds(10);
 
@@ -23,10 +25,19 @@ struct Listed {
     latest: Option<(Look, DateTime<Utc>)>,
 }
 
-/// What one look at a repo found.
+/// What one look at a repo found: its issues, and its goals as the deck shows them. The
+/// goals are folded once, when the look is made, and the ledger they come from is dropped:
+/// only the bounded fold stays.
 pub struct Look {
     pub issues: Shelf,
-    pub goals: Ledger,
+    pub goals: Goals,
+}
+
+impl Look {
+    pub fn of(issues: Shelf, ledger: Ledger) -> Self {
+        let goals = goal_tree::fold(&ledger, &issues);
+        Self { issues, goals }
+    }
 }
 
 impl Shelves {
@@ -65,7 +76,9 @@ impl Shelves {
         for listed in &mut self.0 {
             let look = Look {
                 issues: Shelf::Bad(format!("issues: {why}")),
-                goals: Ledger::Bad(format!("goals: {why}")),
+                goals: Goals::Bad {
+                    problem: format!("goals: {why}"),
+                },
             };
             listed.latest = Some((look, now));
         }
@@ -89,7 +102,7 @@ impl Shelves {
     }
 
     /// The same, for its goals.
-    pub fn goals_of(&self, repo: &RepoName) -> Option<Option<&Ledger>> {
+    pub fn goals_of(&self, repo: &RepoName) -> Option<Option<&Goals>> {
         let look = self.look_of(repo)?;
         Some(look.map(|look| &look.goals))
     }
@@ -97,5 +110,35 @@ impl Shelves {
     fn look_of(&self, repo: &RepoName) -> Option<Option<&Look>> {
         let listed = self.0.iter().find(|listed| listed.repo == *repo)?;
         Some(listed.latest.as_ref().map(|(look, _)| look))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use repos::{Bytes, Repo};
+    use runner::MemoryUnits;
+
+    #[test]
+    fn the_goals_are_folded_once_per_look_and_kept_not_refolded() {
+        let at: DateTime<Utc> = "2026-12-21T11:03:00Z".parse().unwrap();
+        let repo = Repo {
+            name: "ludwig".parse().unwrap(),
+            dir: "/projects/ludwig".into(),
+            read: vec![],
+            memory: Bytes::gb(8),
+            ssh: vec![],
+            color: None,
+            commands: Default::default(),
+        };
+        let name = repo.name.clone();
+        let mut shelves = Shelves::new(&Runner::new(vec![repo], MemoryUnits::new(move || at)));
+        let look = Look::of(Shelf::NoDir, Ledger::Bad("tests/x.goals: y".into()));
+        shelves.take_in(vec![(name.clone(), look)], at);
+        let first = shelves.goals_of(&name).flatten().unwrap();
+        let problem = "tests/x.goals: y".into();
+        assert_eq!(*first, Goals::Bad { problem });
+        let again = shelves.goals_of(&name).flatten().unwrap();
+        assert!(std::ptr::eq(first, again), "the same fold, not another");
     }
 }

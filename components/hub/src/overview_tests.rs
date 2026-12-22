@@ -480,6 +480,22 @@ fn goals_are_read_in_the_look_at_the_issues_and_marked_by_the_issue_being_done()
 }
 
 #[test]
+fn a_publish_between_looks_shows_the_goals_of_the_last_look() {
+    let overview = Overview::new();
+    overview
+        .goals
+        .put("/projects/ludwig", &[("spec.goals", GOALS)]);
+    overview.hub.refresh_issues();
+    let read = overview.deck().goals;
+    assert!(matches!(read, Goals::Read { .. }), "{read:?}");
+    overview
+        .goals
+        .put("/projects/ludwig", &[("spec.goals", "{}\n")]);
+    overview.listed(&[]);
+    assert_eq!(overview.deck().goals, read);
+}
+
+#[test]
 fn goals_are_shown_only_from_a_recent_look() {
     let overview = Overview::new();
     overview.tick(11);

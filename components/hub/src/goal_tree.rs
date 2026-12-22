@@ -113,23 +113,19 @@ pub enum Marked {
     Unknown { name: String },
 }
 
-/// From the latest look: `None` if the repo isn't listed, `Some(None)` before a look.
-pub fn goals_of(ledger: Option<Option<&Ledger>>, issues: Option<&Shelf>) -> Goals {
+/// What a look found, as the deck shows it, with the goal of the issue being done in the
+/// same look marked. Once per look: the deck keeps this, never the ledger.
+pub fn fold(ledger: &Ledger, issues: &Shelf) -> Goals {
     let targets = match ledger {
-        None => {
-            let why = "not on the list".into();
-            return Goals::None { why };
-        }
-        Some(None) => return Goals::Unread,
-        Some(Some(Ledger::NoFile)) => {
+        Ledger::NoFile => {
             let why = "no goals file".into();
             return Goals::None { why };
         }
-        Some(Some(Ledger::Bad(problem))) => {
+        Ledger::Bad(problem) => {
             let problem = problem.clone();
             return Goals::Bad { problem };
         }
-        Some(Some(Ledger::Read(targets))) => targets,
+        Ledger::Read(targets) => targets,
     };
     let all = || targets.iter().flat_map(|target| &target.goals);
     let marked = doing_goal(issues).map(|name| match all().find(|goal| goal.name == name) {
@@ -156,8 +152,8 @@ pub fn goals_of(ledger: Option<Option<&Ledger>>, issues: Option<&Shelf>) -> Goal
 }
 
 /// The goal of the first issue, by number, that is being done and names one.
-fn doing_goal(issues: Option<&Shelf>) -> Option<&str> {
-    let Some(Shelf::Read(issues)) = issues else {
+fn doing_goal(issues: &Shelf) -> Option<&str> {
+    let Shelf::Read(issues) = issues else {
         return None;
     };
     let mut doing = issues.iter().filter(|issue| issue.status == Status::Doing);
@@ -483,7 +479,7 @@ mod tests {
         ledger: &Ledger,
         issues: Option<&Shelf>,
     ) -> (Freshness, usize, usize, Vec<String>, Option<Marked>) {
-        match goals_of(Some(Some(ledger)), issues) {
+        match fold(ledger, issues.unwrap_or(&Shelf::NoDir)) {
             Goals::Read {
                 fresh,
                 done,
@@ -510,7 +506,7 @@ mod tests {
     #[test]
     fn a_goal_shows_its_first_next_nodes() {
         let ledger = Ledger::Read(vec![target(Fresh::Fresh)]);
-        let Goals::Read { open, .. } = goals_of(Some(Some(&ledger)), None) else {
+        let Goals::Read { open, .. } = fold(&ledger, &Shelf::NoDir) else {
             panic!("not read");
         };
         let GoalNode::Goal(top) = &open[0] else {
@@ -579,15 +575,10 @@ mod tests {
     #[test]
     fn without_goals_to_read_it_says_why() {
         let none = |why: &str| Goals::None { why: why.into() };
-        assert_eq!(goals_of(None, None), none("not on the list"));
-        assert_eq!(goals_of(Some(None), None), Goals::Unread);
-        assert_eq!(
-            goals_of(Some(Some(&Ledger::NoFile)), None),
-            none("no goals file")
-        );
+        assert_eq!(fold(&Ledger::NoFile, &Shelf::NoDir), none("no goals file"));
         let bad = Ledger::Bad("tests/spec.goals: x".into());
         let problem = "tests/spec.goals: x".into();
-        assert_eq!(goals_of(Some(Some(&bad)), None), Goals::Bad { problem });
+        assert_eq!(fold(&bad, &Shelf::NoDir), Goals::Bad { problem });
     }
 
     fn open_goal(name: &str, subgoals: Vec<String>) -> Goal {
@@ -604,7 +595,7 @@ mod tests {
 
     /// The tree's open goals and why it is cut.
     fn shown(ledger: &Ledger) -> (Vec<GoalNode>, Option<String>) {
-        match goals_of(Some(Some(ledger)), None) {
+        match fold(ledger, &Shelf::NoDir) {
             Goals::Read { open, cut, .. } => (open, cut),
             other => panic!("{other:?}"),
         }

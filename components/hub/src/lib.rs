@@ -317,11 +317,8 @@ impl Hub {
         };
         let (issues, goals) = (&*self.0.issue_files, &*self.0.goal_files);
         let read = |(repo, dir): (RepoName, PathBuf)| {
-            let look = Look {
-                issues: issue::read(issues, &dir.join("issues")),
-                goals: goals::read(goals, &dir),
-            };
-            (repo, look)
+            let shelf = issue::read(issues, &dir.join("issues"));
+            (repo, Look::of(shelf, goals::read(goals, &dir)))
         };
         let look: Vec<(RepoName, Look)> = dirs.into_iter().map(read).collect();
         let mut owner = self.owner();
