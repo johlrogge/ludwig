@@ -15,7 +15,7 @@ Done when a session runs a listed command that needs a secret, gets its output, 
 
 Needs a plan Joakim has OK'd before it is built.
 
-## Design (architect, 2026-12-22; not yet OK'd)
+## Design (architect, 2026-12-22; OK'd by Joakim, question 388)
 
 - `ludwig run <name> [values]` through the repo's own door; only that repo's `commands` in `repos.json`.
 - An entry: `program` (resolved on the daemon's PATH when the list is read; refused inside any repo or `read` dir), `args` of fixed strings and typed slots (`{"number": label}`, `{"choice": [..]}`; no free text, no value starting with `-`, one argv element each, no shell), `secret`, `env` (not PATH, HOME, LD_*, BASH_ENV, ENV), `standing` (default false), `timeout` (default 60 s, at most 600). No working dir.
