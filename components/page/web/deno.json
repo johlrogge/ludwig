@@ -1,14 +1,26 @@
 {
+  "exclude": [
+    "src/vendor/"
+  ],
   "compilerOptions": {
-    "lib": ["dom", "dom.iterable", "esnext", "deno.ns"],
+    "lib": [
+      "dom",
+      "dom.iterable",
+      "esnext",
+      "deno.ns"
+    ],
     "strict": true,
     "noUncheckedIndexedAccess": true,
     "exactOptionalPropertyTypes": true
   },
-  "unstable": ["sloppy-imports"],
+  "unstable": [
+    "sloppy-imports"
+  ],
   "lint": {
     "rules": {
-      "exclude": ["no-sloppy-imports"]
+      "exclude": [
+        "no-sloppy-imports"
+      ]
     }
   }
 }

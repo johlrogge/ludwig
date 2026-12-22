@@ -144,8 +144,12 @@ async fn the_page_is_served() {
     );
     let response = send(&asked(), get("/main.js"), "").await;
     assert_eq!(response.status(), StatusCode::OK);
-    let response = send(&asked(), get("/nothing.js"), "").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let response = send(&asked(), get("/vendor/marked.esm.js"), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    for missing in ["/nothing.js", "/vendor/nothing.js", "/vendor/README.md"] {
+        let response = send(&asked(), get(missing), "").await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{missing}");
+    }
 }
 
 #[tokio::test]
