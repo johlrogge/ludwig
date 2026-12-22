@@ -555,7 +555,7 @@ li {
   color: inherit;
 }
 
-/* The issue's text as it is written, its line breaks kept. */
+/* The issue's text, as markdown. */
 .card .body {
   margin: 0.25rem 0;
   white-space: pre-wrap;
@@ -575,4 +575,82 @@ li {
 
 [data-stage="doing"] .title {
   font-weight: 600;
+}
+
+/* Markdown: what people write. Its line breaks are "\n" in the text, so they are kept. */
+.markdown {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown > * + *,
+.markdown li > * + *,
+.markdown blockquote > * + * {
+  margin-top: 0.5em;
+}
+
+.markdown :is(h3, h4, h5, h6) {
+  margin-bottom: 0;
+  font-size: 1em;
+}
+
+.markdown :is(ul, ol) {
+  margin: 0;
+  padding-left: 1.5em;
+}
+
+.markdown ul {
+  list-style: disc;
+}
+
+.markdown li {
+  padding: 0;
+  border-top: none;
+}
+
+.markdown blockquote {
+  margin-left: 0;
+  margin-right: 0;
+  padding-left: 0.625rem;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+
+.markdown hr {
+  border: none;
+  border-top: 1px solid var(--line);
+}
+
+code,
+pre {
+  font-family: ui-monospace, monospace;
+  font-size: 0.875em;
+}
+
+pre code {
+  font-size: inherit;
+}
+
+pre {
+  margin: 0;
+  padding: 0.375rem 0.5rem;
+  overflow-x: auto;
+  white-space: pre;
+  background: var(--field);
+  border: 1px solid var(--line);
+}
+
+/* A text file, opened to show it here. */
+.files details {
+  flex-basis: 100%;
+}
+
+.files summary {
+  border-top: none;
+  color: var(--action);
+}
+
+.file-text {
+  max-height: 32rem;
+  overflow: auto;
 }

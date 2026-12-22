@@ -9,6 +9,7 @@ import {
   type Request,
   type RunAct,
   runWorkOn,
+  shownFile,
   type State,
   update,
   workOn,
@@ -725,4 +726,68 @@ Deno.test("a card is closed until opened, by repo and number, across views", () 
   const closed = update(state, opened("beacon", 1, false));
   assert.deepEqual(closed.effects, []);
   assert.ok(!isOpened(closed.state, card("beacon", 1)));
+});
+
+Deno.test("a text file loads when first opened, and stays loaded across views", () => {
+  const show = (open: boolean): Action => ({
+    type: "showFile",
+    url: "/files/3/0",
+    open,
+  });
+  const loaded: Action = {
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: { state: "loaded", text: "# Vision" },
+  };
+  assert.equal(shownFile(after(arrived), "/files/3/0").open, false);
+  const opening = update(after(arrived), show(true));
+  assert.deepEqual(opening.effects, [{ type: "load", url: "/files/3/0" }]);
+  assert.deepEqual(shownFile(opening.state, "/files/3/0"), {
+    open: true,
+    content: { state: "loading" },
+  });
+  // Opened again while it loads: one load is enough.
+  const twice = update(opening.state, show(true));
+  assert.deepEqual(twice.effects, []);
+
+  const state = after(arrived, show(true), loaded, show(false), arrived);
+  const again = update(state, show(true));
+  assert.deepEqual(again.effects, []);
+  assert.deepEqual(shownFile(again.state, "/files/3/0"), {
+    open: true,
+    content: { state: "loaded", text: "# Vision" },
+  });
+});
+
+Deno.test("a file whose load failed is loaded again when opened again", () => {
+  const show = (open: boolean): Action => ({
+    type: "showFile",
+    url: "/files/3/0",
+    open,
+  });
+  const failed: Action = {
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: { state: "failed", error: "The file can't be shown: gone" },
+  };
+  const state = after(arrived, show(true), failed, show(false));
+  assert.deepEqual(shownFile(state, "/files/3/0"), {
+    open: false,
+    content: { state: "failed", error: "The file can't be shown: gone" },
+  });
+  const again = update(state, show(true));
+  assert.deepEqual(again.effects, [{ type: "load", url: "/files/3/0" }]);
+  assert.deepEqual(shownFile(again.state, "/files/3/0"), {
+    open: true,
+    content: { state: "loading" },
+  });
+});
+
+Deno.test("a file that was never opened takes no content", () => {
+  const state = after(arrived, {
+    type: "fileLoaded",
+    url: "/files/9/0",
+    content: { state: "loaded", text: "unasked" },
+  });
+  assert.equal(state.files.size, 0);
 });

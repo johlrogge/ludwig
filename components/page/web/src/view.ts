@@ -1,4 +1,4 @@
-// Copied from utsikt v0.1.1. Change it there, not here. To update, read UPDATING.md there.
+// Copied from utsikt v0.3.0. Change it there, not here. To update, read UPDATING.md there.
 // Views as data. A view is a tree of plain objects and strings; reconcile.ts turns it
 // into nodes. An event names an action, or a pure function from the event to an action.
 
@@ -23,22 +23,43 @@ export interface Element<A extends Tagged> {
 export type View<A extends Tagged> = Element<A> | string;
 
 /** The tags in use, with the attributes and events each one takes. */
-interface Tags {
+interface Tags extends SvgTags {
   div: Plain;
   header: Plain;
   section: Plain;
   article: Plain;
   h1: Plain;
   h2: Plain;
+  h3: Plain;
+  h4: Plain;
+  h5: Plain;
+  h6: Plain;
   p: Plain;
   span: Plain;
+  b: Plain;
+  em: Plain;
+  strong: Plain;
+  code: Plain;
+  pre: Plain;
+  blockquote: Plain;
+  hr: Plain;
   ul: Plain;
+  ol: Plain;
   li: Plain;
   /** The browser opens and closes it, and tells with `toggle`. */
   details: { attrs: { open: boolean }; events: "toggle" };
   summary: Plain;
   label: { attrs: { for: string }; events: never };
-  a: { attrs: { href: string; target?: "_blank" }; events: never };
+  /** With `rel` and `referrerpolicy`, a link to another site tells it nothing. */
+  a: {
+    attrs: {
+      href: string;
+      target?: "_blank";
+      rel?: "noopener noreferrer";
+      referrerpolicy?: "no-referrer";
+    };
+    events: never;
+  };
   img: {
     attrs: { src: string; alt: string; loading?: "lazy" };
     events: never;
@@ -61,9 +82,20 @@ interface Tags {
     events: "input" | "keydown";
   };
   button: {
-    attrs: { type: "button"; disabled?: boolean };
+    attrs: {
+      type: "button";
+      disabled?: boolean;
+      "aria-pressed"?: AriaState;
+    };
     events: "click";
   };
+}
+
+/** The tags in use that are SVG, for icons. */
+export interface SvgTags {
+  svg: Plain;
+  /** Draws the symbol that `href` points to. */
+  use: { attrs: { href: string }; events: never };
 }
 
 interface Plain {
@@ -71,22 +103,31 @@ interface Plain {
   events: never;
 }
 
+/** Text, since boolean `false` removes an attribute and "false" must be written out. */
+type AriaState = `${boolean}`;
+
 interface CommonAttrs {
   /** Identity among siblings: the node follows its key when the order changes. */
   key?: Key;
   id?: string;
   class?: string;
-  role?: "alert" | "status";
+  role?: "alert" | "status" | "group";
+  "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-describedby"?: string;
+  "aria-busy"?: AriaState;
   [data: `data-${string}`]: string;
 }
 
 export type Tag = keyof Tags;
 
+type NodeOf =
+  & HTMLElementTagNameMap
+  & Pick<SVGElementTagNameMap, keyof SvgTags>;
+
 export type EventOn<T extends Tag, E extends Tags[T]["events"]> =
   & HTMLElementEventMap[E]
-  & { readonly currentTarget: HTMLElementTagNameMap[T] };
+  & { readonly currentTarget: NodeOf[T] };
 
 export type Attrs<T extends Tag, A extends Tagged> =
   & CommonAttrs

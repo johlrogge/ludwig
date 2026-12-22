@@ -155,3 +155,65 @@ Deno.test("the event stream gives views, and tells when it drops", () => {
     { type: "disconnected", retrying: false },
   ]);
 });
+
+/** The action that loading a file gives, when the daemon responds like this. */
+function loading(
+  respond: (init: RequestInit) => Promise<Response>,
+  later: Browser["later"] = () => {},
+): Promise<Action> {
+  const browser: Browser = {
+    fetch: (url, init) => {
+      assert.equal(url, "/files/3/0");
+      assert.equal(init.method, undefined);
+      return respond(init);
+    },
+    openEvents: unused,
+    later,
+  };
+  return new Promise((resolve) =>
+    runner(browser)({ type: "load", url: "/files/3/0" }, resolve)
+  );
+}
+
+Deno.test("a file is loaded as text, or says why it isn't", async () => {
+  const loaded = (content: object) => ({
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content,
+  });
+  const respond = (body: string, status: number) => () =>
+    Promise.resolve(new Response(body, { status }));
+  assert.deepEqual(
+    await loading(respond("# Vision\n<b>x</b>", 200)),
+    loaded({ state: "loaded", text: "# Vision\n<b>x</b>" }),
+  );
+  assert.deepEqual(
+    await loading(respond('{"error":"no such file"}', 404)),
+    loaded({
+      state: "failed",
+      error: "The file can't be shown: no such file",
+    }),
+  );
+  assert.deepEqual(
+    await loading(() => Promise.reject(new TypeError("refused"))),
+    loaded({
+      state: "failed",
+      error: "The file can't be shown: no response from the daemon.",
+    }),
+  );
+});
+
+Deno.test("a file without a response in time is aborted", async () => {
+  const timers: (() => void)[] = [];
+  const outcome = loading(
+    ({ signal }) =>
+      new Promise((_, reject) =>
+        signal!.addEventListener("abort", () => reject(signal!.reason))
+      ),
+    (run) => timers.push(run),
+  );
+  timers[0]!();
+  const action = await outcome;
+  assert.ok(action.type === "fileLoaded");
+  assert.equal(action.content.state, "failed");
+});
