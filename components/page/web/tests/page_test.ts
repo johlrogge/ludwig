@@ -156,12 +156,14 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ],
     [
       "repo mdma (not verified) to repo ludwig 21 Dec 12:09",
+      "Taken by repo ludwig",
       "Which version runs?",
       "repo ludwig 21 Dec 12:11",
       "0.1.0",
     ],
     [
       "repo ludwig to repo mdma 21 Dec 12:08",
+      "Taken by repo mdma",
       "Can you use this view?",
       "view.ts",
     ],

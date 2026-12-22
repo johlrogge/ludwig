@@ -1086,7 +1086,9 @@ function message(state: State, message: Message): View<Action> {
       "div",
       { class: "sent" },
       byline([...sender(named(party(from)), proven), ` to ${party(to)}`], at),
-      taken ? null : h("p", { class: "untaken" }, "Not taken yet"),
+      taken
+        ? h("p", { class: "taken" }, `Taken by ${party(to)}`)
+        : h("p", { class: "untaken" }, "Not taken yet"),
     ),
     h("div", { id: `item-${id}`, class: "content" }, content(state, message)),
     reply && messageReply(reply),
