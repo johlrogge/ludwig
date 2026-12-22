@@ -61,6 +61,15 @@ body {
   font: 0.9375rem/1.4 system-ui, sans-serif;
 }
 
+/* Outside what the view draws, so that it shows when the view is what failed. */
+.failed {
+  margin: 0;
+  padding: 0.5rem 1rem;
+  background: var(--bad-bg);
+  color: var(--bad);
+  text-align: center;
+}
+
 .page {
   max-width: 56rem;
   margin: 0 auto;

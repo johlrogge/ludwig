@@ -1,10 +1,12 @@
 import { start } from "./app.js";
 import { runner, save, saved } from "./effects.js";
+import { reporter } from "./failure.js";
 import { page } from "./page.js";
 import { renderer } from "./reconcile.js";
 import { initWith, update } from "./state.js";
 
 const root = document.getElementById("app")!;
+const failed = document.getElementById("failed")!;
 /** This page's version, which the daemon that served it put in. */
 const version = document
   .querySelector<HTMLMetaElement>('meta[name="ludwig-version"]')!.content;
@@ -30,4 +32,5 @@ start({ init: initWith(version, saved(store)), update, view: page }, {
   // Not requestAnimationFrame: it stops in a background tab, where the title has to
   // keep showing how much is waiting.
   schedule: (draw) => queueMicrotask(draw),
+  report: reporter(failed, console.error),
 });
