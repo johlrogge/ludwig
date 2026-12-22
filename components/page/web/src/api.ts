@@ -402,6 +402,7 @@ export interface Deck {
   /** Its newest runs of commands with a secret, newest first. */
   readonly runs: readonly RunLine[];
   readonly issues: Issues;
+  readonly goals: Goals;
 }
 
 /** What a session does now. */
@@ -439,6 +440,70 @@ export type Issues =
   | { readonly state: "bad"; readonly problem: string }
   /** Its open issues: doing, handed, next, then waiting; within a stage by number. */
   | { readonly state: "read"; readonly cards: readonly Card[] };
+
+/**
+ * What is known of a repo's goals, from the goals lines that mikado-test leaves in its
+ * `tests/<target>.goals`; never stored.
+ */
+export type Goals =
+  /** It has none to read; `why` says so: "not on the list", "no goals file". */
+  | { readonly state: "none"; readonly why: string }
+  /** Before the first look. */
+  | { readonly state: "unread" }
+  /** A file can't be read; `problem` names it. */
+  | { readonly state: "bad"; readonly problem: string }
+  | {
+    readonly state: "read";
+    readonly fresh: Freshness;
+    /** How many of its goals are done, of `total`. */
+    readonly done: number;
+    readonly total: number;
+    /** Its open goals that no open goal names, each with the open goals it names. */
+    readonly open: readonly GoalNode[];
+    /** The goal of the issue that it is doing, if that names one. */
+    readonly marked: Marked | null;
+  };
+
+/** Whether the goals come from the run that each target's findings record is of. */
+export type Freshness =
+  | { readonly state: "fresh" }
+  /** `why` for each target that isn't, such as "no source (tests/spec.goals)". */
+  | { readonly state: "notFresh"; readonly why: string };
+
+/** An open goal; its texts are the repo's, never markup. */
+export interface GoalNode {
+  readonly name: string;
+  readonly title: string;
+  readonly rank: number;
+  /** How many nodes under it don't pass. */
+  readonly open: number;
+  /** The full names of the failing nodes behind it. */
+  readonly failing: readonly string[];
+  /** Its first few next nodes, hottest first. */
+  readonly next: readonly NextNode[];
+  /** Whether it is the marked goal. */
+  readonly marked: boolean;
+  /** Whether it is shown with its subgoals earlier in the tree; it then has none here. */
+  readonly again: boolean;
+  readonly subgoals: readonly GoalNode[];
+}
+
+/** A node that ran and didn't pass. */
+export interface NextNode {
+  readonly name: string;
+  readonly title: string;
+  /** "goal", "example", "claim", "case" or "foreign". */
+  readonly kind: string;
+  /** "failing" or "todo". */
+  readonly state: string;
+  readonly rank: number;
+}
+
+/** The goal that a repo's work is on. */
+export type Marked =
+  | { readonly state: "known"; readonly name: string; readonly title: string }
+  /** No goal of the repo has the name. */
+  | { readonly state: "unknown"; readonly name: string };
 
 /** An issue that isn't done. */
 export interface Card {

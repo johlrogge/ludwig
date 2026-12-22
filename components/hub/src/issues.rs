@@ -1,11 +1,12 @@
-//! What is known of the issues of the listed repos, from the looks so far. Issue files are
-//! a source, not facts: only directories on the operator's list are read, never one that a
-//! session names.
+//! What is known of the issues and the goals of the listed repos, from the looks so far.
+//! Their files are a source, not facts: only directories on the operator's list are read,
+//! never one that a session names.
 
 use std::path::PathBuf;
 
 use bus::RepoName;
 use chrono::{DateTime, TimeDelta, Utc};
+use goals::Ledger;
 use issue::Shelf;
 use runner::Runner;
 
@@ -16,9 +17,16 @@ pub struct Shelves(Vec<Listed>);
 
 struct Listed {
     repo: RepoName,
+    /// Its root, where `issues` and `tests` are.
     dir: PathBuf,
     /// The latest look, and when it began; `None` before the first, or after a while.
-    latest: Option<(Shelf, DateTime<Utc>)>,
+    latest: Option<(Look, DateTime<Utc>)>,
+}
+
+/// What one look at a repo found.
+pub struct Look {
+    pub issues: Shelf,
+    pub goals: Ledger,
 }
 
 impl Shelves {
@@ -26,7 +34,7 @@ impl Shelves {
     pub fn new(runner: &Runner) -> Self {
         let listed = runner.repos().iter().map(|repo| Listed {
             repo: repo.name.clone(),
-            dir: repo.dir.join("issues"),
+            dir: repo.dir.clone(),
             latest: None,
         });
         Self(listed.collect())
@@ -37,17 +45,17 @@ impl Shelves {
         self.0.iter().map(|listed| &listed.repo)
     }
 
-    /// Where to look.
+    /// Where to look: each repo's root.
     pub fn dirs(&self) -> Vec<(RepoName, PathBuf)> {
         let dirs = self.0.iter().map(|l| (l.repo.clone(), l.dir.clone()));
         dirs.collect()
     }
 
     /// Take in a look that began `at` this time.
-    pub fn take_in(&mut self, look: Vec<(RepoName, Shelf)>, at: DateTime<Utc>) {
-        for (repo, shelf) in look {
+    pub fn take_in(&mut self, looks: Vec<(RepoName, Look)>, at: DateTime<Utc>) {
+        for (repo, look) in looks {
             if let Some(listed) = self.0.iter_mut().find(|l| l.repo == repo) {
-                listed.latest = Some((shelf, at));
+                listed.latest = Some((look, at));
             }
         }
     }
@@ -55,7 +63,11 @@ impl Shelves {
     /// The look takes too long: what an earlier one found isn't shown as current.
     pub fn give_up(&mut self, why: &str, now: DateTime<Utc>) {
         for listed in &mut self.0 {
-            listed.latest = Some((Shelf::Bad(format!("issues: {why}")), now));
+            let look = Look {
+                issues: Shelf::Bad(format!("issues: {why}")),
+                goals: Ledger::Bad(format!("goals: {why}")),
+            };
+            listed.latest = Some((look, now));
         }
     }
 
@@ -72,7 +84,18 @@ impl Shelves {
 
     /// `None` if the repo isn't listed; `Some(None)` before a look.
     pub fn of(&self, repo: &RepoName) -> Option<Option<&Shelf>> {
+        let look = self.look_of(repo)?;
+        Some(look.map(|look| &look.issues))
+    }
+
+    /// The same, for its goals.
+    pub fn goals_of(&self, repo: &RepoName) -> Option<Option<&Ledger>> {
+        let look = self.look_of(repo)?;
+        Some(look.map(|look| &look.goals))
+    }
+
+    fn look_of(&self, repo: &RepoName) -> Option<Option<&Look>> {
         let listed = self.0.iter().find(|listed| listed.repo == *repo)?;
-        Some(listed.latest.as_ref().map(|(shelf, _)| shelf))
+        Some(listed.latest.as_ref().map(|(look, _)| look))
     }
 }

@@ -1,14 +1,15 @@
 //! The one owner of the [`Bus`], its log and its files. A change is stored first, then
 //! folded in, then shown to every subscriber.
 //!
-//! The hub also shows what the [`Runner`] runs, what every session does, and the issues of
-//! the listed repos. That is never stored: systemd, Claude Code and the issue files know
-//! it, and [`Hub::refresh`], [`Hub::refresh_sessions`] and [`Hub::refresh_issues`] look
+//! The hub also shows what the [`Runner`] runs, what every session does, and the issues and
+//! goals of the listed repos. That is never stored: systemd, Claude Code and the repos'
+//! files know it, and [`Hub::refresh`], [`Hub::refresh_sessions`] and [`Hub::refresh_issues`] look
 //! again.
 
 mod calls;
 mod decks;
 mod errands;
+mod goal_tree;
 mod graph;
 mod issues;
 mod progress;
@@ -30,6 +31,7 @@ use devices::{
 };
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
+use goals::GoalFiles;
 use issue::{IssueFiles, IssueNumber, Shelf};
 use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
 use tokio::sync::{Notify, watch};
@@ -39,9 +41,10 @@ pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
 use decks::{Sources, presence};
 use errands::Errands;
 pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
+pub use goal_tree::{Freshness, GoalNode, Goals, Marked, NEXT_SHOWN, NextNode};
 use graph::Graph;
 pub use graph::{HeldUp, Need, NeedState};
-use issues::Shelves;
+use issues::{Look, Shelves};
 use progress::Progress;
 pub use progress::{DoingError, LONGEST_DOING, check_doing};
 use run::Doers;
@@ -125,12 +128,23 @@ struct Shared {
     looking_at_sessions: Mutex<()>,
     /// Outside the owner's lock too: a disk may take its time.
     issue_files: Box<dyn IssueFiles>,
+    /// Read in the same look as the issues.
+    goal_files: Box<dyn GoalFiles>,
     looking_at_issues: Mutex<()>,
     /// Tells every look that waits of a new subscriber.
     visits: Notify,
     /// What runs the commands that sessions ask for, and fetches their secrets: outside
     /// the owner's lock, since a run takes its time.
     doers: Doers,
+}
+
+/// Until the hub is given where goals come from, none are read.
+struct NoGoals;
+
+impl GoalFiles for NoGoals {
+    fn files(&self, _repo: &std::path::Path) -> std::io::Result<Option<Vec<goals::Named>>> {
+        Err(std::io::Error::other("this Ludwig reads no goals"))
+    }
 }
 
 /// Which looks count: those that began since the last time that one was given up.
@@ -233,10 +247,20 @@ impl Hub {
             watch,
             looking_at_sessions: Mutex::new(()),
             issue_files: Box::new(issues),
+            goal_files: Box::new(NoGoals),
             looking_at_issues: Mutex::new(()),
             visits: Notify::new(),
             doers: Doers::default(),
         })))
+    }
+
+    /// Read the goals of the listed repos from `goals`, in each look at their issues. Only
+    /// before the hub is cloned; until then, no goals are read, and the decks say so.
+    pub fn with_goals(mut self, goals: impl GoalFiles + 'static) -> Self {
+        let shared = Arc::get_mut(&mut self.0);
+        let shared = shared.expect("the hub is given its goals before it is shared");
+        shared.goal_files = Box::new(goals);
+        self
     }
 
     /// Look at what runs, and show it if that is something new. This and the methods below
@@ -295,8 +319,8 @@ impl Hub {
         owner.publish();
     }
 
-    /// Read the issues of every listed repo, and show them if that is something new. This
-    /// waits for the disk, and nothing else waits for it.
+    /// Read the issues and goals of every listed repo, and show them if that is something
+    /// new. This waits for the disk, and nothing else waits for it.
     pub fn refresh_issues(&self) {
         let _looking = self.0.looking_at_issues.lock();
         let _looking = _looking.expect("a look at the issues panicked");
@@ -304,9 +328,15 @@ impl Hub {
             let owner = self.owner();
             (owner.issues_turn, (owner.now)(), owner.shelves.dirs())
         };
-        let files = &*self.0.issue_files;
-        let read = |(repo, dir): (RepoName, PathBuf)| (repo, issue::read(files, &dir));
-        let look: Vec<(RepoName, Shelf)> = dirs.into_iter().map(read).collect();
+        let (issues, goals) = (&*self.0.issue_files, &*self.0.goal_files);
+        let read = |(repo, dir): (RepoName, PathBuf)| {
+            let look = Look {
+                issues: issue::read(issues, &dir.join("issues")),
+                goals: goals::read(goals, &dir),
+            };
+            (repo, look)
+        };
+        let look: Vec<(RepoName, Look)> = dirs.into_iter().map(read).collect();
         let mut owner = self.owner();
         if owner.issues_turn == turn {
             owner.shelves.take_in(look, began);
@@ -314,7 +344,7 @@ impl Hub {
         }
     }
 
-    /// The same as [`Self::give_up_refresh`], for the look at the issues.
+    /// The same as [`Self::give_up_refresh`], for the look at the issues and goals.
     pub fn give_up_refresh_issues(&self) {
         let mut owner = self.owner();
         owner.issues_turn.give_up();
@@ -1399,8 +1429,10 @@ mod tests {
         let open = |title: &str| format!("---\nstatus: open\n---\n\n# {title}\n");
         let readme = ("README.md", "# Local issues\n");
         let done = ("0001-bus.md", "---\nstatus: done\n---\n\n# Kick bike bus\n");
-        let overview = doing("Overview of decks and cards")
-            + "\nOne deck per repo.\n\nA card <b>per</b> issue.\n";
+        let overview = doing("Overview of decks and cards").replace(
+            "status: doing\n",
+            "status: doing\ngoal: spec::DecksShowWork\n",
+        ) + "\nOne deck per repo.\n\nA card <b>per</b> issue.\n";
         let measure = "---\nstatus: open\nneeds: [1]\n---\n\n# Measure sessions opened by hand\n";
         let files = [
             readme,
@@ -1414,7 +1446,10 @@ mod tests {
             &[("0008-x.md", &open("Typed events"))],
         );
         let beacon_files = [
-            ("0001-x.md", doing("Measure the memory")),
+            (
+                "0001-x.md",
+                "---\nstatus: doing\ngoal: spec::Gone\n---\n\n# Measure the memory\n".into(),
+            ),
             ("0002-y.md", open("Read the sensors")),
             (
                 "0003-z.md",
@@ -1426,6 +1461,31 @@ mod tests {
         issues.put("/projects/beacon/issues", &beacon_files);
         let no_title = ("0007-screen.md", "---\nstatus: open\n---\n");
         issues.put("/projects/kiosk/issues", &[no_title]);
+        // ludwig's goals are from a run without a source; beacon's from the run its record
+        // is of, and its session works on a goal that it doesn't have. kiosk's can't be read.
+        let goals = goals::MemoryFiles::default();
+        let ludwig_goals = [
+            r#"{"type":"header","format":"mikado-test goals","version":1}"#,
+            r#"{"type":"goal","name":"spec::Overview","title":"Overview","rank":1,"parents":[],"subgoals":["spec::DecksShowWork","spec::Bus"],"state":"open","open":3,"failing":["spec::cards_sort"],"prose":"","next":[{"name":"spec::cards_sort","title":"Cards sort","kind":"claim","state":"failing","rank":1}]}"#,
+            r#"{"type":"goal","name":"spec::DecksShowWork","title":"Decks show work","rank":2,"parents":["spec::Overview"],"subgoals":[],"state":"open","open":2,"failing":[],"prose":"","next":[{"name":"spec::a_deck_per_repo","title":"A deck per repo","kind":"example","state":"todo","rank":2}]}"#,
+            r#"{"type":"goal","name":"spec::Bus","title":"Bus","rank":3,"parents":["spec::Overview"],"subgoals":[],"state":"done","open":0,"failing":[],"prose":"","next":[]}"#,
+        ]
+        .join("\n");
+        let record = "mikado-test findings 1\ncrate x 0.1.0\nsource 7c9a\ntarget spec\n\n";
+        goals.put(
+            "/projects/ludwig",
+            &[("spec.goals", &ludwig_goals), ("spec.findings", record)],
+        );
+        let beacon_goals = [
+            r#"{"type":"header","format":"mikado-test goals","version":1,"source":"7c9a"}"#,
+            r#"{"type":"goal","name":"spec::Battery","title":"Battery shows","rank":1,"parents":[],"subgoals":[],"state":"open","open":1,"failing":[],"prose":"","next":[]}"#,
+        ]
+        .join("\n");
+        goals.put(
+            "/projects/beacon",
+            &[("spec.goals", &beacon_goals), ("spec.findings", record)],
+        );
+        goals.put("/projects/kiosk", &[("spec.goals", "{}\n")]);
         let hub = Hub::open(
             log,
             FileStore::new(MemoryStorage::default()),
@@ -1437,6 +1497,7 @@ mod tests {
             vec!["line 9: there is no directory /projects/gone".into()],
         )
         .unwrap()
+        .with_goals(goals)
         .with_errands(
             errand::MemoryErrands::default().then(Ok((0, b"Logged in".to_vec()))),
             secrets::MemorySecrets::default().with(

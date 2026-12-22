@@ -817,6 +817,21 @@ Deno.test("a repo's issues are folded until unfolded, by repo, across views", ()
   assert.deepEqual([...closed.state.issuesUnfolded], []);
 });
 
+Deno.test("a repo's goals are folded until unfolded, by repo, across views", () => {
+  const unfolded = (repo: string, open: boolean): Action => ({
+    type: "goalsUnfolded",
+    repo,
+    open,
+  });
+  assert.deepEqual([...after(arrived).goalsUnfolded], []);
+  const state = after(arrived, unfolded("ludwig", true), arrived);
+  assert.deepEqual([...state.goalsUnfolded], ["ludwig"]);
+  assert.deepEqual([...state.issuesUnfolded], []);
+  const closed = update(state, unfolded("ludwig", false));
+  assert.deepEqual(closed.effects, []);
+  assert.deepEqual([...closed.state.goalsUnfolded], []);
+});
+
 Deno.test("a text file loads when first opened, and stays loaded across views", () => {
   const show = (open: boolean): Action => ({
     type: "showFile",

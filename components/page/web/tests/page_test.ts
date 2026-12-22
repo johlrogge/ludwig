@@ -1023,6 +1023,8 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "Waiting for you: 2",
         "Command ci, 21 Dec 12:12: waits for you",
         "Command status, 21 Dec 12:12: ran, exit 0",
+        "goals 1/3 done · on: Decks show work",
+        "not fresh: no source (tests/spec.goals)",
         "BLOCKED: The sandbox has no network, so the probe can't run",
         "#13 Overview of decks and cards",
         "Waiting for you: 1",
@@ -1058,6 +1060,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "beacon",
         "No session runs. Never heard from",
         "Messages not taken yet: 1",
+        "goals 0/1 done · on: unknown goal spec::Gone",
         "#1 Measure the memory",
         "Marked as being worked on, but no session runs",
         "#2 Read the sensors",
@@ -1073,6 +1076,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
       lines: [
         "kiosk",
         "Not known whether a session runs. Never heard from",
+        "Its goals can't be read: tests/spec.goals: line 1: not a header of mikado-test goals",
         "Its issues can't be read: issues/0007-screen.md: missing the title",
       ],
       buttons: [],
@@ -1139,7 +1143,7 @@ Deno.test("only issues being worked on are listed, the rest folded and counted",
     ],
     ["Holds up beacon #3 Show the battery", "1 blocked by needs"],
     [
-      "Not known whether a session runs. Never heard from",
+      "Its goals can't be read: tests/spec.goals: line 1: not a header of mikado-test goals",
       "Its issues can't be read: issues/0007-screen.md: missing the title",
     ],
   ]);
@@ -1451,6 +1455,84 @@ Deno.test("a card with no text below its title says so when opened", () => {
     texts(linesIn(card))[1],
     "No text below the title.",
   );
+});
+
+Deno.test("a repo's goals fold to one line; unfolded, the open ones as a tree", () => {
+  const goalsIn = (root: FakeElement) => {
+    const deck = section(root, "overview").all("section")[0]!;
+    const fold = deck.all("details").find((d) =>
+      d.getAttribute("class") === "goals"
+    )!;
+    return { deck, fold };
+  };
+  const ludwig = (view = sample): typeof sample => ({
+    ...view,
+    decks: view.decks.filter(({ repo }) => repo === "ludwig"),
+  });
+  const folded = open(arrived(ludwig()));
+  const { fold } = goalsIn(folded.root);
+  assert.equal(fold.getAttribute("open"), null);
+  assert.deepEqual(texts(linesIn(fold)), [
+    "goals 1/3 done · on: Decks show work",
+  ]);
+  assert.equal(fold.all("li").length, 0);
+
+  const unfold: Action = { type: "goalsUnfolded", repo: "ludwig", open: true };
+  const { root } = open(arrived(ludwig()), unfold, arrived(ludwig()));
+  const shown = goalsIn(root).fold;
+  assert.notEqual(shown.getAttribute("open"), null);
+  assert.deepEqual(texts(linesIn(shown)), [
+    "goals 1/3 done · on: Decks show work",
+    "Overview · 3 open",
+    "failing: spec::cards_sort",
+    "next: Cards sort (claim, failing)",
+    "ON Decks show work · 2 open",
+    "next: A deck per repo (example, todo)",
+    "1 done",
+  ]);
+  const marked = shown.all("li").filter((li) =>
+    li.getAttribute("class") === "goal marked"
+  );
+  assert.deepEqual(marked.map((li) => linesIn(li)[0]!.text), [
+    "ON Decks show work · 2 open",
+  ]);
+});
+
+Deno.test("goals shown again, unknown, unread or absent say so or show nothing", () => {
+  const lines = (goals: Deck["goals"], ...actions: Action[]) => {
+    const { root } = open(arrived(withDeck({ goals })), ...actions);
+    return decks(root)[0]!.lines.filter((line) =>
+      line.startsWith("goals") || line.includes("open") ||
+      line.startsWith("not fresh")
+    );
+  };
+  const node = (name: string, again: boolean) => ({
+    name: `spec::${name}`,
+    title: name,
+    rank: 1,
+    open: 1,
+    failing: [],
+    next: [],
+    marked: false,
+    again,
+    subgoals: [],
+  });
+  const unfold: Action = { type: "goalsUnfolded", repo: "beacon", open: true };
+  const read: Deck["goals"] = {
+    state: "read",
+    fresh: { state: "fresh" },
+    done: 0,
+    total: 2,
+    open: [{ ...node("Top", false), subgoals: [node("Shared", true)] }],
+    marked: null,
+  };
+  assert.deepEqual(lines(read, unfold), [
+    "goals 0/2 done",
+    "Top · 1 open",
+    "Shared · 1 open (shown above)",
+  ]);
+  assert.deepEqual(lines({ state: "unread" }), []);
+  assert.deepEqual(lines({ state: "none", why: "no goals file" }), []);
 });
 
 Deno.test("a deck says when its issues aren't read yet, or none are open", () => {

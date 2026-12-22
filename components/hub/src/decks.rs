@@ -1,5 +1,6 @@
 //! One deck per repo, one card per issue that isn't done: from the bus, what runs, what
-//! the sessions do, the issue files and the calls that sessions make while they wait.
+//! the sessions do, the issue and goals files and the calls that sessions make while they
+//! wait.
 
 use std::fmt::Display;
 
@@ -12,6 +13,7 @@ use runner::Run;
 use serde::Serialize;
 
 use crate::calls::Calls;
+use crate::goal_tree::{Goals, goals_of};
 use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
 use crate::progress::{self, Progress, UNHEARD};
@@ -46,6 +48,7 @@ pub struct Deck {
     /// Its newest runs of commands with a secret, newest first.
     pub runs: Vec<crate::RunLine>,
     pub issues: Issues,
+    pub goals: Goals,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -225,7 +228,9 @@ where
     let threads = bus.threads(repo);
     let asking = calls.asking(repo, *now).into_iter();
     let block = sources.block_of(repo);
-    let issues = match sources.shelves.of(repo) {
+    let shelf = sources.shelves.of(repo);
+    let goals = goals_of(sources.shelves.goals_of(repo), shelf.flatten());
+    let issues = match shelf {
         None => Issues::None {
             why: "not on the list".into(),
         },
@@ -264,6 +269,7 @@ where
             proven: block.proven,
         }),
         issues,
+        goals,
     }
 }
 

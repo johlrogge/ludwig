@@ -28,6 +28,7 @@ struct Overview {
     units: MemoryUnits,
     sessions: MemorySessions,
     issues: MemoryFiles,
+    goals: goals::MemoryFiles,
     log: MemoryLog,
     clock: Arc<Mutex<DateTime<Utc>>>,
 }
@@ -66,6 +67,7 @@ impl Overview {
                 ("0012-c.md", "---\nstatus: done\n---\n# Bus\n"),
             ],
         );
+        let goals = goals::MemoryFiles::default();
         let log = MemoryLog::default();
         let hub = Hub::open(
             log.clone(),
@@ -77,13 +79,15 @@ impl Overview {
             issues.clone(),
             vec![],
         )
-        .unwrap();
+        .unwrap()
+        .with_goals(goals.clone());
         hub.refresh_issues();
         Self {
             hub,
             units,
             sessions,
             issues,
+            goals,
             log,
             clock,
         }
@@ -428,6 +432,84 @@ fn issues_are_shown_only_from_a_recent_look() {
     overview.hub.give_up_refresh_issues();
     let problem = "issues: the look takes too long".into();
     assert_eq!(overview.deck().issues, Issues::Bad { problem });
+}
+
+const GOALS: &str = concat!(
+    r#"{"type":"header","format":"mikado-test goals","version":1,"source":"7c9a"}"#,
+    "\n",
+    r#"{"type":"goal","name":"spec::Hooks","title":"Hooks","rank":1,"parents":[],"subgoals":[],"state":"open","open":1,"failing":[],"prose":"","next":[]}"#,
+    "\n",
+);
+
+#[test]
+fn goals_are_read_in_the_look_at_the_issues_and_marked_by_the_issue_being_done() {
+    let overview = Overview::new();
+    let none = Goals::None {
+        why: "no goals file".into(),
+    };
+    assert_eq!(overview.deck().goals, none);
+    overview
+        .goals
+        .put("/projects/ludwig", &[("spec.goals", GOALS)]);
+    let doing = "---\nstatus: doing\ngoal: spec::Hooks\n---\n# Hooks\n";
+    overview
+        .issues
+        .put("/projects/ludwig/issues", &[("0011-b.md", doing)]);
+    overview.hub.refresh_issues();
+    let Goals::Read {
+        fresh,
+        done,
+        total,
+        open,
+        marked,
+    } = overview.deck().goals
+    else {
+        panic!("not read");
+    };
+    let why = "no record (tests/spec.goals)".into();
+    assert_eq!(fresh, Freshness::NotFresh { why });
+    assert_eq!((done, total, open.len(), open[0].marked), (0, 1, 1, true));
+    let name = "spec::Hooks".into();
+    let title = "Hooks".into();
+    assert_eq!(marked, Some(Marked::Known { name, title }));
+}
+
+#[test]
+fn goals_are_shown_only_from_a_recent_look() {
+    let overview = Overview::new();
+    overview.tick(11);
+    assert_eq!(overview.deck().goals, Goals::Unread);
+    overview.hub.give_up_refresh_issues();
+    let problem = "goals: the look takes too long".into();
+    assert_eq!(overview.deck().goals, Goals::Bad { problem });
+}
+
+#[test]
+fn a_hub_not_given_its_goals_says_so() {
+    let repo = Repo {
+        name: name("ludwig"),
+        dir: "/projects/ludwig".into(),
+        read: vec![],
+        memory: Bytes::gb(8),
+        ssh: vec![],
+        color: None,
+        commands: Default::default(),
+    };
+    let hub = Hub::open(
+        MemoryLog::default(),
+        FileStore::new(MemoryStorage::default()),
+        start,
+        Utc,
+        Runner::new(vec![repo], MemoryUnits::new(start)),
+        Watch::new(MemorySessions::default(), |_| Ok(None)),
+        MemoryFiles::default(),
+        vec![],
+    )
+    .unwrap();
+    hub.refresh_issues();
+    let view = hub.subscribe().unwrap().borrow().clone();
+    let problem = "this Ludwig reads no goals".into();
+    assert_eq!(view.decks[0].goals, Goals::Bad { problem });
 }
 
 #[test]

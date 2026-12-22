@@ -9,6 +9,7 @@ import type {
   Device,
   Doing,
   FileLink,
+  GoalNode,
   HeldUp,
   HistoryEntry,
   Item,
@@ -227,6 +228,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
         : h("p", { class: "untaken" }, `Messages not taken yet: ${untaken}`),
       runs.length === 0 ? null : h("div", { class: "ran" }, runs.map(ranLine)),
     ),
+    ...goalsOf(state, deck),
     ...cardsOf(state, deck, id),
   );
 }
@@ -309,6 +311,90 @@ function cardsOf(
         ? [h("p", { class: "empty" }, "No open issues.")]
         : cardLists(state, repo, issues.cards, deckId);
   }
+}
+
+/**
+ * A repo's goals, folded behind "goals 5/9 done · on: Decks show work", and whether they
+ * are fresh; unfolded, the open ones as a tree, the marked one highlighted. A repo without
+ * goals to read shows nothing of them.
+ */
+function goalsOf(
+  state: State,
+  { repo, goals }: Deck,
+): (View<Action> | null)[] {
+  switch (goals.state) {
+    case "none":
+    case "unread":
+      return [];
+    case "bad":
+      return [
+        h("p", { class: "error" }, `Its goals can't be read: ${goals.problem}`),
+      ];
+    case "read": {
+      const { fresh, done, total, open, marked } = goals;
+      const unfolded = state.goalsUnfolded.has(repo);
+      const on = marked === null
+        ? ""
+        : marked.state === "known"
+        ? ` · on: ${marked.title}`
+        : ` · on: unknown goal ${marked.name}`;
+      return [
+        h(
+          "details",
+          {
+            key: "goals",
+            class: "goals",
+            open: unfolded,
+            on: {
+              toggle: ({ currentTarget }) => ({
+                type: "goalsUnfolded",
+                repo,
+                open: currentTarget.open,
+              }),
+            },
+          },
+          h("summary", {}, `goals ${done}/${total} done${on}`),
+          unfolded ? goalList(open) : null,
+          unfolded ? h("p", { class: "done" }, `${done} done`) : null,
+        ),
+        fresh.state === "fresh"
+          ? null
+          : h("p", { class: "stale" }, `not fresh: ${fresh.why}`),
+      ];
+    }
+  }
+}
+
+function goalList(goals: readonly GoalNode[]): View<Action> {
+  return h("ul", { class: "tree" }, goals.map(goalOf));
+}
+
+/** "Decks show work · 2 open", what fails behind it and what is next; then its subgoals. */
+function goalOf(goal: GoalNode, position: number): View<Action> {
+  const { name, title, open, failing, next, marked, again, subgoals } = goal;
+  return h(
+    "li",
+    { key: `${position} ${name}`, class: marked ? "goal marked" : "goal" },
+    h(
+      "p",
+      { class: "title" },
+      marked ? h("span", { class: "flag" }, "ON ") : null,
+      `${title} · ${open} open`,
+      again ? h("span", { class: "again" }, " (shown above)") : null,
+    ),
+    failing.length === 0
+      ? null
+      : h("p", { class: "failing" }, `failing: ${failing.join(", ")}`),
+    next.length === 0 ? null : h(
+      "p",
+      { class: "next" },
+      `next: ${
+        next.map(({ title, kind, state }) => `${title} (${kind}, ${state})`)
+          .join(", ")
+      }`,
+    ),
+    subgoals.length === 0 ? null : goalList(subgoals),
+  );
 }
 
 /** Whether a card at this stage is being worked on. */

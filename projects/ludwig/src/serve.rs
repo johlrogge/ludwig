@@ -81,7 +81,8 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     });
     problems.extend(lan.as_ref().and_then(|lan| lan.notice.clone()));
     let watch = Watch::new(ClaudeCode::find(&path), repo_in);
-    // Only the directories on the operator's list are read, never one that a session names.
+    // Only the directories on the operator's list are read, never one that a session names:
+    // their issues, and the goals in their tests.
     let hub = Hub::open(
         log,
         files,
@@ -91,7 +92,8 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         watch,
         DirFiles,
         problems,
-    )?;
+    )?
+    .with_goals(goals::DirFiles);
     // The commands that sessions ask for run in a box of their own, never in theirs.
     let errands = BoxedErrands::new(Tools::find(&path));
     let hub = hub.with_errands(errands, secrets(ctx, &path)?, hub::on_a_thread);

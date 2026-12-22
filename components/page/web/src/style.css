@@ -677,6 +677,57 @@ li {
   font-size: 0.8125rem;
 }
 
+/* A repo's goals: one line folded; unfolded, the open ones as a tree. */
+.deck > .goals > summary,
+.deck > .stale {
+  font-size: 0.8125rem;
+}
+
+.deck > .stale {
+  margin-top: 0.25rem;
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+
+.goals .tree {
+  margin: 0.25rem 0;
+  padding-left: 1rem;
+  font-size: 0.8125rem;
+}
+
+.goals .tree .tree {
+  margin: 0;
+}
+
+.goals .title,
+.goals .failing,
+.goals .next {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.goals :is(.next, .again, .done) {
+  color: var(--muted);
+}
+
+.goals .failing {
+  color: var(--bad);
+}
+
+/* The goal that the repo's work is on stands out. */
+.goals .marked > .title {
+  font-weight: 600;
+}
+
+.goals .marked > .title .flag {
+  color: var(--action);
+}
+
+.goals .done {
+  margin: 0;
+  font-size: 0.8125rem;
+}
+
 /* A repo that can't go on, before anything else on its deck or card. */
 .blocked {
   margin: 0 0 0.375rem;

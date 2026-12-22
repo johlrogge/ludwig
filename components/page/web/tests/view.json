@@ -390,6 +390,58 @@
             "cycle": false
           }
         ]
+      },
+      "goals": {
+        "done": 1,
+        "fresh": { "state": "notFresh", "why": "no source (tests/spec.goals)" },
+        "marked": {
+          "name": "spec::DecksShowWork",
+          "state": "known",
+          "title": "Decks show work"
+        },
+        "open": [
+          {
+            "again": false,
+            "failing": ["spec::cards_sort"],
+            "marked": false,
+            "name": "spec::Overview",
+            "next": [
+              {
+                "kind": "claim",
+                "name": "spec::cards_sort",
+                "rank": 1,
+                "state": "failing",
+                "title": "Cards sort"
+              }
+            ],
+            "open": 3,
+            "rank": 1,
+            "subgoals": [
+              {
+                "again": false,
+                "failing": [],
+                "marked": true,
+                "name": "spec::DecksShowWork",
+                "next": [
+                  {
+                    "kind": "example",
+                    "name": "spec::a_deck_per_repo",
+                    "rank": 2,
+                    "state": "todo",
+                    "title": "A deck per repo"
+                  }
+                ],
+                "open": 2,
+                "rank": 2,
+                "subgoals": [],
+                "title": "Decks show work"
+              }
+            ],
+            "title": "Overview"
+          }
+        ],
+        "state": "read",
+        "total": 3
       }
     },
     {
@@ -429,7 +481,8 @@
             "cycle": false
           }
         ]
-      }
+      },
+      "goals": { "state": "none", "why": "no goals file" }
     },
     {
       "repo": "mdma",
@@ -449,7 +502,8 @@
       "issues": {
         "state": "none",
         "why": "no issues directory"
-      }
+      },
+      "goals": { "state": "none", "why": "no goals file" }
     },
     {
       "repo": "beacon",
@@ -538,6 +592,26 @@
             "cycle": false
           }
         ]
+      },
+      "goals": {
+        "done": 0,
+        "fresh": { "state": "fresh" },
+        "marked": { "name": "spec::Gone", "state": "unknown" },
+        "open": [
+          {
+            "again": false,
+            "failing": [],
+            "marked": false,
+            "name": "spec::Battery",
+            "next": [],
+            "open": 1,
+            "rank": 1,
+            "subgoals": [],
+            "title": "Battery shows"
+          }
+        ],
+        "state": "read",
+        "total": 1
       }
     },
     {
@@ -556,6 +630,10 @@
       "issues": {
         "state": "bad",
         "problem": "issues/0007-screen.md: missing the title"
+      },
+      "goals": {
+        "problem": "tests/spec.goals: line 1: not a header of mikado-test goals",
+        "state": "bad"
       }
     }
   ],
