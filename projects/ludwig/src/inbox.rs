@@ -3,7 +3,6 @@
 use std::error::Error;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::thread;
 
 use attachment::File;
 use bus::{Incoming, MessageId, Wants};
@@ -12,6 +11,7 @@ use ipc::ClientError;
 
 use crate::Ctx;
 use crate::files::save_files;
+use crate::patience::Patience;
 use crate::quote::{author, quote};
 use crate::talk::{Item, NoWait, POLL_INTERVAL, STILL_OPEN, Session, Text, client, sender};
 
@@ -51,7 +51,13 @@ pub fn inbox(
         }
         return Ok(Success::code(0));
     }
-    client.arrive(sender.clone())?;
+    let arrive = || client.arrive(sender.clone());
+    let mut patience = Patience::real();
+    if no_wait.0 || open.0 {
+        arrive()?;
+    } else {
+        patience.call(arrive)?;
+    }
     if open.0 {
         let messages = client.unanswered(sender.clone())?;
         if messages.is_empty() {
@@ -70,7 +76,7 @@ pub fn inbox(
     let next = if no_wait.0 {
         next()?
     } else {
-        Some(wait_for(next, || thread::sleep(POLL_INTERVAL))?)
+        Some(wait_for(next, &mut patience)?)
     };
     let Some(message) = next else {
         eprintln!("nothing new for {repo}");
@@ -103,16 +109,16 @@ fn save_files_of(message: MessageId, files: &[File]) -> Result<Vec<PathBuf>, Box
     Ok(saved)
 }
 
-/// Any error ends the wait, one from a daemon that went away included.
+/// A daemon that is down is waited for; any other error ends the wait.
 fn wait_for<T>(
     mut next: impl FnMut() -> Result<Option<T>, ClientError>,
-    mut pause: impl FnMut(),
+    patience: &mut Patience,
 ) -> Result<T, ClientError> {
     loop {
-        if let Some(next) = next()? {
+        if let Some(next) = patience.call(&mut next)? {
             return Ok(next);
         }
-        pause();
+        patience.pause(POLL_INTERVAL);
     }
 }
 
@@ -163,6 +169,8 @@ fn render(message: &Incoming) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::patience::tests::Seen;
+    use crate::patience::{BACK, DOWN};
     use std::cell::{Cell, RefCell};
 
     fn message(from: Option<&str>, wants: Wants) -> Incoming {
@@ -287,14 +295,26 @@ Answer with: ludwig reply 7 \"…\"
 
     #[test]
     fn a_wait_ends_with_a_message_or_an_error() {
+        let seen = Seen::default();
         let mut messages = [Ok(None), Ok(None), Ok(Some(7))].into_iter();
-        let mut pauses = 0;
-        let end = wait_for(|| messages.next().unwrap(), || pauses += 1);
-        assert_eq!((end.unwrap(), pauses), (7, 2));
+        let end = wait_for(|| messages.next().unwrap(), &mut seen.patience());
+        assert_eq!(end.unwrap(), 7);
+        assert_eq!(seen.take(), ["1s", "1s"]);
 
-        let mut messages = [Ok(None::<()>), Err(ClientError::NotRunning)].into_iter();
-        let end = wait_for(|| messages.next().unwrap(), || {});
-        assert!(matches!(end, Err(ClientError::NotRunning)));
+        let refused = Err(ClientError::Refused("who?".into()));
+        let mut messages = [Ok(None::<()>), refused].into_iter();
+        let end = wait_for(|| messages.next().unwrap(), &mut seen.patience());
+        assert!(matches!(end, Err(ClientError::Refused(_))));
+    }
+
+    #[test]
+    fn a_wait_for_a_message_outlasts_a_daemon_that_is_down() {
+        let down = || Err(ClientError::NotRunning);
+        let mut messages = [Ok(None), down(), down(), Ok(None), Ok(Some(7))].into_iter();
+        let seen = Seen::default();
+        let end = wait_for(|| messages.next().unwrap(), &mut seen.patience());
+        assert_eq!(end.unwrap(), 7);
+        assert_eq!(seen.take(), ["1s", DOWN, "500ms", "1s", BACK, "1s"]);
     }
 
     /// Counts what is written but not flushed yet; full from the start if `room` is false.

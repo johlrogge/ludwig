@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Sessions wait for Ludwig to come back
@@ -7,3 +7,5 @@ status: open
 Joakim, 2026-12-22 (message 206): "Both mdma and utsikt did not understand that they should wait for ludwig to come back up if it goes down. They concluded it was not their job to restart ludwig (correct) but just gave up (wrong)."
 
 Done: `templates/CLAUDE.md` tells sessions to wait and retry. Proposed: `ludwig inbox`, `ludwig answer` and the wait of `ludwig ask` wait by themselves while the daemon is down (saying so once on stderr), so no session needs to know; `--no-wait` still exits at once.
+
+Done (question 208): `ludwig inbox`, `ludwig answer` and the wait of `ludwig ask` retry while the daemon is unreachable (socket missing, connection refused, or lost mid-wait), with a backoff from half a second up to 4 seconds; they say "Ludwig is down; waiting for it to come back" once on stderr and "Ludwig is back" when it is. `ask` posts its question once and only waits again. `--no-wait`, `inbox --open`/`--save` and the commands that only send fail at once as before. The loops `until ludwig inbox; do sleep 5; done` in `templates/CLAUDE.md` are gone.

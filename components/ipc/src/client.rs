@@ -43,6 +43,14 @@ pub enum ClientError {
     Unexpected(String),
 }
 
+impl ClientError {
+    /// The daemon isn't there to reply, now: it is down, or went away before it replied.
+    /// It may be back in a while.
+    pub fn is_down(&self) -> bool {
+        matches!(self, Self::NotRunning | Self::Lost(_))
+    }
+}
+
 /// Connects anew for every request, so a daemon that is gone is noticed at once.
 pub struct Client {
     address: String,

@@ -422,6 +422,7 @@ mod tests {
             .arrive(sender())
             .unwrap_err();
         assert!(matches!(error, ClientError::OtherVersion(_)), "{error}");
+        assert!(!error.is_down());
         assert!(error.to_string().contains("nothing was done"), "{error}");
         stop.stop();
         serving.join().unwrap().unwrap();
@@ -487,7 +488,9 @@ mod tests {
         for address in ["inproc://nobody", "ipc:///nonexistent/ludwig.sock"] {
             let result = Client::new(address).answer_to(sender(), id("1"));
             assert!(matches!(result, Err(ClientError::NotRunning)), "{result:?}");
+            assert!(result.unwrap_err().is_down());
         }
+        assert!(ClientError::Lost(nng::Error::ConnectionReset).is_down());
     }
 
     #[test]
