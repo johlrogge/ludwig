@@ -316,6 +316,7 @@
           {
             "number": 13,
             "title": "Overview of decks and cards",
+            "body": "One deck per repo.\n\nA card <b>per</b> issue.",
             "stage": {
               "state": "doing",
               "session": "runs"
@@ -329,6 +330,7 @@
           {
             "number": 20,
             "title": "Measure sessions opened by hand",
+            "body": "",
             "stage": {
               "state": "next"
             },
@@ -354,6 +356,7 @@
           {
             "number": 8,
             "title": "Typed events",
+            "body": "",
             "stage": {
               "state": "next"
             },
@@ -393,6 +396,7 @@
           {
             "number": 1,
             "title": "Measure the memory",
+            "body": "",
             "stage": {
               "state": "doing",
               "session": "none"
@@ -404,6 +408,7 @@
           {
             "number": 2,
             "title": "Read the sensors",
+            "body": "",
             "stage": {
               "state": "handed",
               "message": 10,
@@ -416,6 +421,7 @@
           {
             "number": 3,
             "title": "Show the battery",
+            "body": "",
             "stage": {
               "state": "next"
             },
