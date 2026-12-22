@@ -1,19 +1,25 @@
 use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, Signal, kill_process_group};
+use zeroize::Zeroizing;
 
 /// Why a call to another program gave nothing.
 #[derive(Debug, thiserror::Error)]
 pub enum CallError {
     #[error("cannot run {name}: {cause}")]
     NotRun { name: String, cause: io::Error },
+    /// `why` is what it said, or else its exit status.
     #[error("{name} failed: {why}")]
-    Failed { name: String, why: String },
+    Failed {
+        name: String,
+        why: String,
+        status: ExitStatus,
+    },
     /// What was asked for may have been done, or may still be.
     #[error("{name} did not answer within {} seconds", .limit.as_secs())]
     TimedOut { name: String, limit: Duration },
@@ -31,12 +37,13 @@ pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError>
 
 /// The same with `input` on the program's standard input, and what it printed as it was.
 /// The input is written before the limit counts, so it must fit in a pipe: a few
-/// kilobytes. What it printed is never in an error, so it may be a secret.
+/// kilobytes. What it printed is never in an error, so it may be a secret: it is wiped
+/// from memory when it is dropped, and so is every copy that was made on the way.
 pub fn call_with(
     command: &mut Command,
     input: &[u8],
     limit: Duration,
-) -> Result<Vec<u8>, CallError> {
+) -> Result<Zeroizing<Vec<u8>>, CallError> {
     /// How often to look whether a program is gone that has closed its output.
     const PAUSE: Duration = Duration::from_millis(5);
 
@@ -92,7 +99,7 @@ pub fn call_with(
         "" => status.to_string(),
         errors => errors.to_owned(),
     };
-    Err(CallError::Failed { name, why })
+    Err(CallError::Failed { name, why, status })
 }
 
 /// Kill the program and what it started. It wasn't waited for yet, so its id is still its
@@ -105,17 +112,39 @@ fn end(mut child: Child) {
 
 /// On a thread of its own, because a process that the program left behind can hold the
 /// output open.
-fn read_all(from: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
+fn read_all(from: Option<impl Read + Send + 'static>) -> Receiver<Zeroizing<Vec<u8>>> {
     let (all, receiver) = mpsc::channel();
     thread::spawn(move || {
-        let mut bytes = Vec::new();
+        let mut bytes = Zeroizing::new(Vec::new());
         if let Some(mut from) = from {
             // What came before an error is all there is.
-            let _ = from.read_to_end(&mut bytes);
+            let _ = read_wiped(&mut from, &mut bytes);
         }
         let _ = all.send(bytes);
     });
     receiver
+}
+
+/// Everything, into room that is wiped: when it is full, what is in it is moved to more
+/// room, and the old is wiped, which growing a vector in place would not do.
+fn read_wiped(from: &mut impl Read, bytes: &mut Zeroizing<Vec<u8>>) -> io::Result<()> {
+    const FIRST: usize = 4096;
+    let mut chunk = Zeroizing::new([0; FIRST]);
+    loop {
+        let read = match from.read(&mut chunk[..]) {
+            Ok(0) => return Ok(()),
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if bytes.len() + read > bytes.capacity() {
+            let room = (bytes.len() + read).max(FIRST).next_power_of_two();
+            let mut more = Zeroizing::new(Vec::with_capacity(room));
+            more.extend_from_slice(bytes);
+            *bytes = more;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
 }
 
 #[cfg(test)]
@@ -145,11 +174,32 @@ mod tests {
     fn input_goes_in_and_output_comes_out_as_it_is() {
         let mut cat = Command::new("cat");
         let output = call_with(&mut cat, b"\xffkey\n", LONG).unwrap();
-        assert_eq!(output, b"\xffkey\n");
+        assert_eq!(&output[..], b"\xffkey\n");
         let mut refuse = Command::new("/bin/sh");
         refuse.args(["-c", "cat; echo no >&2; exit 1"]);
         let error = call_with(&mut refuse, b"secret", LONG).unwrap_err();
         assert_eq!(error.to_string(), "sh failed: no");
+    }
+
+    #[test]
+    fn output_of_any_size_is_read_whole() {
+        let text: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+        let mut bytes = Zeroizing::new(Vec::new());
+        read_wiped(&mut &text[..], &mut bytes).unwrap();
+        assert_eq!(&bytes[..], &text[..]);
+        assert!(bytes.capacity().is_power_of_two());
+        let mut cat = Command::new("cat");
+        let output = call_with(&mut cat, &text[..4000], LONG).unwrap();
+        assert_eq!(&output[..], &text[..4000]);
+    }
+
+    #[test]
+    fn a_failure_has_the_exit_status() {
+        let error = sh("echo no >&2; exit 3", LONG).unwrap_err();
+        let CallError::Failed { status, .. } = error else {
+            panic!("{error}");
+        };
+        assert_eq!(status.code(), Some(3));
     }
 
     #[test]

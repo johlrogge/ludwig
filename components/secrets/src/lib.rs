@@ -1,8 +1,13 @@
 //! Secrets that Ludwig uses for a session, and the session never reads. The daemon fetches
 //! one when it starts the session and hands it to what uses it, such as an ssh agent. It is
 //! only ever in memory: never in a file, a fact, a log, an error or the page.
+//!
+//! Ludwig wipes the copies it makes, from bws's output to the input of ssh-add, when they
+//! are dropped. That is best effort: bws and ssh-add hold it in memory of their own, and
+//! the kernel in the pipes between them and Ludwig, which Ludwig can't wipe.
 
 mod bws;
+mod json;
 
 use std::collections::HashMap;
 use std::fmt;

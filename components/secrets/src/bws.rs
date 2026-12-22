@@ -12,10 +12,9 @@ use bus::RepoName;
 use program::{CallError, Program, call_with};
 use rustix::fs::OFlags;
 use rustix::io::Errno;
-use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::{Secret, SecretError, SecretId, Secrets};
+use crate::{Secret, SecretError, SecretId, Secrets, json};
 
 /// How long Secrets Manager may take to answer.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -91,32 +90,23 @@ impl Secrets for Bws {
         bws.env("BWS_CONFIG_FILE", config)
             .env("RUST_BACKTRACE", "0");
         bws.env_remove("BWS_PROFILE").env_remove("BWS_SERVER_URL");
-        let output = call_with(&mut bws, &[], LIMIT).map(Zeroizing::new);
-        let output = output.map_err(|e| failed(said(&e, &[id.as_str(), &token])))?;
+        let output = call_with(&mut bws, &[], LIMIT).map_err(|e| failed(said(e)))?;
         drop(token);
-        let mut got: Got = serde_json::from_slice(&output)
-            .map_err(|_| failed("bws printed something else than a secret".into()))?;
-        let value = std::mem::take(&mut *got.value).into_bytes();
-        Ok(Secret::new(Zeroizing::new(value)))
+        let value = json::field(&output, "value");
+        let value =
+            value.ok_or_else(|| failed("bws printed something else than a secret".into()))?;
+        Ok(Secret::new(value))
     }
 }
 
-#[derive(Deserialize)]
-struct Got {
-    value: Zeroizing<String>,
-}
-
-/// The first line of what bws said that says something, without the id or the token.
-fn said(error: &CallError, hidden: &[&str]) -> String {
-    let mut text = error.to_string();
-    for word in hidden.iter().filter(|word| !word.is_empty()) {
-        text = text.replace(word, "…");
+/// Never what bws said, which could hold anything: the id, the token, or a part of the
+/// secret.
+fn said(error: CallError) -> String {
+    match error {
+        CallError::Failed { status, .. } => format!("bws failed, with {status}"),
+        // Ludwig's own words.
+        error @ (CallError::NotRun { .. } | CallError::TimedOut { .. }) => error.to_string(),
     }
-    let lines = text
-        .lines()
-        .map(|line| line.trim().trim_start_matches("0: "));
-    let mut lines = lines.filter(|line| !line.is_empty() && !line.ends_with(':'));
-    lines.next().unwrap_or("bws failed").to_owned()
 }
 
 /// The token in the file, which must be the operator's own and for nobody else's eyes.
@@ -228,12 +218,24 @@ printf '{"object":"secret","id":"%s","key":"mdma_pi","value":"-----BEGIN KEY----
     }
 
     #[test]
-    fn what_bws_says_is_told_without_the_id_or_the_token() {
+    fn what_bws_says_is_never_told_only_how_it_ended() {
         let place = place();
         put(&place.tokens.join("mdma"), "0.other:key", 0o400);
         let error = fetch(&place).unwrap_err().to_string();
         let expected = "Secrets Manager did not give the secret of mdma: \
-                        Secret … not found for …";
+                        bws failed, with exit status: 1";
+        assert_eq!(error, expected);
+    }
+
+    #[test]
+    fn output_that_isnt_a_secret_is_refused() {
+        let place = place();
+        put(&place.tokens.join("mdma"), "0.token:key", 0o600);
+        let printed = place.bws.program.path().unwrap().to_owned();
+        fs::write(&printed, "#!/bin/sh\necho '{\"value\":1}'\n").unwrap();
+        let error = fetch(&place).unwrap_err().to_string();
+        let expected = "Secrets Manager did not give the secret of mdma: \
+                        bws printed something else than a secret";
         assert_eq!(error, expected);
     }
 
