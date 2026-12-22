@@ -85,7 +85,8 @@ fn carry(session: RunSession, invocation: Invocation, ctx: &Ctx) -> Result<u8, S
     let id = ask(&client, &sender, name, values, &mut patience)?;
     eprintln!(
         "run {id}; a command that isn't standing waits for the operator's yes on the page, \
-         for up to 30 minutes"
+         for up to {} minutes",
+        hub::ANSWER_WITHIN.num_minutes()
     );
     let result = wait(&client, &sender, id, &mut patience)?;
     let mut stdout = io::stdout().lock();

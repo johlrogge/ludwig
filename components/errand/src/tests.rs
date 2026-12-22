@@ -126,6 +126,9 @@ fn a_secret_or_variable_that_no_environment_can_hold_is_not_run() {
         ("PATH", SECRET),
         ("HOME", SECRET),
         ("LANG", SECRET),
+        ("BASH_ENV", SECRET),
+        ("LD_PRELOAD", SECRET),
+        ("gh_token", SECRET),
     ] {
         let errands = printing(b"ok");
         let error = run(&errands, var, bytes).unwrap_err();

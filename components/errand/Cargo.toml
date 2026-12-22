@@ -9,6 +9,7 @@ description = "One run of a listed command with one secret, outside the session'
 [dependencies]
 base64.workspace = true
 program.workspace = true
+repos.workspace = true
 sandbox.workspace = true
 secrets.workspace = true
 thiserror.workspace = true

@@ -140,7 +140,11 @@ pub enum SandboxError {
     BadKey(String),
     #[error("ssh keys {first} and {again} in repos.json are the same key")]
     SameKey { first: usize, again: usize },
-    #[error("{} is not in /nix/store or /usr, which is all that an errand sees", .0.display())]
+    #[error(
+        "{} is not in {}, which is all that an errand sees",
+        .0.display(),
+        program::FIXED.join(" or ")
+    )]
     Unseen(PathBuf),
     #[error("{} has a '=' in its name, which env would take for a variable", .0.display())]
     Equals(PathBuf),
@@ -353,9 +357,7 @@ impl Errand {
                 return Err(SandboxError::Equals(path.clone()));
             }
         }
-        let seen = ["/nix/store", "/usr"]
-            .iter()
-            .any(|dir| real.starts_with(dir));
+        let seen = program::FIXED.iter().any(|dir| real.starts_with(dir));
         let (true, Some(program)) = (seen, kept) else {
             return Err(SandboxError::Unseen(real));
         };

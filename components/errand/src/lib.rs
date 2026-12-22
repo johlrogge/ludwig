@@ -61,18 +61,12 @@ pub trait Errands: Send + Sync {
     ) -> Result<Ran, ErrandError>;
 }
 
-/// The variables that every errand has, which no secret may take.
-const OWN: [&str; 3] = ["PATH", "HOME", "LANG"];
-
-/// Whether a variable and a secret can go in an environment at all.
+/// Whether a variable and a secret can go in an environment at all. Which variables may
+/// take a secret is the list's rule: [`repos::EnvName`].
 fn check(var: &str, secret: &Secret) -> Result<(), ErrandError> {
     let refuse = |why: &str| Err(ErrandError::NotRun(why.to_owned()));
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
-    if var.is_empty() || !var.chars().all(plain) || var.starts_with(|c: char| c.is_ascii_digit()) {
-        return refuse("a variable's name is letters, digits and underscores");
-    }
-    if OWN.contains(&var) {
-        return refuse("the secret can't take the place of PATH, HOME or LANG");
+    if let Err(bad) = var.parse::<repos::EnvName>() {
+        return refuse(&bad.to_string());
     }
     if secret.bytes().is_empty() {
         return refuse("the secret is empty");

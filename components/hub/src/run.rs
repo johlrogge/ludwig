@@ -12,7 +12,7 @@ use errand::{ErrandError, Errands, Ran};
 use repos::{BadArgs, Command, CommandName};
 use secrets::{Secret, SecretError, SecretId, Secrets};
 
-use crate::errands::Stage;
+use crate::errands::{ANSWER_WITHIN, KEEP_OUTPUT, Stage};
 use crate::{Hub, HubError};
 
 /// What a run does, off the hub's lock.
@@ -42,7 +42,10 @@ pub enum RunError {
     Unknown(ErrandId),
     #[error("run {id} is not of {repo}")]
     NotOf { id: ErrandId, repo: RepoName },
-    #[error("run {0} expired: it was asked 30 minutes ago or more, and nothing ran")]
+    #[error(
+        "run {0} expired: it was asked {minutes} minutes ago or more, and nothing ran",
+        minutes = ANSWER_WITHIN.num_minutes()
+    )]
     Expired(ErrandId),
     #[error("run {0} doesn't wait for an answer")]
     NotWaiting(ErrandId),
@@ -210,7 +213,8 @@ impl Hub {
                         truncated,
                     },
                     None => failed(&format!(
-                        "the output of run {id} is gone: it is given once, and kept for 10 minutes"
+                        "the output of run {id} is gone: it is given once, and kept for {} minutes",
+                        KEEP_OUTPUT.num_minutes()
                     )),
                 },
                 Stage::Ended(RunOutcome::TimedOut) => failed(&ErrandError::TimedOut.to_string()),
@@ -219,9 +223,10 @@ impl Hub {
                     failed(&ErrandError::NotRun(why.clone()).to_string())
                 }
                 Stage::Refused => failed("the operator refused to run it"),
-                Stage::Expired => {
-                    failed("the operator did not answer within 30 minutes, so it did not run")
-                }
+                Stage::Expired => failed(&format!(
+                    "the operator did not answer within {} minutes, so it did not run",
+                    ANSWER_WITHIN.num_minutes()
+                )),
                 Stage::Unknown => failed("ended unknown: Ludwig restarted"),
                 Stage::Unanswered => failed("not run: Ludwig restarted before it was answered"),
                 Stage::Lost(why) => failed(&format!(

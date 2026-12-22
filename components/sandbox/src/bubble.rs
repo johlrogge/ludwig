@@ -234,8 +234,9 @@ pub fn errand_arguments(host: &Host) -> Vec<OsString> {
     args.add(["--uid", &host.uid.to_string()]);
     args.add(["--gid", &host.gid.to_string()]);
     args.add(["--cap-drop", "ALL"]);
-    args.bind(Access::Read, "/nix/store", "/nix/store");
-    args.bind(Access::Read, "/usr", "/usr");
+    for dir in program::FIXED {
+        args.bind(Access::Read, dir, dir);
+    }
     for (link, to) in &host.links {
         args.add([OsString::from("--symlink"), to.into(), link.into()]);
     }

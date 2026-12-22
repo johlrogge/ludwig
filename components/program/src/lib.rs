@@ -45,8 +45,9 @@ fn is_program(file: &Path) -> bool {
     fs::metadata(file).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
 }
 
-/// Where nobody but root or Nix changes what a path leads to.
-const FIXED: [&str; 2] = ["/nix/store", "/usr"];
+/// Where nobody but root or Nix changes what a path leads to: all that an errand's box
+/// sees of this computer's programs.
+pub const FIXED: [&str; 2] = ["/nix/store", "/usr"];
 
 /// The first place on the way from `path` through its links that is in `/nix/store` or
 /// `/usr`, with its directory resolved: from there on, what it leads to can't change. `None`
