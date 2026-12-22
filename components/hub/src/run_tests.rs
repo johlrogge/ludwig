@@ -67,9 +67,9 @@ fn repos() -> Vec<Repo> {
     vec![mdma, repo("utsikt")]
 }
 
-/// Shares what it was asked with the test.
+/// Shares what it was asked with the test, and panics when the test says.
 #[derive(Clone)]
-struct Errands(Arc<MemoryErrands>);
+struct Errands(Arc<MemoryErrands>, Arc<std::sync::atomic::AtomicBool>);
 
 impl errand::Errands for Errands {
     fn run(
@@ -80,6 +80,9 @@ impl errand::Errands for Errands {
         secret: secrets::Secret,
         limit: Duration,
     ) -> Result<Ran, ErrandError> {
+        if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+            panic!("a bug in what runs it");
+        }
         self.0.run(program, args, var, secret, limit)
     }
 }
@@ -88,6 +91,8 @@ struct Fixture {
     hub: Hub,
     log: MemoryLog,
     errands: Arc<MemoryErrands>,
+    /// Whether what runs the commands panics.
+    panics: Arc<std::sync::atomic::AtomicBool>,
     jobs: Arc<Mutex<Vec<Job>>>,
     clock: Arc<Mutex<DateTime<Utc>>>,
 }
@@ -108,6 +113,7 @@ impl Fixture {
             .into_iter()
             .fold(MemoryErrands::default(), MemoryErrands::then);
         let errands = Arc::new(errands);
+        let panics = Arc::default();
         let jobs: Arc<Mutex<Vec<Job>>> = Arc::default();
         let held = jobs.clone();
         let hub = Hub::open(
@@ -121,13 +127,18 @@ impl Fixture {
             vec![],
         )
         .unwrap()
-        .with_errands(Errands(errands.clone()), secrets, move |job| {
-            held.lock().unwrap().push(job);
-        });
+        .with_errands(
+            Errands(errands.clone(), Arc::clone(&panics)),
+            secrets,
+            move |job| {
+                held.lock().unwrap().push(job);
+            },
+        );
         Self {
             hub,
             log,
             errands,
+            panics,
             jobs,
             clock,
         }
@@ -579,4 +590,22 @@ fn output_is_dropped_after_10_minutes_even_if_nothing_else_happens() {
     );
     fixture.view();
     assert_eq!(fixture.hub.owner().errands.kept(), 0);
+}
+
+#[test]
+fn a_run_that_ludwig_fails_at_ends_and_says_so() {
+    let fixture = Fixture::new(vec![Ok((0, b"never".to_vec()))]);
+    fixture
+        .panics
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let run = fixture.run("status", &[]).unwrap();
+    fixture.work();
+    let why = "the command did not run: Ludwig failed while running it";
+    assert_eq!(fixture.result(run), failed(why));
+    let why = "Ludwig failed while running it".to_owned();
+    assert_eq!(fixture.deck(), [RunState::NotRun { why }]);
+    fixture
+        .panics
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    assert!(fixture.run("status", &[]).is_ok(), "the next one runs");
 }

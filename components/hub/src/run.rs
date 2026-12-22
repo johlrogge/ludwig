@@ -3,6 +3,7 @@
 //! a box of its own and keeps what it printed for the session. The session never gets the
 //! secret, only through its repo's own door, and only that repo's commands.
 
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::str::FromStr;
 use std::thread;
@@ -271,7 +272,13 @@ impl Hub {
             let (session, repo) = (errand.session.clone(), errand.repo.clone());
             (session, repo, errand.name.clone(), errand.argv.clone())
         };
-        let (outcome, ran) = self.carry(&repo, &name, &argv);
+        // A bug in what runs it must not leave the run going for good.
+        let carried =
+            std::panic::catch_unwind(AssertUnwindSafe(|| self.carry(&repo, &name, &argv)));
+        let (outcome, ran) = carried.unwrap_or_else(|_| {
+            let why = "Ludwig failed while running it".to_owned();
+            (RunOutcome::NotRun(why), None)
+        });
         let mut owner = self.owner();
         let now = (owner.now)();
         let fact = owner.bus.run_ended(&session, id, outcome, now);
