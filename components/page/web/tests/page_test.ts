@@ -416,45 +416,57 @@ Deno.test("who it is from is marked where nothing proves it, and only there", ()
   assert.equal(marks(false), 4);
 });
 
-Deno.test("what is a repo's has a band in its color, and its name too, by class only", () => {
+Deno.test("each entry has a band in its repo's color, and its name too, by class only", () => {
   const { root } = open(arrived(sample));
-  const colorOf = (node: FakeElement) =>
-    (node.getAttribute("class") ?? "").split(" ")
-      .filter((name) => name === "band" || name.startsWith("color-"));
-  const banded = (tag: string) =>
-    root.all(tag).filter((node) => colorOf(node).includes("band"));
-  const named = (node: FakeElement) =>
-    node.all("span").concat(node.all("p"))
-      .filter((n) =>
-        (n.getAttribute("class") ?? "").split(" ").includes("named")
-      )
-      .map((n) => n.text);
-
-  const decks = banded("section");
-  assert.deepEqual(
-    decks.map((deck) => [colorOf(deck), named(deck)]),
-    sample.decks.map(({ repo, color }) => [["band", `color-${color}`], [repo]]),
-  );
-  const items = banded("article");
-  assert.deepEqual(
-    items.map(colorOf),
-    sample.waiting.map(({ color }) => ["band", `color-${color}`]),
-  );
-  assert.deepEqual(
-    items.map(named),
-    sample.waiting.map(({ session }) => [session]),
-  );
-  const lis = banded("li").map(colorOf);
-  for (
-    const { color } of [...sample.later, ...sample.history, ...sample.sessions]
-  ) {
-    assert.ok(lis.some((c) => c[1] === `color-${color}`), String(color));
-  }
-  assert.ok(lis.some((c) => c[1] === "color-none"), "the operator's messages");
+  const classes = (node: FakeElement) =>
+    (node.getAttribute("class") ?? "").split(" ");
   const every = (node: FakeElement): FakeElement[] => [
     node,
     ...node.children.flatMap((c) => c instanceof FakeElement ? every(c) : []),
   ];
+  /** Each banded entry of a section, as its color and the names in it. */
+  const entries = (section: string) => {
+    const found = every(root).find((n) => classes(n).includes(section));
+    assert.ok(found, section);
+    return every(found).filter((n) => classes(n).includes("band")).map((n) => [
+      classes(n).find((c) => c.startsWith("color-")),
+      every(n).filter((m) => classes(m).includes("named")).map((m) => m.text),
+    ]);
+  };
+  const color = (c: string | null) => `color-${c ?? "none"}`;
+
+  assert.deepEqual(
+    entries("decks"),
+    sample.decks.map(({ repo, color: c }) => [color(c), [repo]]),
+  );
+  assert.deepEqual(
+    entries("waiting"),
+    sample.waiting.map(({ session, color: c }) => [color(c), [session]]),
+  );
+  assert.deepEqual(
+    entries("later"),
+    sample.later.map(({ session, color: c }) => [color(c), [session]]),
+  );
+  assert.deepEqual(
+    entries("history"),
+    sample.history.map(({ session, color: c }) => [color(c), [session]]),
+  );
+  const runs = sample.sessions.filter(({ activity }) =>
+    activity.state === "unknown" ? activity.ran : activity.state !== "ended"
+  );
+  const folded = sample.sessions.filter((s) => !runs.includes(s));
+  assert.deepEqual(
+    entries("sessions"),
+    [...runs, ...folded].map(({ name, color: c }) => [color(c), [name]]),
+  );
+  assert.deepEqual(
+    entries("messages"),
+    sample.messages.map(({ from, color: c }) => [
+      color(c),
+      [from === null ? "You" : `repo ${from}`],
+    ]),
+  );
+  assert.ok(sample.messages.some(({ color }) => color === null));
   assert.ok(every(root).length > 100);
   const styled = every(root).filter((n) => n.getAttribute("style") !== null);
   assert.deepEqual(styled, [], "no CSS comes with the view");

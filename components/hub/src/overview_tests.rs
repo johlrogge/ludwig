@@ -445,7 +445,7 @@ fn a_repo_off_the_list_has_a_deck_once_it_is_heard_from() {
     let why = "not on the list".into();
     assert_eq!(view.decks[1].issues, Issues::None { why });
     let colors: Vec<_> = view.decks.iter().map(|deck| deck.color).collect();
-    assert_eq!(colors, [Some(palette::Color::Red), None]);
+    assert_eq!(colors, [Some(palette::Color::Amber), None]);
     let sessions = view.bus.sessions.iter().map(|s| (s.name.as_str(), s.color));
     assert_eq!(sessions.collect::<Vec<_>>(), [("mdma", None)]);
 }
@@ -456,9 +456,17 @@ fn every_listed_repo_has_a_color_of_its_own_from_the_list() {
     overview.hub.arrive(&overview.door("a")).unwrap();
     let view = overview.hub.subscribe().unwrap().borrow().clone();
     let colors: Vec<_> = view.decks.iter().map(|deck| deck.color).collect();
-    let [red, blue, green] = [0, 1, 2].map(|at| Some(palette::PALETTE[at]));
-    assert_eq!(colors, [red, blue, green]);
-    assert_eq!(view.bus.sessions[0].color, red, "a session of ludwig");
+    use palette::Color::{Amber, Sky, Teal};
+    assert_eq!(
+        colors,
+        [Some(Amber), Some(Teal), Some(Sky)],
+        "as their names give"
+    );
+    assert_eq!(
+        view.bus.sessions[0].color,
+        Some(Amber),
+        "a session of ludwig"
+    );
 }
 
 #[test]

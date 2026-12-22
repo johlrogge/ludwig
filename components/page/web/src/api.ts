@@ -67,9 +67,10 @@ export interface View {
 
 /**
  * A repo's color: a name of the palette, never CSS. Every repo on the operator's list has one
- * of its own while the palette lasts, the one `repos.json` gives it if no repo before it took
- * that, otherwise one given out in list order; then they repeat, but never for neighbours on
- * the list. Null where it stands for a repo that isn't listed, or for the operator: neutral.
+ * of its own while the palette lasts: the one `repos.json` gives it if no repo before it took
+ * that (a refused wish is in `problem`), otherwise the one its name gives it if that is free,
+ * otherwise the first free one. Past 10 listed repos colors repeat, but never for neighbours
+ * on the list. Null where it stands for a repo that isn't listed, or for the operator: neutral.
  * The page shows each as a band beside what is the repo's and as the color of its name, in a
  * shade for each theme.
  */

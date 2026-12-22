@@ -78,7 +78,7 @@ Deno.test("the sample view has the shape the page expects", () => {
   );
   assert.deepEqual(
     decks.map(({ color }) => color),
-    ["blue", "green", "orange", "red", "violet"],
+    ["amber", "teal", "sky", "red", "violet"],
   );
   assert.deepEqual(
     messages.map(({ from, color }) => from === null ? color : "listed"),
