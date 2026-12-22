@@ -1,7 +1,8 @@
 //! Compiles `web/src/*.ts` with esbuild, one `.js` per file and no bundling, and
 //! generates the asset table that `lib.rs` includes. Every file in `web/src` is served,
 //! and the scripts in `web/src/vendor` that `VENDORED` names, as `vendor/<name>`, as they
-//! are: only those are pinned by `just vendored`.
+//! are: only those are pinned by `just vendored`. The page's version is a hash of all of
+//! them, so that a page that runs older code can tell.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ fn main() {
         .iter()
         .map(|f| out.join(f.file_name().unwrap()).with_extension("js"));
     let mut table = String::from("&[\n");
+    let mut version = Fnv::new();
     let named = |prefix: &'static str| {
         move |file: PathBuf| {
             let name = file.file_name().unwrap().to_str().unwrap();
@@ -46,10 +48,33 @@ fn main() {
         .map(named(""))
         .chain(vendored.map(named("vendor/")));
     for (name, file) in assets {
+        version.add(name.as_bytes());
+        version.add(&fs::read(&file).unwrap());
         writeln!(table, "({name:?}, include_str!({file:?})),").unwrap();
     }
     table.push(']');
     fs::write(out.join("assets.rs"), table).unwrap();
+    fs::write(out.join("version.rs"), format!("{:?}", version.hex())).unwrap();
+}
+
+/// FNV-1a, 64 bits: enough to tell builds apart, with nothing to depend on.
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    /// Each part with its length first, so that the parts can't run into each other.
+    fn add(&mut self, part: &[u8]) {
+        for byte in part.len().to_le_bytes().iter().chain(part) {
+            self.0 = (self.0 ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+    }
+
+    fn hex(&self) -> String {
+        format!("{:016x}", self.0)
+    }
 }
 
 /// The files in a directory, sorted; not the directories in it.

@@ -3,8 +3,10 @@ import type { Run } from "../src/api.ts";
 import {
   type Act,
   type Action,
+  draftsOf,
   handingOf,
   init,
+  initWith,
   isOpened,
   type Request,
   type RunAct,
@@ -65,6 +67,54 @@ Deno.test("the page reconnects itself only when the browser has given up", () =>
     update(init.state, { type: "disconnected", retrying }).effects;
   assert.deepEqual(disconnect(true), []);
   assert.deepEqual(disconnect(false), [{ type: "connect", delayMs: 3000 }]);
+});
+
+Deno.test("the page keeps the version that the event stream first gives", () => {
+  const page = (version: string): Action => ({ type: "page", version });
+  const step = update(after(page("a"), arrived), page("a"));
+  assert.equal(step.state.version, "a");
+  assert.equal(step.state.outdated, false);
+  assert.deepEqual(step.effects, []);
+});
+
+Deno.test("a daemon that serves another page reloads this one, drafts and all", () => {
+  // Issue #32: code that can't show the new view froze the page, Send dark and all.
+  const page = (version: string): Action => ({ type: "page", version });
+  const state = after(
+    page("a"),
+    { type: "view", view: withItems([question(3), question(4)]) },
+    draft(3, "yes"),
+    { type: "choose", item: 4, text: "Option" },
+    { type: "write", change: { to: "utsikt", text: "Hi" } },
+  );
+  const step = update(state, page("b"));
+  assert.equal(step.state.outdated, true);
+  assert.deepEqual(step.effects, [{
+    type: "reload",
+    drafts: { items: { 3: "yes" }, outgoing: { to: "utsikt", text: "Hi" } },
+  }]);
+  const newer = { type: "view", view: withItems([question(9)]) } as const;
+  assert.equal(update(step.state, newer).state, step.state);
+});
+
+Deno.test("the drafts of a reload stay for the items still open", () => {
+  const drafts = {
+    items: { 3: "yes", 8: "gone" },
+    outgoing: { to: "utsikt", text: "Hi" },
+  };
+  const start = initWith(drafts);
+  assert.deepEqual(start.effects, init.effects);
+  const state = update(start.state, {
+    type: "view",
+    view: withItems([question(3)]),
+  }).state;
+  assert.equal(workOn(state, 3).text, "yes");
+  assert.deepEqual(Object.keys(state.work), ["3"]);
+  assert.deepEqual(state.outgoing, { to: "utsikt", text: "Hi", attempt: null });
+  assert.deepEqual(draftsOf(state), {
+    items: { 3: "yes" },
+    outgoing: { to: "utsikt", text: "Hi" },
+  });
 });
 
 Deno.test("drafts are kept per item, and go when the item does", () => {

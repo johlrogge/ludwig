@@ -2,13 +2,19 @@
 
 import type { ErrorResponse, View } from "./api.js";
 import type { Dispatch } from "./app.js";
-import { type Action, type Effect, type Request, subjectOf } from "./state.js";
+import {
+  type Action,
+  type Drafts,
+  type Effect,
+  type Request,
+  subjectOf,
+} from "./state.js";
 
 /** The part of EventSource in use. */
 export interface EventStream {
   readonly readyState: number;
   addEventListener(
-    type: "view" | "error",
+    type: "page" | "view" | "error",
     listener: (event: MessageEvent<string>) => void,
   ): void;
 }
@@ -17,6 +23,8 @@ export interface Browser {
   readonly fetch: (url: string, init: RequestInit) => Promise<Response>;
   readonly openEvents: (url: string) => EventStream;
   readonly later: (run: () => void, delayMs: number) => void;
+  /** Loads the page again; `drafts` are what `saved` gives after it. */
+  readonly reload: (drafts: Drafts) => void;
 }
 
 /** EventSource.CLOSED: the browser has given up and won't reconnect by itself. */
@@ -40,6 +48,9 @@ export function runner(
           dispatch({ type: "fileLoaded", url: effect.url, content })
         );
         return;
+      case "reload":
+        browser.reload(effect.drafts);
+        return;
       case "expect": {
         const { item, attempt, delayMs } = effect;
         browser.later(
@@ -54,6 +65,9 @@ export function runner(
 
 function connect(browser: Browser, dispatch: Dispatch<Action>): void {
   const events = browser.openEvents("/events");
+  events.addEventListener("page", (event) => {
+    dispatch({ type: "page", version: event.data });
+  });
   events.addEventListener("view", (event) => {
     dispatch({ type: "view", view: JSON.parse(event.data) as View });
   });
@@ -124,4 +138,36 @@ async function errorIn(response: Response): Promise<string> {
     // Not from the daemon's own error path; the status is all there is to tell.
   }
   return `The daemon replied with HTTP ${response.status}.`;
+}
+
+/** Where drafts wait for the page that is loaded in place of this one. */
+export interface DraftStore {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+  removeItem(key: string): void;
+}
+
+const DRAFTS_KEY = "ludwig.drafts";
+
+/** Keeps drafts for the next page that is loaded. */
+export function save(store: DraftStore, drafts: Drafts): void {
+  store.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+}
+
+/** Takes what the page before this one saved, once; anything else is no drafts. */
+export function saved(store: DraftStore): Drafts {
+  const json = store.getItem(DRAFTS_KEY);
+  store.removeItem(DRAFTS_KEY);
+  const none: Drafts = { items: {}, outgoing: { to: "", text: "" } };
+  if (json === null) return none;
+  try {
+    const { items, outgoing } = JSON.parse(json) as Partial<Drafts>;
+    const isText = (value: unknown) => typeof value === "string";
+    const valid = typeof items === "object" && items !== null &&
+      Object.values(items).every(isText) && isText(outgoing?.to) &&
+      isText(outgoing?.text);
+    return valid ? { items, outgoing: outgoing! } : none;
+  } catch {
+    return none;
+  }
 }
