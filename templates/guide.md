@@ -5,7 +5,7 @@ Ludwig is the operator's bus between sessions, repos and him, and a page, http:/
 ## Talk to the operator
 
 - `ludwig say "…"` posts a status. Say one when a step is done.
-- `ludwig doing "…"` says what you do now: one line, at most 200 characters. The page shows it on your repo as "now: …" with its age, until you `say` a status, are `blocked`, begin to wait in `ludwig inbox`, or the session ends. Run it at each step of a task, so that he never wonders what you do. It is never stored.
+- `ludwig doing "…"` says what you do now: one line, at most 200 characters. The page shows it on your repo as "now: …" with its age, until you `say` a status, are `blocked`, go idle, or the session ends. Run it at each step of a task, so that he never wonders what you do. It is never stored.
 - `ludwig ask "…"` asks him a question and prints his answer. `--option "…"` (repeatable, at most 6, one line of at most 80 characters each) offers answers as buttons, on questions to him only. `--file <path>` attaches a text file or a picture. The question's number goes to stderr; if the wait is cut off, `ludwig answer <id>` resumes it.
 - `ludwig show <path>… --note "…"` shows him files without a question.
 - `--issue N` on `say`, `ask`, `show` and `blocked` ties it to an issue of your repo.

@@ -22,8 +22,6 @@ pub enum DoingError {
          door may change it"
     )]
     Proven,
-    #[error("Ludwig hasn't heard from this session yet")]
-    NotHeardFrom,
     #[error("the text must be one line, without control or format characters: {0:?}")]
     Unprintable(String),
 }
@@ -57,14 +55,15 @@ pub struct Said {
 /// A session of a repo: the same id may be claimed for another repo.
 pub type Key = (RepoName, SessionId);
 
-/// For how long a session that polls `ludwig inbox` counts as still waiting there. Waiting
-/// sessions poll every second.
-const POLLING: TimeDelta = TimeDelta::seconds(5);
+/// For how long what a session said stands without a word from it, unless its repo's own
+/// door proves the session: anyone may claim a session, and none has to end it.
+pub const UNHEARD: TimeDelta = TimeDelta::minutes(30);
 
 #[derive(Default)]
 pub struct Progress {
     said: BTreeMap<Key, Said>,
-    /// When each session last asked for its next message.
+    /// When each session that said what it does last asked for its next message or an
+    /// answer.
     polled: BTreeMap<Key, DateTime<Utc>>,
 }
 
@@ -95,22 +94,21 @@ impl Progress {
     pub fn clear(&mut self, speaker: &Speaker) {
         let key = key(speaker);
         if self.may_change(&key, speaker) {
-            self.said.remove(&key);
+            self.forget(&[key]);
         }
     }
 
-    /// The session asks for its next message. If it didn't just before, it begins to wait in
-    /// `ludwig inbox`: it is idle, and no longer does what it said before. What it says
-    /// while an inbox waits in the background stays.
+    /// The session asks for its next message or an answer: it is still there.
     pub fn polls(&mut self, speaker: &Speaker, now: DateTime<Utc>) {
         let key = key(speaker);
-        let polling = |at: &DateTime<Utc>| *at <= now && now - *at <= POLLING;
-        self.polled.retain(|_, at| polling(at));
-        let began = !self.polled.contains_key(&key);
-        self.polled.insert(key, now);
-        if began {
-            self.clear(speaker);
+        if self.said.contains_key(&key) {
+            self.polled.insert(key, now);
         }
+    }
+
+    /// When the session last polled, since it said what it does.
+    pub fn polled(&self, key: &Key) -> Option<DateTime<Utc>> {
+        self.polled.get(key).copied()
     }
 
     fn may_change(&self, key: &Key, speaker: &Speaker) -> bool {
@@ -118,9 +116,17 @@ impl Progress {
         speaker.is_proven() || !proven
     }
 
-    /// Forget every session that doesn't go on.
-    pub fn keep(&mut self, goes_on: impl Fn(&Key, &Said) -> bool) {
-        self.said.retain(|key, said| goes_on(key, said));
+    /// The sessions that don't go on.
+    pub fn not(&self, goes_on: impl Fn(&Key, &Said) -> bool) -> Vec<Key> {
+        let gone = self.said.iter().filter(|(key, said)| !goes_on(key, said));
+        gone.map(|(key, _)| key.clone()).collect()
+    }
+
+    pub fn forget(&mut self, sessions: &[Key]) {
+        for key in sessions {
+            self.said.remove(key);
+            self.polled.remove(key);
+        }
     }
 
     /// The latest of a repo's sessions that `goes_on`.

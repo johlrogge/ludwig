@@ -10,7 +10,7 @@ use ipc::{Client, ClientError};
 use crate::Ctx;
 use crate::inbox::seen_files;
 use crate::patience::Patience;
-use crate::seen::GuideSeen;
+use crate::seen::Kept;
 use crate::talk::{Session, client, sender};
 
 const TEXT: &str = include_str!("../../../templates/guide.md");
@@ -40,7 +40,7 @@ fn version_of(text: &str) -> String {
 #[command]
 pub fn guide(session: Session, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let (client, sender) = (client(ctx)?, sender(session)?);
-    let seen = seen_files(ctx)?;
+    let seen = seen_files(ctx);
     let text = read(&client, &sender, &seen, &mut Patience::real())?;
     print!("{text}");
     Ok(())
@@ -50,11 +50,11 @@ pub fn guide(session: Session, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
 fn read(
     client: &Client,
     sender: &bus::Sender,
-    seen: &dyn GuideSeen,
+    seen: &Kept,
     patience: &mut Patience,
 ) -> Result<String, Box<dyn Error>> {
     let guide = patience.call(|| client.guide(sender.clone()))?;
-    seen.set(&sender.id, &guide.version)?;
+    seen.set(&sender.id, &guide.version);
     eprintln!("guide {}", guide.version);
     Ok(guide.text)
 }
@@ -84,7 +84,7 @@ mod tests {
     fn reading_the_guide_waits_for_ludwig_and_keeps_its_version() {
         use crate::patience::tests::Seen;
         use crate::patience::{BACK, DOWN};
-        use crate::seen::MemorySeen;
+        use crate::seen::{GuideSeen, MemorySeen};
         use crate::test_daemon::{Counted, daemon, sender};
         use std::sync::Arc;
 
@@ -97,8 +97,15 @@ mod tests {
             running.get_or_insert_with(|| daemon(address, &answer, &counted));
         });
         let seen = MemorySeen::default();
+        let told = std::cell::RefCell::new(Vec::new());
+        let tell = |line: &str| told.borrow_mut().push(line.to_owned());
+        let kept = Kept::new(Ok(Box::new(&seen)), "memory".into(), tell);
+        let unkept = Kept::new(Err("no HOME".into()), "XDG_STATE_HOME".into(), tell);
         let client = Client::new(address);
-        let text = read(&client, &sender(), &seen, &mut patience).unwrap();
+        let text = read(&client, &sender(), &kept, &mut patience).unwrap();
+        let again = read(&client, &sender(), &unkept, &mut patience).unwrap();
+        assert_eq!(again, text, "it goes on without it");
+        assert_eq!(told.borrow().len(), 1);
         drop(patience);
         assert_eq!(text, "# Guide\n");
         assert_eq!(paused.take(), [DOWN, "500ms", BACK]);

@@ -16,7 +16,7 @@ use crate::files::save_files;
 use crate::guide;
 use crate::patience::Patience;
 use crate::quote::{author, quote};
-use crate::seen::{GuideSeen, SeenFiles};
+use crate::seen::{GuideSeen, Kept, SeenFiles};
 use crate::talk::{Item, NoWait, POLL_INTERVAL, STILL_OPEN, Session, Text, client, sender};
 
 /// List what this repo took but has not answered, and return at once: questions, and
@@ -59,7 +59,7 @@ pub fn inbox(
         return Ok(Success::code(0));
     }
     let mut out = io::stdout().lock();
-    let seen = seen_files(ctx)?;
+    let seen = seen_files(ctx);
     let mut patience = Patience::real();
     let inbox = Inbox {
         client: &client,
@@ -73,7 +73,7 @@ pub fn inbox(
 struct Inbox<'a> {
     client: &'a Client,
     sender: &'a Sender,
-    seen: &'a dyn GuideSeen,
+    seen: &'a Kept<'a>,
 }
 
 /// What `inbox` does but for `--save`. Only a wait outlasts a daemon that is down.
@@ -103,7 +103,7 @@ fn receive(
     }
 
     let next = if no_wait.0 {
-        let known = inbox.seen.get(&sender.id)?;
+        let known = inbox.seen.get(&sender.id);
         inbox.seen_next(poll(client, sender, known.as_deref())?)?
     } else {
         Some(inbox.wait_for_next(patience)?)
@@ -138,9 +138,9 @@ impl Inbox<'_> {
     fn seen_next(&self, polled: Polled) -> Result<Option<Next>, Box<dyn Error>> {
         let session = &self.sender.id;
         if let Some(version) = &polled.version {
-            let known = self.seen.get(session)?;
+            let known = self.seen.get(session);
             if known.as_ref() != Some(version) {
-                self.seen.set(session, version)?;
+                self.seen.set(session, version);
                 if known.is_some() {
                     return Ok(Some(Next::GuideChanged));
                 }
@@ -153,11 +153,11 @@ impl Inbox<'_> {
     /// in between.
     fn wait_for_next(&self, patience: &mut Patience) -> Result<Next, Box<dyn Error>> {
         let (client, sender) = (self.client, self.sender);
-        let known = RefCell::new(self.seen.get(&sender.id)?);
+        let known = RefCell::new(self.seen.get(&sender.id));
         let polled = || poll(client, sender, known.borrow().as_deref());
         let found = |polled| {
             let next = self.seen_next(polled)?;
-            *known.borrow_mut() = self.seen.get(&sender.id)?;
+            *known.borrow_mut() = self.seen.get(&sender.id);
             Ok(next)
         };
         wait_for(polled, found, patience)
@@ -200,8 +200,15 @@ struct Polled {
 }
 
 /// The session's own record of the guide it saw.
-pub fn seen_files(ctx: &Ctx) -> Result<SeenFiles, Box<dyn Error>> {
-    Ok(SeenFiles(ctx.paths.state_dir()?.join("guide")))
+pub fn seen_files(ctx: &Ctx) -> Kept<'static> {
+    let dir = ctx.paths.state_dir().map(|dir| dir.join("guide"));
+    let place = dir
+        .as_ref()
+        .map_or_else(|_| "XDG_STATE_HOME".into(), |dir| dir.display().to_string());
+    let seen = dir.map(|dir| Box::new(SeenFiles(dir)) as Box<dyn GuideSeen>);
+    Kept::new(seen.map_err(|e| e.to_string()), place, |line| {
+        eprintln!("{line}")
+    })
 }
 
 /// Ludwig's own message, which neither the operator nor a repo can write: what they write is
@@ -293,7 +300,7 @@ mod tests {
         Canned, Counted, daemon, daemon_with, message as sent_message, sender,
     };
     use bus::Answer;
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::sync::Arc;
 
     fn message(from: Option<&str>, wants: Wants) -> Incoming {
@@ -480,6 +487,17 @@ Answer with: ludwig reply 7 \"…\"
     fn receiving_with(
         address: &str,
         seen: &dyn GuideSeen,
+        (no_wait, open): (bool, bool),
+        patience: &mut Patience,
+        out: &mut Watched,
+    ) -> Result<Success, Box<dyn Error>> {
+        let kept = Kept::new(Ok(Box::new(seen)), "memory".into(), |line| panic!("{line}"));
+        receiving_kept(address, &kept, (no_wait, open), patience, out)
+    }
+
+    fn receiving_kept(
+        address: &str,
+        seen: &Kept,
         (no_wait, open): (bool, bool),
         patience: &mut Patience,
         out: &mut Watched,
@@ -698,5 +716,29 @@ Answer with: ludwig reply 7 \"…\"
         assert_eq!(received.unwrap(), Success::code(0));
         assert_eq!(out.written, GUIDE_CHANGED.as_bytes());
         assert_eq!(counted.taken(), 0);
+    }
+
+    #[test]
+    fn an_inbox_goes_on_without_the_version_it_can_t_keep() {
+        let address = "inproc://guide-unkept";
+        let counted = Arc::new(Counted::default());
+        let running = daemon_with(address, canned(Some("1"), true), &counted);
+        let told = RefCell::new(Vec::new());
+        let kept = Kept::new(Err("no HOME".into()), "XDG_STATE_HOME".into(), |line| {
+            told.borrow_mut().push(line.to_owned());
+        });
+        for no_wait in [true, false] {
+            let mut patience = Patience::new(|_| panic!("waited"), |line| panic!("{line}"));
+            let mut out = watched(|| {});
+            let received =
+                receiving_kept(address, &kept, (no_wait, false), &mut patience, &mut out);
+            assert_eq!(received.unwrap(), Success::code(0));
+            assert_eq!(out.written, render(&sent_message()).as_bytes());
+        }
+        running.stop();
+        drop(kept);
+        let told = told.into_inner();
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("can't keep the guide version in XDG_STATE_HOME"));
     }
 }

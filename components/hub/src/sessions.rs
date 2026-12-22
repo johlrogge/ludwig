@@ -223,6 +223,15 @@ impl Activities {
         }
     }
 
+    /// When the latest good look began, if it found the session idle.
+    pub(crate) fn idle_since(&self, id: &SessionId) -> Option<DateTime<Utc>> {
+        let Latest::Good { at, .. } = self.latest else {
+            return None;
+        };
+        let idle = self.running(id)?.session.doing == Some(Doing::Idle);
+        idle.then_some(at)
+    }
+
     fn running(&self, id: &SessionId) -> Option<&Running> {
         self.running.iter().find(|r| r.session.id == *id)
     }

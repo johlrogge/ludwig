@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::calls::Calls;
 use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
-use crate::progress::{self, Progress};
+use crate::progress::{self, Progress, UNHEARD};
 use crate::runs::{Runs, Stale};
 use crate::sessions::{Activities, Activity};
 
@@ -162,11 +162,23 @@ impl Sources<'_> {
         block.filter(|block| !self.runs.ended_after(repo, block.at))
     }
 
-    /// Whether a session goes on with what it said it does: not once it ended, or its run
-    /// ended after it said it.
+    /// Whether a session goes on with what it said it does: not once Claude Code shows it
+    /// idle at a look that began after it said it, or ended, or its run ended after it said
+    /// it; and not after [`UNHEARD`] without a word from it, unless it is proven.
     pub fn goes_on(&self, (repo, id): &progress::Key, said: &progress::Said) -> bool {
-        let ended = self.activities.activity(id, self.bus, self.runs) == Activity::Ended;
-        !ended && !self.runs.ended_after(repo, said.at)
+        let activity = self.activities.activity(id, self.bus, self.runs);
+        let idle = self
+            .activities
+            .idle_since(id)
+            .is_some_and(|at| at > said.at);
+        let heard = [
+            Some(said.at),
+            self.bus.last_seen(id),
+            self.progress.polled(&(repo.clone(), id.clone())),
+        ];
+        let heard = heard.into_iter().flatten().max().unwrap_or(said.at);
+        let unheard = !said.proven && self.now - heard > UNHEARD;
+        activity != Activity::Ended && !idle && !unheard && !self.runs.ended_after(repo, said.at)
     }
 
     /// What a session of the repo does now.

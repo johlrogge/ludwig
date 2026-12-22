@@ -408,9 +408,6 @@ impl Hub {
     pub fn doing(&self, speaker: &Speaker, text: String) -> Result<(), HubError> {
         let text = check_doing(&text)?;
         let mut owner = self.owner();
-        if owner.bus.last_seen(speaker.session()).is_none() {
-            return Err(DoingError::NotHeardFrom.into());
-        }
         let now = (owner.now)();
         owner.progress.set(speaker, text, now)?;
         owner.publish();
@@ -583,6 +580,7 @@ impl Hub {
         let answer = owner.bus.answer_to(speaker, item)?;
         let now = (owner.now)();
         owner.calls.answer_to(speaker.repo(), item, now);
+        owner.progress.polls(speaker, now);
         owner.publish();
         Ok(answer)
     }
@@ -694,10 +692,9 @@ impl Owner {
 
     /// What a session that ended said it does is gone for good.
     fn keep_progress(&mut self) {
-        let mut progress = std::mem::take(&mut self.progress);
         let sources = self.sources();
-        progress.keep(|key, said| sources.goes_on(key, said));
-        self.progress = progress;
+        let gone = self.progress.not(|key, said| sources.goes_on(key, said));
+        self.progress.forget(&gone);
     }
 
     fn sources(&self) -> Sources<'_> {
@@ -734,6 +731,7 @@ mod tests {
     use fact_log::MemoryLog;
     use file_store::{MemoryStorage, Storage};
     use issue::MemoryFiles;
+    use progress::UNHEARD;
     use repos::{Bytes, Repo};
     use runner::{Memory, MemoryUnits, Units, Usage, Why};
     use std::io;
@@ -1503,16 +1501,52 @@ mod tests {
     }
 
     #[test]
-    fn only_a_session_that_was_heard_from_says_what_it_does() {
-        let hub = open(MemoryLog::default());
-        let refused = hub.doing(&sender(), "Writing".into());
-        assert!(matches!(
-            refused,
-            Err(HubError::Doing(DoingError::NotHeardFrom))
-        ));
-        hub.arrive(&sender()).unwrap();
-        hub.doing(&sender(), "Writing".into()).unwrap();
-        assert_eq!(doing_of(&hub, "ludwig"), Some(("Writing".into(), false)));
+    fn what_an_unproven_session_said_is_dropped_after_half_an_hour_unheard() {
+        let (hub, [a, b, c], clock) = with_clock(no_sessions());
+        let tick = |by| *clock.lock().unwrap() += by;
+        let proven = hub.admit(
+            &Door::Of(name("utsikt")),
+            Sender {
+                repo: name("utsikt"),
+                ..claim("session-u")
+            },
+        );
+        let proven = proven.unwrap();
+        hub.arrive(&proven).unwrap();
+        hub.doing(&proven, "Proven".into()).unwrap();
+        hub.doing(&c, "Silent".into()).unwrap();
+        let second = TimeDelta::seconds(1);
+        tick(second);
+        hub.doing(&a, "Polling".into()).unwrap();
+        hub.doing(&b, "Asking".into()).unwrap();
+        let question = hub.ask(&b, Ask::new(None, "?"), vec![]).unwrap();
+        let ludwig = |hub: &Hub| doing_of(hub, "ludwig").map(|(text, _)| text);
+        tick(UNHEARD - second);
+        hub.refresh();
+        assert_eq!(ludwig(&hub), Some("Asking".into()));
+        tick(second);
+        hub.refresh();
+        assert_eq!(
+            ludwig(&hub),
+            Some("Asking".into()),
+            "c is gone, b just asked"
+        );
+        tick(second);
+        hub.next_message(&a);
+        hub.answer_to(&b, question).unwrap();
+        tick(UNHEARD);
+        hub.refresh();
+        assert_eq!(ludwig(&hub), Some("Asking".into()), "both polled");
+        hub.say(&b, None, "Asked".into(), None).unwrap();
+        assert_eq!(ludwig(&hub), Some("Polling".into()), "a is still there");
+        tick(second);
+        hub.refresh();
+        assert_eq!(ludwig(&hub), None);
+        assert_eq!(
+            doing_of(&hub, "utsikt"),
+            Some(("Proven".into(), true)),
+            "proven"
+        );
     }
 
     #[test]
@@ -1520,14 +1554,12 @@ mod tests {
         let hub = open(MemoryLog::default());
         let door = Door::Of(name("ludwig"));
         let proven = hub.admit(&door, claim("session-a")).unwrap();
-        hub.arrive(&proven).unwrap();
         hub.doing(&proven, "Writing".into()).unwrap();
         let claimed = sender();
         let refused = hub.doing(&claimed, "Nothing".into());
         assert!(matches!(refused, Err(HubError::Doing(DoingError::Proven))));
         hub.say(&claimed, None, "Done".into(), None).unwrap();
         hub.blocked(&claimed, "No network".into(), None).unwrap();
-        hub.next_message(&claimed);
         assert_eq!(doing_of(&hub, "ludwig"), Some(("Writing".into(), true)));
         hub.doing(&proven, "Testing".into()).unwrap();
         assert_eq!(doing_of(&hub, "ludwig"), Some(("Testing".into(), true)));
@@ -1536,28 +1568,33 @@ mod tests {
     }
 
     #[test]
-    fn a_session_that_begins_to_wait_in_its_inbox_is_idle() {
-        let (hub, [a, b], tick) = two_sessions(MemoryLog::default());
-        for session in [&a, &b] {
-            hub.arrive(session).unwrap();
-        }
+    fn a_session_that_claude_code_shows_idle_after_it_said_what_it_does_does_nothing() {
+        let sessions = MemorySessions::default();
+        let (hub, [a, _, _], clock) = with_clock(watching(sessions.clone()));
+        let tick = |by| *clock.lock().unwrap() += by;
+        sessions.now_run(listed(vec![running("a", "ludwig", Doing::Idle)]));
+        hub.refresh_sessions();
         hub.doing(&a, "Writing".into()).unwrap();
+        assert!(doing_of(&hub, "ludwig").is_some(), "idle at a look before");
         hub.next_message(&a);
-        assert_eq!(doing_of(&hub, "ludwig"), None, "it waits now");
-        hub.doing(&a, "Answering".into()).unwrap();
+        assert!(doing_of(&hub, "ludwig").is_some(), "an inbox is no idle");
         tick(TimeDelta::seconds(1));
-        hub.next_message(&a);
-        let answering = Some(("Answering".into(), false));
-        assert_eq!(
-            doing_of(&hub, "ludwig"),
-            answering,
-            "an inbox in the background"
+        sessions.now_run(listed(vec![running("a", "ludwig", Doing::Working)]));
+        hub.refresh_sessions();
+        assert!(doing_of(&hub, "ludwig").is_some());
+        let waiting = Doing::Waiting { what: None };
+        sessions.now_run(listed(vec![running("a", "ludwig", waiting)]));
+        hub.refresh_sessions();
+        assert!(
+            doing_of(&hub, "ludwig").is_some(),
+            "a prompt in the middle of it"
         );
-        hub.next_message(&b);
-        assert_eq!(doing_of(&hub, "ludwig"), answering, "another session");
-        tick(TimeDelta::seconds(6));
-        hub.next_message(&a);
-        assert_eq!(doing_of(&hub, "ludwig"), None, "a new wait");
+        sessions.now_run(listed(vec![running("a", "ludwig", Doing::Idle)]));
+        hub.refresh_sessions();
+        assert_eq!(doing_of(&hub, "ludwig"), None);
+        sessions.now_run(listed(vec![running("a", "ludwig", Doing::Working)]));
+        hub.refresh_sessions();
+        assert_eq!(doing_of(&hub, "ludwig"), None, "dropped, not hidden");
     }
 
     #[test]
