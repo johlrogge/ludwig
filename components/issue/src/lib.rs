@@ -4,7 +4,7 @@
 
 mod files;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
@@ -29,12 +29,6 @@ impl fmt::Display for IssueNumber {
 pub struct BadIssueNumber(String);
 
 /// `13` or `#13`.
-impl IssueNumber {
-    pub fn get(self) -> u32 {
-        self.0
-    }
-}
-
 impl FromStr for IssueNumber {
     type Err = BadIssueNumber;
 
@@ -104,6 +98,12 @@ impl fmt::Display for Need {
     }
 }
 
+/// The most issues that one `needs:` may list.
+pub const MOST_NEEDS: usize = 32;
+
+/// The longest repo name, in bytes, that a need may give.
+pub const LONGEST_REPO: usize = 64;
+
 /// `12` or `ludwig#30`.
 impl FromStr for Need {
     type Err = Problem;
@@ -115,8 +115,11 @@ impl FromStr for Need {
             Some((repo, digits)) => (Some(repo), digits),
         };
         let repo_ok = repo.is_none_or(|repo| {
-            let forbidden = |c: char| c.is_control() || "/#,[]\"'".contains(c);
-            !repo.trim().is_empty() && repo.trim() == repo && !repo.contains(forbidden)
+            let forbidden = |c: char| c.is_control() || is_format(c) || "/#,[]\"'".contains(c);
+            !repo.trim().is_empty()
+                && repo.trim() == repo
+                && repo.len() <= LONGEST_REPO
+                && !repo.contains(forbidden)
         });
         let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
         let number = plain
@@ -127,6 +130,35 @@ impl FromStr for Need {
         let repo = repo.map(str::to_owned);
         Ok(Need { repo, number })
     }
+}
+
+/// Unicode's format characters (category Cf), which show nothing themselves but can hide
+/// text or show it in another order: bidi marks and overrides, zero widths, tags.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{ad}'
+            | '\u{600}'..='\u{605}'
+            | '\u{61c}'
+            | '\u{6dd}'
+            | '\u{70f}'
+            | '\u{890}'..='\u{891}'
+            | '\u{8e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -154,6 +186,10 @@ pub enum Problem {
     BadNeed(String),
     #[error("`needs:` lists {0} twice")]
     NeededTwice(String),
+    #[error("`needs:` lists more than {MOST_NEEDS} issues")]
+    TooManyNeeds,
+    #[error("the front matter gives `{0}` twice")]
+    RepeatedKey(String),
     #[error("number {0} is already used by another issue")]
     DuplicateNumber(IssueNumber),
 }
@@ -185,6 +221,7 @@ fn parse(file_name: &str, text: &str) -> Result<Issue, Problem> {
         .strip_prefix("---\n")
         .and_then(|rest| rest.split_once("\n---\n"))
         .ok_or(Problem::NoFrontMatter)?;
+    once_each(front_matter)?;
     let status = first_with_prefix(front_matter, "status:")
         .ok_or(Problem::NoStatus)?
         .parse()?;
@@ -211,15 +248,31 @@ fn needs(list: &str) -> Result<Vec<Need>, Problem> {
     if inner.trim().is_empty() {
         return Ok(Vec::new());
     }
+    if inner.split(',').nth(MOST_NEEDS).is_some() {
+        return Err(Problem::TooManyNeeds);
+    }
     let mut needs: Vec<Need> = Vec::new();
+    let mut seen = BTreeSet::new();
     for item in inner.split(',') {
         let need: Need = item.trim().parse()?;
-        if needs.contains(&need) {
+        if !seen.insert(need.clone()) {
             return Err(Problem::NeededTwice(need.to_string()));
         }
         needs.push(need);
     }
     Ok(needs)
+}
+
+/// Each key, the text before a line's first `:`, on one line at most.
+fn once_each(front_matter: &str) -> Result<(), Problem> {
+    let mut keys = BTreeSet::new();
+    let keys_of = front_matter.lines().filter_map(|line| line.split_once(':'));
+    for (key, _) in keys_of {
+        if !keys.insert(key) {
+            return Err(Problem::RepeatedKey(key.to_owned()));
+        }
+    }
+    Ok(())
 }
 
 /// The first `# ` line's title, and the text after that line, trimmed.
@@ -384,11 +437,65 @@ mod tests {
             assert_eq!(needs(list), Err(Problem::BadNeed(item.into())), "{list}");
         }
         assert_eq!(needs("[12, 12]"), Err(Problem::NeededTwice("12".into())));
+        let long = "r".repeat(LONGEST_REPO);
+        assert!(needs(&format!("[{long}#1]")).is_ok());
+        let longer = format!("{long}x#1");
+        assert_eq!(
+            needs(&format!("[{longer}]")),
+            Err(Problem::BadNeed(longer.clone()))
+        );
+        for hidden in [
+            "a\u{202e}b#1",
+            "a\u{200b}#1",
+            "\u{feff}a#1",
+            "a\u{e0041}#1",
+            "a\u{7}#1",
+        ] {
+            assert_eq!(
+                needs(&format!("[{hidden}]")),
+                Err(Problem::BadNeed(hidden.into())),
+                "{hidden:?}"
+            );
+        }
         let error = parse_all([("0001-a.md", "---\nstatus: open\nneeds: [x]\n---\n# T\n")]);
         assert_eq!(
             error.unwrap_err().to_string(),
             "0001-a.md: `x` in `needs:` is neither a number, such as 12, nor repo#N, such as ludwig#30"
         );
+    }
+
+    #[test]
+    fn needs_lists_at_most_so_many() {
+        let list = |n: u32| {
+            let items: Vec<_> = (1..=n).map(|n| n.to_string()).collect();
+            format!("[{}]", items.join(", "))
+        };
+        let most = u32::try_from(MOST_NEEDS).unwrap();
+        assert_eq!(needs(&list(most)).map(|needs| needs.len()), Ok(MOST_NEEDS));
+        assert_eq!(needs(&list(most + 1)), Err(Problem::TooManyNeeds));
+        let huge = format!("[{}]", ",".repeat(100_000));
+        assert_eq!(needs(&huge), Err(Problem::TooManyNeeds));
+    }
+
+    #[test]
+    fn a_key_is_given_once() {
+        for (text, key) in [
+            (
+                "---\nstatus: open\nneeds: [1]\nneeds: [2]\n---\n# T\n",
+                "needs",
+            ),
+            (
+                "---\nstatus: open\nneeds: [1]\nneeds: []\n---\n# T\n",
+                "needs",
+            ),
+            ("---\nstatus: open\nstatus: done\n---\n# T\n", "status"),
+        ] {
+            assert_eq!(
+                problem("0001-a.md", text),
+                Problem::RepeatedKey(key.into()),
+                "{text}"
+            );
+        }
     }
 
     #[test]
