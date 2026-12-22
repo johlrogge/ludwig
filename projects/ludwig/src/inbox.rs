@@ -82,8 +82,9 @@ pub fn inbox(
         eprintln!("nothing new for {repo}");
         return Ok(Success::code(STILL_OPEN));
     };
+    let wait = (!no_wait.0).then_some(&mut patience);
     deliver(&message, &mut io::stdout().lock(), |id| {
-        client.take(sender.clone(), id)
+        take_once(id, wait, || client.take(sender.clone(), id))
     })?;
     Ok(Success::code(0))
 }
@@ -126,11 +127,38 @@ fn wait_for<T>(
 fn deliver(
     message: &Incoming,
     out: &mut impl Write,
-    take: impl FnOnce(MessageId) -> Result<(), ClientError>,
+    take: impl FnOnce(MessageId) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     out.write_all(render(message).as_bytes())?;
     out.flush()?;
-    Ok(take(message.id)?)
+    take(message.id)
+}
+
+/// Take a message that was printed, waiting for a daemon that is down unless there is no
+/// `wait`. A take that a daemon may have got before it went away can be refused when it is
+/// made again, as already taken: that is said, since nobody can tell who took it.
+fn take_once(
+    message: MessageId,
+    wait: Option<&mut Patience>,
+    mut take: impl FnMut() -> Result<(), ClientError>,
+) -> Result<(), Box<dyn Error>> {
+    let Some(patience) = wait else {
+        return Ok(take()?);
+    };
+    let mut lost = false;
+    let taken = patience.call(|| {
+        let taken = take();
+        lost |= matches!(taken, Err(ClientError::Lost(_)));
+        taken
+    });
+    taken.map_err(|error| match error {
+        ClientError::Refused(why) if lost => format!(
+            "{message} is printed above, but Ludwig went away while it was being taken, and \
+             now refuses to take it: {why}; it may have been taken then, by this session"
+        )
+        .into(),
+        other => other.into(),
+    })
 }
 
 fn render(message: &Incoming) -> String {
@@ -315,6 +343,43 @@ Answer with: ludwig reply 7 \"…\"
         let end = wait_for(|| messages.next().unwrap(), &mut seen.patience());
         assert_eq!(end.unwrap(), 7);
         assert_eq!(seen.take(), ["1s", DOWN, "500ms", "1s", BACK, "1s"]);
+    }
+
+    #[test]
+    fn a_printed_message_is_taken_once_the_daemon_is_back() {
+        let id = "7".parse().unwrap();
+        let down = || Err(ClientError::NotRunning);
+        let mut takes = [down(), down(), Ok(())].into_iter();
+        let mut tries = 0;
+        let seen = Seen::default();
+        let taken = take_once(id, Some(&mut seen.patience()), || {
+            tries += 1;
+            takes.next().unwrap()
+        });
+        assert!(taken.is_ok());
+        assert_eq!(tries, 3);
+        assert_eq!(seen.take(), [DOWN, "500ms", "1s", BACK]);
+
+        let mut takes = [down(), Ok(())].into_iter();
+        let at_once = take_once(id, None, || takes.next().unwrap()).unwrap_err();
+        assert!(at_once.to_string().contains("isn't running"), "{at_once}");
+    }
+
+    #[test]
+    fn a_take_that_may_have_got_through_says_so_when_it_is_refused() {
+        let id = "7".parse().unwrap();
+        let lost = Err(ClientError::Lost(nng::Error::ConnectionReset));
+        let refused = || Err(ClientError::Refused("7 was taken already".into()));
+        let mut takes = [lost, refused()].into_iter();
+        let seen = Seen::default();
+        let failed = take_once(id, Some(&mut seen.patience()), || takes.next().unwrap());
+        let failed = failed.unwrap_err().to_string();
+        assert!(failed.starts_with("7 is printed above"), "{failed}");
+        assert!(failed.contains("7 was taken already"), "{failed}");
+
+        let mut takes = [refused()].into_iter();
+        let failed = take_once(id, Some(&mut seen.patience()), || takes.next().unwrap());
+        assert_eq!(failed.unwrap_err().to_string(), "7 was taken already");
     }
 
     /// Counts what is written but not flushed yet; full from the start if `room` is false.

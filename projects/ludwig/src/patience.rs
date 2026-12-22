@@ -41,13 +41,30 @@ impl<'a> Patience<'a> {
     /// must be one that may be made again: it may have reached a daemon that went away.
     pub fn call<T>(
         &mut self,
+        call: impl FnMut() -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        self.call_while(ClientError::is_down, call)
+    }
+
+    /// Like [`call`](Self::call), but only while no daemon is reached: a call that one may
+    /// have received, but not replied to, is not made again.
+    pub fn reach<T>(
+        &mut self,
+        call: impl FnMut() -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        self.call_while(|error| matches!(error, ClientError::NotRunning), call)
+    }
+
+    fn call_while<T>(
+        &mut self,
+        again: impl Fn(&ClientError) -> bool,
         mut call: impl FnMut() -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
         let mut retry = FIRST_RETRY;
         let mut down = false;
         loop {
             match call() {
-                Err(error) if error.is_down() => {
+                Err(error) if again(&error) => {
                     if !down {
                         (self.tell)(DOWN);
                         down = true;
@@ -106,6 +123,20 @@ pub mod tests {
         let pauses = ["500ms", "1s", "2s", "4s", "4s", "4s", "4s"];
         let expected: Vec<_> = [DOWN].into_iter().chain(pauses).chain([BACK]).collect();
         assert_eq!(seen.take(), expected);
+    }
+
+    #[test]
+    fn only_a_call_that_reached_no_daemon_is_made_again_when_reaching() {
+        let lost = || Err(ClientError::Lost(nng::Error::ConnectionReset));
+        let mut replies = [Err(ClientError::NotRunning), lost(), Ok(7)].into_iter();
+        let seen = Seen::default();
+        let got = seen.patience().reach(|| replies.next().unwrap());
+        assert!(matches!(got, Err(ClientError::Lost(_))));
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+
+        let mut replies = [lost(), Ok(7)].into_iter();
+        let got = seen.patience().call(|| replies.next().unwrap());
+        assert_eq!(got.unwrap(), 7);
     }
 
     #[test]

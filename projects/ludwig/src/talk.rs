@@ -171,16 +171,19 @@ pub fn ask(
     }
 }
 
-/// Post the question, once: only the wait for its answer outlasts a daemon that is down.
+/// Post the question, once, and wait for its answer unless there is no `wait`. A daemon
+/// that is down is waited for, before the post too; one that may have got the post is
+/// never sent it again.
 fn ask_once(
     client: &Client,
     sender: &Sender,
     ask: Ask,
     files: Vec<attachment::File>,
-    wait: Option<&mut Patience>,
-) -> Result<(MessageId, Option<Answer>), ClientError> {
+    mut wait: Option<&mut Patience>,
+) -> Result<(MessageId, Option<Answer>), Box<dyn Error>> {
     let to = ask.to.clone();
-    let sent = client.ask(sender.clone(), ask, files)?;
+    let post = || client.ask(sender.clone(), ask.clone(), files.clone());
+    let sent = post_once(wait.as_deref_mut(), post)?;
     let question = sent.id;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
@@ -189,6 +192,25 @@ fn ask_once(
         .map(|patience| wait_for_answer(client, sender, question, patience))
         .transpose()?;
     Ok((question, answer))
+}
+
+fn post_once(
+    patience: Option<&mut Patience>,
+    mut post: impl FnMut() -> Result<Sent, ClientError>,
+) -> Result<Sent, Box<dyn Error>> {
+    let sent = match patience {
+        Some(patience) => patience.reach(post),
+        None => post(),
+    };
+    sent.map_err(|error| match error {
+        ClientError::Lost(cause) => format!(
+            "lost the ludwig daemon after it was sent the question ({cause}), so it may or may \
+             not have it; it was not sent again: look on the page, or ask the operator, \
+             before asking again"
+        )
+        .into(),
+        other => other.into(),
+    })
 }
 
 /// Show the operator files, without a question
@@ -497,17 +519,57 @@ mod tests {
     fn without_a_wait_an_absent_daemon_fails_at_once() {
         let client = Client::new("inproc://never");
         let failed = ask_once(&client, &sender(), Ask::new(None, "?"), vec![], None);
-        assert!(matches!(failed, Err(ClientError::NotRunning)));
-        let seen = Seen::default();
-        let failed = ask_once(
-            &client,
-            &sender(),
-            Ask::new(None, "?"),
-            vec![],
-            Some(&mut seen.patience()),
+        let failed = failed.unwrap_err();
+        let failed = failed.downcast_ref::<ClientError>();
+        assert!(
+            matches!(failed, Some(ClientError::NotRunning)),
+            "{failed:?}"
         );
-        assert!(matches!(failed, Err(ClientError::NotRunning)));
-        assert_eq!(seen.take(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_question_waits_for_a_daemon_that_is_absent_before_it_is_posted() {
+        let address = "inproc://absent-at-first";
+        let asked = Arc::new(AtomicUsize::new(0));
+        let closed = Answer::Closed { reply: None };
+        let mut running = None;
+        let seen = Seen::default();
+        let mut patience = seen.patience_and(|| {
+            running.get_or_insert_with(|| daemon(address, &closed, &asked));
+        });
+        let client = Client::new(address);
+        let ask = Ask::new(None, "?");
+        let (_, answer) = ask_once(&client, &sender(), ask, vec![], Some(&mut patience)).unwrap();
+        drop(patience);
+        assert_eq!(answer, Some(closed));
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        running.take().unwrap().stop();
+    }
+
+    #[test]
+    fn a_question_that_a_daemon_may_have_got_is_never_posted_again() {
+        let sent = || {
+            Ok(Sent {
+                id: "7".parse().unwrap(),
+                known_repos: vec![],
+            })
+        };
+        let lost = || Err(ClientError::Lost(nng::Error::TimedOut));
+        let mut posts = [Err(ClientError::NotRunning), lost(), sent()].into_iter();
+        let mut posted = 0;
+        let seen = Seen::default();
+        let failed = post_once(Some(&mut seen.patience()), || {
+            posted += 1;
+            posts.next().unwrap()
+        })
+        .unwrap_err();
+        assert_eq!(posted, 2);
+        assert!(
+            failed.to_string().contains("it was not sent again"),
+            "{failed}"
+        );
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
     }
 
     #[test]
