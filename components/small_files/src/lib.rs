@@ -10,14 +10,24 @@ use rustix::fs::{self, Mode, OFlags};
 /// A file's name and its text.
 pub type Named = (String, String);
 
+/// How much may be read of a directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The most files that it may keep.
+    pub files: usize,
+    /// The most bytes that each of them may have.
+    pub bytes: u64,
+}
+
 /// The files in `dir` whose names `keep` accepts; `None` if there is no such directory.
-/// `dir` must be a directory of its own, and each file kept a regular file in it, of at
-/// most `most` bytes, in UTF-8. Anything else refuses the whole directory, naming the file
-/// relative to `dir`'s parent, such as `issues/0007-x.md: not a regular file`.
+/// `dir` must be a directory of its own, with at most `limits.files` such files, and each
+/// a regular file in it, of at most `limits.bytes` bytes, in UTF-8. Anything else refuses
+/// the whole directory, naming the file relative to `dir`'s parent, such as
+/// `issues/0007-x.md: not a regular file`, or the directory when it has too many.
 pub fn read_dir(
     dir: &Path,
     keep: impl Fn(&str) -> bool,
-    most: u64,
+    limits: Limits,
 ) -> io::Result<Option<Vec<Named>>> {
     let dir_name = short(dir);
     match std::fs::symlink_metadata(dir) {
@@ -36,12 +46,17 @@ pub fn read_dir(
         let entry = entry.map_err(at(&dir_name))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if keep(&name) {
+            if files.len() == limits.files {
+                let why = format!("more than {} files to read", limits.files);
+                return Err(refused(&dir_name, &why));
+            }
             let path = format!("{dir_name}/{name}");
             let kind = entry.file_type().map_err(at(&path))?;
             if !kind.is_file() {
                 return Err(refused(&path, "not a regular file"));
             }
-            let text = read_small(&held, &entry.file_name(), most).map_err(at(&path))?;
+            let text = read_small(&held, &entry.file_name(), limits.bytes);
+            let text = text.map_err(at(&path))?;
             files.push((name, text));
         }
     }
@@ -101,16 +116,20 @@ mod tests {
         name.ends_with(".txt")
     }
 
+    fn most(bytes: u64) -> Limits {
+        Limits { files: 8, bytes }
+    }
+
     #[test]
     fn only_the_kept_files_are_read_in_order_of_name() {
         let repo = tempfile::tempdir().unwrap();
         let dir = repo.path().join("notes");
-        assert_eq!(read_dir(&dir, text, 16).unwrap(), None);
+        assert_eq!(read_dir(&dir, text, most(16)).unwrap(), None);
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("b.txt"), "bee").unwrap();
         std::fs::write(dir.join("a.txt"), "ay").unwrap();
         std::fs::write(dir.join("c.png"), [0xff, 0xfe]).unwrap();
-        let files = read_dir(&dir, text, 16).unwrap().unwrap();
+        let files = read_dir(&dir, text, most(16)).unwrap().unwrap();
         let want = [("a.txt", "ay"), ("b.txt", "bee")].map(|(n, t)| (n.into(), t.into()));
         assert_eq!(files, want);
     }
@@ -121,10 +140,28 @@ mod tests {
         let dir = repo.path().join("notes");
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("a.txt"), "x".repeat(2048)).unwrap();
-        assert!(read_dir(&dir, text, 2048).is_ok());
-        let error = read_dir(&dir, text, 2047).unwrap_err();
+        assert!(read_dir(&dir, text, most(2048)).is_ok());
+        let error = read_dir(&dir, text, most(2047)).unwrap_err();
         assert_eq!(error.to_string(), "notes/a.txt: larger than 2047 bytes");
-        let error = read_dir(&dir, text, 1024).unwrap_err();
+        let error = read_dir(&dir, text, most(1024)).unwrap_err();
         assert_eq!(error.to_string(), "notes/a.txt: larger than 1 KiB");
+    }
+
+    #[test]
+    fn a_directory_with_too_many_files_is_refused() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path().join("notes");
+        std::fs::create_dir(&dir).unwrap();
+        for name in ["a.txt", "b.txt", "c.png", "d.png"] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let two = Limits {
+            files: 2,
+            bytes: 16,
+        };
+        assert_eq!(read_dir(&dir, text, two).unwrap().unwrap().len(), 2);
+        std::fs::write(dir.join("c.txt"), "x").unwrap();
+        let error = read_dir(&dir, text, two).unwrap_err();
+        assert_eq!(error.to_string(), "notes: more than 2 files to read");
     }
 }

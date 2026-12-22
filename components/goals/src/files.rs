@@ -73,17 +73,24 @@ fn is_kept(name: &str) -> bool {
 }
 
 /// The files on disk. A session controls its repo, so nothing is followed: `tests` must
-/// be a directory of its own, and each goals file and record a regular file in it, of at
-/// most [`MOST`] bytes. Anything else refuses the whole directory, naming the file.
+/// be a directory of its own, of at most [`MOST_FILES`] goals files and records, and each
+/// a regular file in it, of at most [`MOST`] bytes. Anything else refuses the whole directory, naming the file.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DirFiles;
 
 /// The most bytes that a goals file or a findings record may have.
 pub const MOST: u64 = 1024 * 1024;
 
+/// The most goals files and records, together, that `tests` may have.
+pub const MOST_FILES: usize = 64;
+
 impl GoalFiles for DirFiles {
     fn files(&self, repo: &Path) -> io::Result<Option<Vec<Named>>> {
-        small_files::read_dir(&repo.join("tests"), is_kept, MOST)
+        let limits = small_files::Limits {
+            files: MOST_FILES,
+            bytes: MOST,
+        };
+        small_files::read_dir(&repo.join("tests"), is_kept, limits)
     }
 }
 
@@ -212,6 +219,21 @@ mod tests {
         let large = goals() + &" ".repeat(usize::try_from(MOST).unwrap());
         std::fs::write(tests.join("spec.goals"), large).unwrap();
         let problem = "tests/spec.goals: larger than 1024 KiB".to_owned();
+        assert_eq!(read(&DirFiles, repo.path()), Ledger::Bad(problem));
+    }
+
+    #[test]
+    fn a_tests_directory_with_more_than_64_goals_files_and_records_is_refused() {
+        let repo = tempfile::tempdir().unwrap();
+        let tests = repo.path().join("tests");
+        std::fs::create_dir(&tests).unwrap();
+        for n in 0..MOST_FILES {
+            std::fs::write(tests.join(format!("t{n}.goals")), goals()).unwrap();
+        }
+        std::fs::write(tests.join("spec.rs"), "").unwrap();
+        assert!(matches!(read(&DirFiles, repo.path()), Ledger::Read(_)));
+        std::fs::write(tests.join("more.findings"), RECORD).unwrap();
+        let problem = "tests: more than 64 files to read".to_owned();
         assert_eq!(read(&DirFiles, repo.path()), Ledger::Bad(problem));
     }
 }

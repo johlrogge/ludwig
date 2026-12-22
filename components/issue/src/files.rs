@@ -47,17 +47,24 @@ fn is_issue(name: &str) -> bool {
 }
 
 /// The files on disk. A session controls its repo, so nothing is followed: `issues` must
-/// be a directory of its own, and each issue file a regular file in it, of at most
-/// [`MOST`] bytes. Anything else refuses the whole directory, naming the file.
+/// be a directory of its own, of at most [`MOST_FILES`] issue files, and each a regular
+/// file in it, of at most [`MOST`] bytes. Anything else refuses the whole directory, naming the file.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DirFiles;
 
 /// The most bytes that an issue file may have.
 pub const MOST: u64 = 64 * 1024;
 
+/// The most issue files that a directory may have.
+pub const MOST_FILES: usize = 2048;
+
 impl IssueFiles for DirFiles {
     fn files(&self, dir: &Path) -> io::Result<Option<Vec<Named>>> {
-        small_files::read_dir(dir, is_issue, MOST)
+        let limits = small_files::Limits {
+            files: MOST_FILES,
+            bytes: MOST,
+        };
+        small_files::read_dir(dir, is_issue, limits)
     }
 }
 

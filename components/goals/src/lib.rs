@@ -13,7 +13,7 @@ use std::fmt;
 use serde::Deserialize;
 use serde_json::Value;
 
-pub use files::{DirFiles, GoalFiles, MOST, MemoryFiles, Named, read};
+pub use files::{DirFiles, GoalFiles, MOST, MOST_FILES, MemoryFiles, Named, read};
 
 /// What is known of a repo's goals.
 #[derive(Debug, Clone, PartialEq, Eq)]
