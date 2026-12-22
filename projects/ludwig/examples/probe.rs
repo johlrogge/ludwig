@@ -441,8 +441,53 @@ fn ssh(
         "another port of a host that isn't listed",
         "socat -u OPEN:/dev/null TCP4:gitlab.com:443,connect-timeout=5",
     );
+    port_22_over_ipv6(&mut checks)?;
+    agent_directory(&mut checks, &instance.places(&"keyed".parse()?).agent);
     libraries(&mut checks, &keys)?;
     Ok(checks.wrong)
+}
+
+/// The filter refuses port 22 over IPv6 to everything. A computer that reaches no IPv6
+/// address can't show that, and says so.
+fn port_22_over_ipv6(checks: &mut Checks) -> Result<(), Failure> {
+    let found = output("getent ahostsv6 gitlab.com | head -n 1 | cut -d ' ' -f 1");
+    let Ok(address) = found else {
+        println!("  skipped: port 22 over IPv6, as gitlab.com has no IPv6 address here");
+        return Ok(());
+    };
+    let connect =
+        |port| format!("socat -u OPEN:/dev/null 'TCP6:[{address}]:{port},connect-timeout=5'");
+    if !checks.outside(&connect(22)) {
+        println!("  skipped: port 22 over IPv6, as this computer reaches no IPv6 address");
+        return Ok(());
+    }
+    checks.refused(
+        "port 22 over IPv6 of a host that isn't listed",
+        &connect(22),
+    );
+    checks.works(
+        "another port over IPv6 of a host that isn't listed",
+        &connect(443),
+    );
+    Ok(())
+}
+
+/// Where the agent's socket is: the session can neither put a file there nor replace the
+/// socket with one of its own.
+fn agent_directory(checks: &mut Checks, outside: &Path) {
+    let inside = "\"$(dirname \"$SSH_AUTH_SOCK\")\"";
+    let outside = outside.display();
+    let new = |dir: &str| format!("touch {dir}/{MARK} && rm {dir}/{MARK}");
+    let refused = !checks.inside(&new(inside));
+    let shown = checks.outside(&new(&format!("'{outside}'")));
+    checks.note("a new file beside the agent's socket", refused, shown);
+    let refused = !checks.inside("ln -sfn /dev/null \"$SSH_AUTH_SOCK\"");
+    // Never the socket itself, which the next checks use: a file beside it.
+    let replace = format!(
+        "touch '{outside}/{MARK}' && ln -sfn /dev/null '{outside}/{MARK}' && rm '{outside}/{MARK}'"
+    );
+    let shown = checks.outside(&replace);
+    checks.note("the agent's socket, replaced", refused, shown);
 }
 
 /// The agent runs as the operator, outside the sandbox, and would load a library that the
