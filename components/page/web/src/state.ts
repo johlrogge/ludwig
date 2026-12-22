@@ -42,10 +42,10 @@ export interface State {
    */
   readonly files: ReadonlyMap<string, ShownFile>;
   /**
-   * The version of the page that runs, as the first event stream told it, or null before.
-   * A daemon that serves another one has views that this code may not be able to show.
+   * The version of the page that runs, as the daemon that served it gave it. A daemon that
+   * serves another one has views that this code may not be able to show.
    */
-  readonly version: string | null;
+  readonly version: string;
   /** Whether the daemon serves another page, which is being loaded in place of this one. */
   readonly outdated: boolean;
 }
@@ -223,10 +223,16 @@ const RECONNECT_MS = 3000;
 /** How long an accepted start, stop or work on an issue may take to show. */
 const SHOW_MS = 30_000;
 
-const NO_DRAFTS: Drafts = { items: {}, outgoing: { to: "", text: "" } };
+export const NO_DRAFTS: Drafts = { items: {}, outgoing: { to: "", text: "" } };
 
-/** The start, with what was typed before a reload; it stays for the items still open. */
-export function initWith({ items, outgoing }: Drafts): Step<State, Effect> {
+/**
+ * The start of the page of this version, with what was typed before a reload; it stays
+ * for the items still open.
+ */
+export function initWith(
+  version: string,
+  { items, outgoing }: Drafts,
+): Step<State, Effect> {
   return {
     state: {
       view: null,
@@ -241,16 +247,18 @@ export function initWith({ items, outgoing }: Drafts): Step<State, Effect> {
       handing: new Map(),
       opened: new Set(),
       files: new Map(),
-      version: null,
+      version,
       outdated: false,
     },
     effects: [{ type: "connect", delayMs: 0 }],
   };
 }
 
-export const init: Step<State, Effect> = initWith(NO_DRAFTS);
-
-/** What was typed: for an item whose chosen option is being sent, what it took the place of. */
+/**
+ * What was typed: for an item whose chosen option is being sent, what it took the place
+ * of. Not an outgoing message that is being sent or was: it would be sent twice. An
+ * item's reply is no such risk, since its draft goes when the item closes.
+ */
 export function draftsOf({ work, outgoing }: State): Drafts {
   return {
     items: Object.fromEntries(
@@ -259,7 +267,12 @@ export function draftsOf({ work, outgoing }: State): Drafts {
         return draft === "" ? [] : [[id, draft]];
       }),
     ),
-    outgoing: { to: outgoing.to, text: outgoing.text },
+    outgoing: {
+      to: outgoing.to,
+      text: outgoing.attempt?.phase === "failed" || outgoing.attempt === null
+        ? outgoing.text
+        : "",
+    },
   };
 }
 
@@ -428,9 +441,7 @@ export function update(state: State, action: Action): Step<State, Effect> {
   if (state.outdated) return still(state);
   switch (action.type) {
     case "page":
-      if (state.version === null || state.version === action.version) {
-        return still({ ...state, version: action.version });
-      }
+      if (state.version === action.version) return still(state);
       return {
         state: { ...state, outdated: true },
         effects: [{ type: "reload", drafts: draftsOf(state) }],

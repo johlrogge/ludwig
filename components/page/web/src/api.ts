@@ -2,8 +2,8 @@
 // included; the page renders them as they are.
 //
 // GET  /events   server-sent events. First `event: page`, `data: <version>`: the
-//                version of the page this daemon serves, which a page that runs other
-//                code reloads for. Then `event: view`, `data: <View as JSON>`: one on
+//                version of the page this daemon serves, which a page of another
+//                version (the `ludwig-version` meta of index.html) reloads for. Then `event: view`, `data: <View as JSON>`: one on
 //                connect, then one after every change.
 //                503 while the daemon shuts down.
 // GET  /files/…  an attached file, at the `url` of its FileLink. Always text/plain or

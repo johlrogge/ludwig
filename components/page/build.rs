@@ -2,7 +2,8 @@
 //! generates the asset table that `lib.rs` includes. Every file in `web/src` is served,
 //! and the scripts in `web/src/vendor` that `VENDORED` names, as `vendor/<name>`, as they
 //! are: only those are pinned by `just vendored`. The page's version is a hash of all of
-//! them, so that a page that runs older code can tell.
+//! them, so that a page that runs older code can tell; `index.html` carries it in place of
+//! `{{version}}`, which is what is hashed.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -34,7 +35,6 @@ fn main() {
     let compiled = scripts
         .iter()
         .map(|f| out.join(f.file_name().unwrap()).with_extension("js"));
-    let mut table = String::from("&[\n");
     let mut version = Fnv::new();
     let named = |prefix: &'static str| {
         move |file: PathBuf| {
@@ -47,14 +47,38 @@ fn main() {
         .chain(compiled)
         .map(named(""))
         .chain(vendored.map(named("vendor/")));
-    for (name, file) in assets {
+    let assets: Vec<_> = assets.collect();
+    for (name, file) in &assets {
         version.add(name.as_bytes());
-        version.add(&fs::read(&file).unwrap());
+        version.add(&fs::read(file).unwrap());
+    }
+    let version = version.hex();
+
+    let mut table = String::from("&[\n");
+    for (name, mut file) in assets {
+        if name == "index.html" {
+            file = with_version(&file, &out, &version);
+        }
         writeln!(table, "({name:?}, include_str!({file:?})),").unwrap();
     }
     table.push(']');
     fs::write(out.join("assets.rs"), table).unwrap();
-    fs::write(out.join("version.rs"), format!("{:?}", version.hex())).unwrap();
+    fs::write(out.join("version.rs"), format!("{version:?}")).unwrap();
+}
+
+const VERSION_HOLE: &str = "{{version}}";
+
+/// A copy of `index.html` in `out`, with the version in its one place for it.
+fn with_version(index: &Path, out: &Path, version: &str) -> PathBuf {
+    let html = fs::read_to_string(index).unwrap();
+    assert_eq!(
+        html.matches(VERSION_HOLE).count(),
+        1,
+        "index.html needs {VERSION_HOLE} once"
+    );
+    let file = out.join("index.html");
+    fs::write(&file, html.replace(VERSION_HOLE, version)).unwrap();
+    file
 }
 
 /// FNV-1a, 64 bits: enough to tell builds apart, with nothing to depend on.

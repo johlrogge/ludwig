@@ -4,9 +4,10 @@ import { start } from "../src/app.ts";
 import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
 import type { View } from "../src/view.ts";
 import { renderer } from "../src/reconcile.ts";
-import { type Action, type Effect, init, update } from "../src/state.ts";
+import { type Action, type Effect, update } from "../src/state.ts";
 import { FakeDocument, FakeElement } from "./dom.ts";
 import {
+  init,
   question,
   running,
   sample,

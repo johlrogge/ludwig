@@ -5,9 +5,9 @@ import {
   type Action,
   draftsOf,
   handingOf,
-  init,
   initWith,
   isOpened,
+  NO_DRAFTS,
   type Request,
   type RunAct,
   runWorkOn,
@@ -19,6 +19,7 @@ import {
 } from "../src/state.ts";
 import {
   after,
+  init,
   question,
   running,
   sample,
@@ -69,17 +70,24 @@ Deno.test("the page reconnects itself only when the browser has given up", () =>
   assert.deepEqual(disconnect(false), [{ type: "connect", delayMs: 3000 }]);
 });
 
-Deno.test("the page keeps the version that the event stream first gives", () => {
-  const page = (version: string): Action => ({ type: "page", version });
-  const step = update(after(page("a"), arrived), page("a"));
-  assert.equal(step.state.version, "a");
-  assert.equal(step.state.outdated, false);
+const page = (version: string): Action => ({ type: "page", version });
+
+Deno.test("a daemon that serves this page changes nothing", () => {
+  const state = after(page("a"), arrived);
+  const step = update(state, page("a"));
+  assert.equal(step.state, state);
   assert.deepEqual(step.effects, []);
+});
+
+Deno.test("a daemon that changed before the stream connected reloads the page", () => {
+  // Served by one build, connected to the next: the first version it hears is not its own.
+  const step = update(initWith("a", NO_DRAFTS).state, page("b"));
+  assert.equal(step.state.outdated, true);
+  assert.deepEqual(step.effects, [{ type: "reload", drafts: NO_DRAFTS }]);
 });
 
 Deno.test("a daemon that serves another page reloads this one, drafts and all", () => {
   // Issue #32: code that can't show the new view froze the page, Send dark and all.
-  const page = (version: string): Action => ({ type: "page", version });
   const state = after(
     page("a"),
     { type: "view", view: withItems([question(3), question(4)]) },
@@ -102,7 +110,7 @@ Deno.test("the drafts of a reload stay for the items still open", () => {
     items: { 3: "yes", 8: "gone" },
     outgoing: { to: "utsikt", text: "Hi" },
   };
-  const start = initWith(drafts);
+  const start = initWith("a", drafts);
   assert.deepEqual(start.effects, init.effects);
   const state = update(start.state, {
     type: "view",
@@ -115,6 +123,22 @@ Deno.test("the drafts of a reload stay for the items still open", () => {
     items: { 3: "yes" },
     outgoing: { to: "utsikt", text: "Hi" },
   });
+});
+
+Deno.test("an outgoing message that is being sent or was is no draft", () => {
+  // Saved, it would come back after the reload, to be sent twice.
+  const write: Action = {
+    type: "write",
+    change: { to: "utsikt", text: "Hi" },
+  };
+  const send: Action = { type: "sendOutgoing" };
+  const sent: Action = { type: "sent", item: "outgoing" };
+  const failed: Action = { type: "failed", item: "outgoing", error: "Down" };
+  const kept = (...actions: Action[]) => draftsOf(after(...actions)).outgoing;
+  assert.deepEqual(kept(write), { to: "utsikt", text: "Hi" });
+  assert.deepEqual(kept(write, send), { to: "utsikt", text: "" });
+  assert.deepEqual(kept(write, send, sent), { to: "utsikt", text: "" });
+  assert.deepEqual(kept(write, send, failed), { to: "utsikt", text: "Hi" });
 });
 
 Deno.test("drafts are kept per item, and go when the item does", () => {

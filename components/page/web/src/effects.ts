@@ -6,6 +6,7 @@ import {
   type Action,
   type Drafts,
   type Effect,
+  NO_DRAFTS,
   type Request,
   subjectOf,
 } from "./state.js";
@@ -149,25 +150,35 @@ export interface DraftStore {
 
 const DRAFTS_KEY = "ludwig.drafts";
 
-/** Keeps drafts for the next page that is loaded. */
-export function save(store: DraftStore, drafts: Drafts): void {
-  store.setItem(DRAFTS_KEY, JSON.stringify(drafts));
+/**
+ * Keeps drafts for the next page that is loaded, if the store lets it: one that is off or
+ * full must not keep the page from loading. The store is a getter, since a browser that
+ * keeps none throws already for `sessionStorage`.
+ */
+export function save(store: () => DraftStore, drafts: Drafts): void {
+  try {
+    store().setItem(DRAFTS_KEY, JSON.stringify(drafts));
+  } catch {
+    // The drafts are lost; the page that can show the daemon's views matters more.
+  }
 }
 
-/** Takes what the page before this one saved, once; anything else is no drafts. */
-export function saved(store: DraftStore): Drafts {
-  const json = store.getItem(DRAFTS_KEY);
-  store.removeItem(DRAFTS_KEY);
-  const none: Drafts = { items: {}, outgoing: { to: "", text: "" } };
-  if (json === null) return none;
+/**
+ * Takes what the page before this one saved, once; anything else, a store that throws
+ * included, is no drafts.
+ */
+export function saved(store: () => DraftStore): Drafts {
   try {
+    const json = store().getItem(DRAFTS_KEY);
+    store().removeItem(DRAFTS_KEY);
+    if (json === null) return NO_DRAFTS;
     const { items, outgoing } = JSON.parse(json) as Partial<Drafts>;
     const isText = (value: unknown) => typeof value === "string";
     const valid = typeof items === "object" && items !== null &&
       Object.values(items).every(isText) && isText(outgoing?.to) &&
       isText(outgoing?.text);
-    return valid ? { items, outgoing: outgoing! } : none;
+    return valid ? { items, outgoing: outgoing! } : NO_DRAFTS;
   } catch {
-    return none;
+    return NO_DRAFTS;
   }
 }

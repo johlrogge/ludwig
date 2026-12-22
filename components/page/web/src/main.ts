@@ -5,8 +5,12 @@ import { renderer } from "./reconcile.js";
 import { initWith, update } from "./state.js";
 
 const root = document.getElementById("app")!;
+/** This page's version, which the daemon that served it put in. */
+const version = document
+  .querySelector<HTMLMetaElement>('meta[name="ludwig-version"]')!.content;
+const store = () => sessionStorage;
 
-start({ init: initWith(saved(sessionStorage)), update, view: page }, {
+start({ init: initWith(version, saved(store)), update, view: page }, {
   mount: (dispatch) => {
     const render = renderer(root, document, dispatch);
     return ({ title, body }) => {
@@ -19,7 +23,7 @@ start({ init: initWith(saved(sessionStorage)), update, view: page }, {
     openEvents: (url) => new EventSource(url),
     later: (run, delayMs) => setTimeout(run, delayMs),
     reload: (drafts) => {
-      save(sessionStorage, drafts);
+      save(store, drafts);
       location.reload();
     },
   }),

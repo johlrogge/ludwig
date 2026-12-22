@@ -61,6 +61,13 @@ mod tests {
     }
 
     #[test]
+    fn the_page_knows_its_version() {
+        let html = asset("index.html").unwrap().body;
+        let meta = format!(r#"<meta name="ludwig-version" content="{VERSION}">"#);
+        assert!(html.contains(&meta), "{html}");
+    }
+
+    #[test]
     fn every_file_has_a_content_type() {
         for (name, _) in ASSETS {
             assert!(asset(name).is_some(), "{name} has no content type");

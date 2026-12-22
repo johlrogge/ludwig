@@ -7,12 +7,13 @@ import {
   save,
   saved,
 } from "../src/effects.ts";
-import type {
-  Action,
-  Drafts,
-  Request,
-  RunAttempt,
-  Subject,
+import {
+  type Action,
+  type Drafts,
+  NO_DRAFTS,
+  type Request,
+  type RunAttempt,
+  type Subject,
 } from "../src/state.ts";
 import { sample } from "./sample.ts";
 
@@ -262,17 +263,35 @@ function memoryStore(): DraftStore & { readonly map: Map<string, string> } {
   };
 }
 
-const NO_DRAFTS: Drafts = { items: {}, outgoing: { to: "", text: "" } };
-
 Deno.test("saved drafts are there for the next page, once", () => {
   const store = memoryStore();
   const drafts: Drafts = {
     items: { 3: "yes", 7: "no" },
     outgoing: { to: "utsikt", text: "Hi" },
   };
-  save(store, drafts);
-  assert.deepEqual(saved(store), drafts);
-  assert.deepEqual(saved(store), NO_DRAFTS);
+  save(() => store, drafts);
+  assert.deepEqual(saved(() => store), drafts);
+  assert.deepEqual(saved(() => store), NO_DRAFTS);
+});
+
+Deno.test("a store that throws loses the drafts, and nothing more", () => {
+  // Storage that is off, full or not allowed must not keep the page from reloading.
+  const drafts: Drafts = {
+    items: { 3: "yes" },
+    outgoing: { to: "", text: "" },
+  };
+  const refuse = () => {
+    throw new DOMException("No storage", "SecurityError");
+  };
+  const throwing: DraftStore = {
+    getItem: refuse,
+    setItem: refuse,
+    removeItem: refuse,
+  };
+  for (const store of [() => throwing, refuse]) {
+    assert.doesNotThrow(() => save(store, drafts));
+    assert.deepEqual(saved(store), NO_DRAFTS);
+  }
 });
 
 Deno.test("anything but saved drafts is no drafts", () => {
@@ -287,7 +306,7 @@ Deno.test("anything but saved drafts is no drafts", () => {
   ) {
     const store = memoryStore();
     store.setItem("ludwig.drafts", json);
-    assert.deepEqual(saved(store), NO_DRAFTS, json);
+    assert.deepEqual(saved(() => store), NO_DRAFTS, json);
     assert.equal(store.map.size, 0);
   }
 });
