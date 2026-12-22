@@ -182,6 +182,12 @@ impl Errands {
         self.outputs.remove(&id).map(|(ran, _)| ran)
     }
 
+    /// How many runs' output is kept, for tests.
+    #[cfg(test)]
+    pub fn kept(&self) -> usize {
+        self.outputs.len()
+    }
+
     /// What was printed longer ago than [`KEEP_OUTPUT`] is dropped; so is what is from the
     /// future, printed before the clock was set back.
     pub fn age(&mut self, now: DateTime<Utc>) {

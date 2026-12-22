@@ -564,3 +564,19 @@ fn a_repo_lists_its_own_commands_through_its_own_door() {
          repo has"
     );
 }
+
+#[test]
+fn output_is_dropped_after_10_minutes_even_if_nothing_else_happens() {
+    let fixture = Fixture::new(vec![Ok((0, b"one".to_vec()))]);
+    fixture.run("status", &[]).unwrap();
+    fixture.work();
+    assert_eq!(fixture.hub.owner().errands.kept(), 1);
+    fixture.tick(KEEP_OUTPUT);
+    assert_eq!(
+        fixture.hub.owner().errands.kept(),
+        1,
+        "until a view is shown"
+    );
+    fixture.view();
+    assert_eq!(fixture.hub.owner().errands.kept(), 0);
+}

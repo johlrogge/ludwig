@@ -837,7 +837,10 @@ impl Owner {
     }
 
     /// Send the view, unless it looks like the last one.
-    fn publish(&self) {
+    /// Show the view, once what runs printed and is too old to keep is gone.
+    fn publish(&mut self) {
+        let now = (self.now)();
+        self.errands.age(now);
         let Some(views) = &self.views else { return };
         let view = (self.show)(&self.sources());
         views.send_if_modified(|last| {
