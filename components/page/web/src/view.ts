@@ -1,4 +1,4 @@
-// Copied from utsikt v0.5.0. Change it there, not here. To update, read UPDATING.md there.
+// Copied from utsikt v0.6.0. Change it there, not here. To update, read UPDATING.md there.
 // Views as data. A view is a tree of plain objects and strings; reconcile.ts turns it
 // into nodes. An event names an action, or a pure function from the event to an action.
 
@@ -93,7 +93,18 @@ interface Tags extends SvgTags {
 
 /** The tags in use that are SVG, for icons. */
 export interface SvgTags {
-  svg: Plain;
+  svg: { attrs: { viewBox?: string }; events: never };
+  /** A rectangle, in the units of the `viewBox`. */
+  rect: {
+    attrs: {
+      x: string;
+      y: string;
+      width: string;
+      height: string;
+      fill?: string;
+    };
+    events: never;
+  };
   /** Draws the symbol that `href` points to. */
   use: { attrs: { href: string }; events: never };
 }

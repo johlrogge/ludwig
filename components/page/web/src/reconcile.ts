@@ -1,4 +1,4 @@
-// Copied from utsikt v0.5.0. Change it there, not here. To update, read UPDATING.md there.
+// Copied from utsikt v0.6.0. Change it there, not here. To update, read UPDATING.md there.
 // Makes a node tree match a view. Nodes are matched by tag and key, or by tag and order
 // when there is no key. A matched node is kept, and moved if needed, never recreated.
 
@@ -38,6 +38,7 @@ const namespaces:
   & { readonly [T in Tag]?: string } = {
     svg: "http://www.w3.org/2000/svg",
     use: "http://www.w3.org/2000/svg",
+    rect: "http://www.w3.org/2000/svg",
   };
 
 type Mounted<A extends Tagged> = MountedElement<A> | MountedText;
