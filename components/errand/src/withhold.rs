@@ -60,7 +60,7 @@ fn longest_form(secret: &[u8]) -> usize {
 fn ends_with_a_start(output: &[u8], secret: &[u8]) -> bool {
     let tail = &output[output.len().saturating_sub(longest_form(secret))..];
     let lower = Zeroizing::new(tail.to_ascii_lowercase());
-    let decoded = [false, true].map(|plus| percent_decoded(tail, plus));
+    let decoded = [false, true].map(|plus| percent_decoded(escapes_whole(tail), plus));
     let engines = [STANDARD_NO_PAD, URL_SAFE_NO_PAD];
     let cores = engines
         .iter()
@@ -80,6 +80,17 @@ fn ends_with_a_start(output: &[u8], secret: &[u8]) -> bool {
         || starts(&lower, &escaped)
         || decoded.iter().any(|decoded| starts(decoded, secret))
         || cores.into_iter().any(|core| starts(tail, &core))
+}
+
+/// `text` without an escape that the cut began but did not finish: a last `%`, or `%` and
+/// one hex digit.
+fn escapes_whole(text: &[u8]) -> &[u8] {
+    let begun = match text {
+        [.., b'%'] => 1,
+        [.., b'%', digit] if digit.is_ascii_hexdigit() => 2,
+        _ => 0,
+    };
+    &text[..text.len() - begun]
 }
 
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
@@ -233,21 +244,41 @@ mod tests {
         );
     }
 
-    /// Every form of the secret that `holds` finds, as the output would have it, and whether
-    /// it begins with the secret's own characters: base64 after other bytes begins with
-    /// theirs.
-    fn forms() -> Vec<(Vec<u8>, bool)> {
-        let percent: String = SECRET.iter().map(|b| format!("%{b:02X}")).collect();
+    /// The secret percent-encoded, with the bytes that `keep` says left as they are.
+    fn percent(keep: impl Fn(u8) -> bool) -> Vec<u8> {
+        let byte = |b: u8| match keep(b) {
+            true => char::from(b).to_string(),
+            false => format!("%{b:02X}"),
+        };
+        SECRET
+            .iter()
+            .map(|&b| byte(b))
+            .collect::<String>()
+            .into_bytes()
+    }
+
+    /// Every form of the secret that `holds` finds, as the output would have it, and how
+    /// far into it the cut must be for the start alone to give it away: `None` for base64
+    /// after other bytes, which begins with theirs.
+    fn forms() -> Vec<(Vec<u8>, Option<usize>)> {
+        let start = Some(SHORTEST_START);
+        let unreserved = |b: u8| b.is_ascii_alphanumeric() || b"-_.~".contains(&b);
         let mut forms = vec![
-            (SECRET.to_vec(), true),
-            (hex(SECRET).to_vec(), true),
-            (hex(SECRET).to_ascii_uppercase(), true),
-            (percent.into_bytes(), true),
+            (SECRET.to_vec(), start),
+            (hex(SECRET).to_vec(), start),
+            (hex(SECRET).to_ascii_uppercase(), start),
+            (percent(|_| false), start),
+            (percent(unreserved), start),
+            // "ghp%5F" is the first 4 bytes of the secret.
+            (percent(|b| b.is_ascii_alphanumeric()), Some(6)),
         ];
         for engine in [STANDARD, URL_SAFE] {
             for before in 0..3 {
                 let data = [vec![b'u'; before], SECRET.to_vec()].concat();
-                forms.push((engine.encode(&data).into_bytes(), before == 0));
+                forms.push((
+                    engine.encode(&data).into_bytes(),
+                    (before == 0).then_some(4),
+                ));
             }
         }
         forms
@@ -256,7 +287,7 @@ mod tests {
     #[test]
     fn a_secret_that_the_cut_splits_is_found_on_either_side() {
         const MARGIN: usize = 4096;
-        for (form, own_start) in forms() {
+        for (form, start) in forms() {
             let printed = [vec![b'.'; 300], form.clone(), vec![b'.'; 300]].concat();
             for cut in 290..300 + form.len() + 10 {
                 let (kept, rest) = printed.split_at(cut);
@@ -267,8 +298,8 @@ mod tests {
                     String::from_utf8_lossy(&form)
                 );
                 // Even when nothing came after the cut to look at.
-                let started = own_start && cut >= 300 + SHORTEST_START && cut < 300 + form.len();
-                if started {
+                let started = start.is_some_and(|start| cut >= 300 + start);
+                if started && cut < 300 + form.len() {
                     assert!(holds_cut(kept, b"", MARGIN, SECRET), "cut at {cut}");
                 }
             }
@@ -284,6 +315,12 @@ mod tests {
             "too short to tell"
         );
         assert!(holds_cut(b"ends with ghp_", b"", 4096, SECRET));
+        assert!(holds_cut(b"ends with ghp_s3cr3t%", b"", 4096, SECRET));
+        assert!(holds_cut(b"ends with ghp_s3cr3t%3", b"", 4096, SECRET));
+        assert!(
+            !holds_cut(b"ends with ghp%", b"", 4096, SECRET),
+            "too short to tell"
+        );
         let margin = 2 * longest_form(SECRET) + 3;
         assert!(
             holds_cut(&kept, &[b'a'; 1000], margin, SECRET),
