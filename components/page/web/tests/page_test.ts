@@ -902,8 +902,9 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "BLOCKED: The sandbox has no network, so the probe can't run",
         "#13 Overview of decks and cards",
         "Waiting for you: 1",
-        "Waits for repo mdma",
+        "Asked mdma, no answer yet",
         "#20 Measure sessions opened by hand",
+        "Needs ludwig #1 Kick bike bus (done)",
       ],
       buttons: ["Work on this"],
     },
@@ -913,6 +914,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "Listens for messages. Never heard from",
         "Messages not taken yet: 1",
         "#8 Typed events",
+        "Holds up beacon #3 Show the battery",
       ],
       buttons: ["Work on this"],
     },
@@ -934,7 +936,9 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "Marked as being worked on, but no session runs",
         "#2 Read the sensors",
         "Not taken yet",
+        "Holds up beacon #3 Show the battery",
         "#3 Show the battery",
+        "Needs beacon #2 Read the sensors (open), utsikt #8 Typed events (open), mdma #4 (unknown)",
       ],
       buttons: ["Work on this"],
     },
@@ -950,7 +954,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
   const beacon = section(root, "overview").all("li").slice(-3);
   assert.deepEqual(
     beacon.map((card) => card.all("span")[0]!.text),
-    ["Doing", "Handed", "Next"],
+    ["Doing", "Handed", "Blocked by needs"],
   );
 });
 
@@ -1014,6 +1018,10 @@ Deno.test("each deck is named by its repo, and each button by its card", () => {
   );
 });
 
+/** What beacon's #3 waits for in the sample. */
+const WAITS =
+  "Needs beacon #2 Read the sensors (open), utsikt #8 Typed events (open), mdma #4 (unknown)";
+
 Deno.test("work on this sends the card, and waits until the view shows it handed", () => {
   const { root, effects, dispatch } = open(arrived());
   const overview = section(root, "overview");
@@ -1037,7 +1045,7 @@ Deno.test("work on this sends the card, and waits until the view shows it handed
   assert.equal(overview.all("button").length, 2);
   assert.equal(
     texts(linesIn(overview.all("li").at(-1)!)).join(" / "),
-    "#3 Show the battery / Taken, no reply yet",
+    "#3 Show the battery / Taken, no reply yet / " + WAITS,
   );
 });
 
@@ -1076,6 +1084,7 @@ Deno.test("a failed start on a handed card says why until dismissed", () => {
   assert.deepEqual(texts(linesIn(card())), [
     "#3 Show the battery",
     "Not taken yet",
+    WAITS,
     "beacon couldn't be started",
   ]);
   const dismiss = card().all("button").at(-1)!;
@@ -1084,6 +1093,7 @@ Deno.test("a failed start on a handed card says why until dismissed", () => {
   assert.deepEqual(texts(linesIn(card())), [
     "#3 Show the battery",
     "Not taken yet",
+    WAITS,
   ]);
   assert.equal(card().all("button").length, 0);
 });
@@ -1094,14 +1104,16 @@ Deno.test("a card worked on where nothing runs, or nobody knows, says so", () =>
     const { root } = open(arrived(view));
     return texts(linesIn(section(root, "overview").all("li").at(-1)!));
   };
-  assert.deepEqual(notes("runs"), ["#3 Show the battery"]);
+  assert.deepEqual(notes("runs"), ["#3 Show the battery", WAITS]);
   assert.deepEqual(notes("none"), [
     "#3 Show the battery",
     "Marked as being worked on, but no session runs",
+    WAITS,
   ]);
   assert.deepEqual(notes("unknown"), [
     "#3 Show the battery",
     "Marked as being worked on; not known whether a session runs",
+    WAITS,
   ]);
 });
 
@@ -1115,7 +1127,7 @@ Deno.test("a card opens to show its text as markdown, and stays open", () => {
     "BLOCKED: The sandbox has no network, so the probe can't run",
     "#13 Overview of decks and cards",
     "Waiting for you: 1",
-    "Waits for repo mdma",
+    "Asked mdma, no answer yet",
   ]);
 
   // What the browser does when the user opens it, by a click or the keyboard.
@@ -1208,4 +1220,44 @@ Deno.test("a deck asking for an answer says so even while it listens", () => {
 Deno.test("without decks there is no overview", () => {
   const { root } = open(arrived({ ...sample, decks: [] }));
   assert.equal(section(root, "overview"), undefined);
+});
+
+Deno.test("what a card waits for and holds up is text, and a cycle is marked", () => {
+  const view = sample;
+  const decks = view.decks.map((deck) =>
+    deck.repo !== "beacon" || deck.issues.state !== "read" ? deck : {
+      ...deck,
+      issues: {
+        ...deck.issues,
+        cards: deck.issues.cards.map((card) =>
+          card.number !== 3 ? card : {
+            ...card,
+            cycle: true,
+            needs: [
+              {
+                repo: "beacon",
+                number: 3,
+                title: "<b>Show</b>",
+                state: "open",
+              },
+            ] as const,
+            holdsUp: [{ repo: "beacon", number: 3, title: "<b>Show</b>" }],
+          }
+        ),
+      },
+    }
+  );
+  const { root } = open(arrived({ ...view, decks }));
+  const card = section(root, "overview").all("li").at(-1)!;
+  assert.deepEqual(texts(linesIn(card)), [
+    "#3 Show the battery",
+    "In a cycle: it waits for itself",
+    "Needs beacon #3 <b>Show</b> (open)",
+    "Holds up beacon #3 <b>Show</b>",
+  ]);
+  assert.deepEqual(card.all("b"), []);
+  assert.equal(card.all("span")[0]!.text, "Blocked by needs");
+  const work = card.all("button")[0]!;
+  assert.equal(work.text, "Work on this", "it can be handed");
+  assert.ok(!isDisabled(work));
 });

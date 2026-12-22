@@ -1,5 +1,6 @@
 ---
 status: open
+needs: [30]
 ---
 
 # Secrets: loose ends after slice 1

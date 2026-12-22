@@ -6,11 +6,13 @@ import type {
   Card,
   Deck,
   FileLink,
+  HeldUp,
   HistoryEntry,
   Item,
   Managed,
   Message,
   MessageReply,
+  Need,
   Run,
   Session,
   Stage,
@@ -19,6 +21,7 @@ import type {
 import {
   type Act,
   type Action,
+  canHand,
   canStart,
   type CardSubject,
   type ClosedDraft,
@@ -267,12 +270,24 @@ const STAGES: Readonly<Record<Stage["state"], string>> = {
   doing: "Doing",
   handed: "Handed",
   next: "Next",
+  waiting: "Blocked by needs",
 };
 
 function cardOf(
   state: State,
   subject: CardSubject,
-  { number, title, body, stage, forYou, waitsFor, blocked }: Card,
+  {
+    number,
+    title,
+    body,
+    stage,
+    forYou,
+    waitsFor,
+    blocked,
+    needs,
+    holdsUp,
+    cycle,
+  }: Card,
   deckId: string,
 ): View<Action> {
   const id = `${deckId}-${number}`;
@@ -302,13 +317,26 @@ function cardOf(
         opened ? bodyOf(body) : null,
       ),
       stageNote(stage),
+      cycle
+        ? h("p", { class: "cycle" }, "In a cycle: it waits for itself")
+        : null,
+      needs.length === 0 ? null : h(
+        "p",
+        { class: "needs" },
+        `Needs ${needs.map(needOf).join(", ")}`,
+      ),
+      holdsUp.length === 0 ? null : h(
+        "p",
+        { class: "needs" },
+        `Holds up ${holdsUp.map(heldOf).join(", ")}`,
+      ),
       forYou === 0
         ? null
         : h("p", { class: "count" }, `Waiting for you: ${forYou}`),
       waitsFor.length === 0 ? null : h(
         "p",
         { class: "count" },
-        `Waits for ${waitsFor.map((repo) => `repo ${repo}`).join(", ")}`,
+        `Asked ${waitsFor.join(", ")}, no answer yet`,
       ),
     ),
     failure({ attempt }),
@@ -319,7 +347,7 @@ function cardOf(
         on: { click: { type: "dismissHanding", card: subject } },
       }, "Dismiss")
       : null,
-    stage.state === "next"
+    canHand(stage)
       ? h("button", {
         type: "button",
         "aria-describedby": id,
@@ -328,6 +356,16 @@ function cardOf(
       }, isBusy({ attempt }) ? "Handing it over…" : "Work on this")
       : null,
   );
+}
+
+/** "ludwig #30 Secrets (open)"; an unknown one has no title. The one place that says it. */
+function needOf({ repo, number, title, state }: Need): string {
+  return `${repo} #${number}${title === null ? "" : ` ${title}`} (${state})`;
+}
+
+/** "ludwig #29 Secrets: loose ends". */
+function heldOf({ repo, number, title }: HeldUp): string {
+  return `${repo} #${number} ${title}`;
 }
 
 function bodyOf(body: string): View<Action> {
@@ -358,6 +396,7 @@ function stageNote(stage: Stage): View<Action> | null {
         stage.taken ? "Taken, no reply yet" : "Not taken yet",
       );
     case "next":
+    case "waiting":
       return null;
   }
 }

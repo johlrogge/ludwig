@@ -2,6 +2,7 @@
 //! move.
 
 use super::*;
+use crate::{HeldUp, Need, NeedState};
 use ::sessions::{Doing, Listed, MemorySessions};
 use fact_log::MemoryLog;
 use file_store::MemoryStorage;
@@ -33,17 +34,22 @@ struct Overview {
 
 impl Overview {
     fn new() -> Self {
+        Self::listing(&["ludwig"])
+    }
+
+    /// The same, listing these repos too, in this order; ludwig must be the first.
+    fn listing(listed: &[&str]) -> Self {
         let clock = Arc::new(Mutex::new(start()));
         let read = clock.clone();
         let now = move || *read.lock().unwrap();
         let units = MemoryUnits::new(now.clone());
-        let ludwig = Repo {
-            name: name("ludwig"),
-            dir: "/projects/ludwig".into(),
+        let repos = listed.iter().map(|repo| Repo {
+            name: name(repo),
+            dir: format!("/projects/{repo}").into(),
             read: vec![],
             memory: Bytes::gb(8),
             ssh: None,
-        };
+        });
         let sessions = MemorySessions::default();
         let watch = Watch::new(sessions.clone(), |dir| {
             let name = dir.file_name().and_then(|name| name.to_str());
@@ -64,7 +70,7 @@ impl Overview {
             FileStore::new(MemoryStorage::default()),
             now,
             Utc,
-            Runner::new(vec![ludwig], units.clone()),
+            Runner::new(repos.collect(), units.clone()),
             watch,
             issues.clone(),
             vec![],
@@ -108,16 +114,47 @@ impl Overview {
     }
 
     fn cards(&self) -> Vec<Card> {
-        match self.deck().issues {
+        self.cards_of("ludwig")
+    }
+
+    fn cards_of(&self, repo: &str) -> Vec<Card> {
+        let view = self.hub.subscribe().unwrap().borrow().clone();
+        let deck = view.decks.iter().find(|deck| deck.repo == name(repo));
+        match deck.unwrap().issues.clone() {
             Issues::Read { cards } => cards,
             other => panic!("{other:?}"),
         }
     }
 
     fn stage(&self, n: &str) -> Stage {
-        let cards = self.cards().into_iter();
+        self.card("ludwig", n).stage
+    }
+
+    fn card(&self, repo: &str, n: &str) -> Card {
+        let cards = self.cards_of(repo).into_iter();
         let card = cards.into_iter().find(|card| card.number == number(n));
-        card.unwrap().stage
+        card.unwrap()
+    }
+
+    /// The repo's issues are these, as `(file name, status, needs, title)`, and were looked at.
+    fn put(&self, repo: &str, issues: &[(&str, &str, &str, &str)]) {
+        let texts: Vec<_> = issues
+            .iter()
+            .map(|(file, status, needs, title)| {
+                let needs = if needs.is_empty() {
+                    String::new()
+                } else {
+                    format!("needs: {needs}\n")
+                };
+                (
+                    *file,
+                    format!("---\nstatus: {status}\n{needs}---\n# {title}\n"),
+                )
+            })
+            .collect();
+        let files: Vec<_> = texts.iter().map(|(f, t)| (*f, t.as_str())).collect();
+        self.issues.put(format!("/projects/{repo}/issues"), &files);
+        self.hub.refresh_issues();
     }
 
     /// A session of ludwig, through its own door.
@@ -666,4 +703,241 @@ fn going_on_says_whether_a_block_ended() {
     };
     hub.stop(&ludwig, &id).unwrap();
     assert!(!hub.unblocked(&a, wrong).unwrap(), "its run ended");
+}
+
+// What issues wait for (#31).
+
+fn need(repo: &str, n: &str, title: Option<&str>, state: NeedState) -> Need {
+    Need {
+        repo: repo.into(),
+        number: number(n),
+        title: title.map(str::to_owned),
+        state,
+    }
+}
+
+fn held(repo: &str, n: &str, title: &str) -> HeldUp {
+    HeldUp {
+        repo: name(repo),
+        number: number(n),
+        title: title.into(),
+    }
+}
+
+#[test]
+fn a_card_shows_what_it_needs_in_its_own_repo_and_in_others() {
+    let overview = Overview::listing(&["ludwig", "utsikt"]);
+    overview.put(
+        "ludwig",
+        &[
+            ("0001-a.md", "open", "[2, utsikt#8]", "Overview"),
+            ("0002-b.md", "done", "", "Bus"),
+        ],
+    );
+    overview.put("utsikt", &[("0008-a.md", "doing", "", "Typed events")]);
+    let card = overview.card("ludwig", "1");
+    assert_eq!(
+        card.needs,
+        [
+            need("ludwig", "2", Some("Bus"), NeedState::Done),
+            need("utsikt", "8", Some("Typed events"), NeedState::Doing),
+        ]
+    );
+    assert_eq!(card.stage, Stage::Waiting);
+
+    overview.put("utsikt", &[("0008-a.md", "done", "", "Typed events")]);
+    assert_eq!(overview.stage("1"), Stage::Next, "all it needs is done");
+}
+
+#[test]
+fn an_issue_that_cant_be_found_is_unknown_and_never_done() {
+    let overview = Overview::listing(&["ludwig", "utsikt", "kiosk"]);
+    overview.issues.put(
+        "/projects/kiosk/issues",
+        &[("0001-a.md", "---\nstatus: done\n---\n")],
+    );
+    overview.put(
+        "ludwig",
+        &[(
+            "0001-a.md",
+            "open",
+            "[9, mdma#4, utsikt#3, kiosk#1]",
+            "Overview",
+        )],
+    );
+    let unknown = |repo, n| need(repo, n, None, NeedState::Unknown);
+    let card = overview.card("ludwig", "1");
+    assert_eq!(
+        card.needs,
+        [
+            unknown("ludwig", "9"),
+            unknown("mdma", "4"),
+            unknown("utsikt", "3"),
+            unknown("kiosk", "1"),
+        ],
+        "missing, not listed, no issues directory, a bad file"
+    );
+    assert_eq!(card.stage, Stage::Waiting);
+}
+
+#[test]
+fn a_card_shows_the_issues_of_any_listed_repo_that_wait_for_it() {
+    let overview = Overview::listing(&["ludwig", "utsikt"]);
+    overview.put(
+        "ludwig",
+        &[
+            ("0001-a.md", "open", "[utsikt#8]", "Overview"),
+            ("0002-b.md", "doing", "[utsikt#8, 1]", "Bus"),
+            ("0003-c.md", "done", "[utsikt#8]", "Old"),
+        ],
+    );
+    overview.put(
+        "utsikt",
+        &[
+            ("0007-a.md", "open", "[8]", "Events"),
+            ("0008-b.md", "open", "", "Typed events"),
+        ],
+    );
+    assert_eq!(
+        overview.card("utsikt", "8").holds_up,
+        [
+            held("ludwig", "1", "Overview"),
+            held("ludwig", "2", "Bus"),
+            held("utsikt", "7", "Events"),
+        ],
+        "not the one that is done"
+    );
+    assert_eq!(
+        overview.card("ludwig", "1").holds_up,
+        [held("ludwig", "2", "Bus")]
+    );
+    assert_eq!(overview.card("ludwig", "2").holds_up, []);
+}
+
+#[test]
+fn every_card_in_a_cycle_is_marked_and_waits() {
+    let overview = Overview::listing(&["ludwig", "utsikt"]);
+    overview.put(
+        "ludwig",
+        &[
+            ("0001-a.md", "open", "[utsikt#2]", "One"),
+            ("0003-c.md", "open", "[1]", "Three"),
+            ("0004-d.md", "doing", "[4]", "Four"),
+            ("0005-e.md", "done", "[6]", "Five"),
+            ("0006-f.md", "open", "[5]", "Six"),
+        ],
+    );
+    overview.put("utsikt", &[("0002-b.md", "open", "[ludwig#1]", "Two")]);
+    let cycles: Vec<_> = overview
+        .cards()
+        .into_iter()
+        .map(|card| (card.number, card.cycle, card.stage))
+        .collect();
+    assert_eq!(
+        cycles,
+        [
+            (number("4"), true, doing(Presence::Unknown)),
+            (number("6"), false, Stage::Next),
+            (number("1"), true, Stage::Waiting),
+            (number("3"), false, Stage::Waiting),
+        ],
+        "a done issue waits for nothing"
+    );
+    assert!(overview.card("utsikt", "2").cycle);
+}
+
+#[test]
+fn a_chain_of_ten_thousand_issues_across_repos_is_folded_once() {
+    const REPOS: [&str; 4] = ["ludwig", "utsikt", "kiosk", "beacon"];
+    const LENGTH: usize = 10_000;
+    let overview = Overview::listing(&REPOS);
+    // The chain's issue i is #(i / 4 + 1) of repo i % 4, and needs issue i + 1; the last
+    // one needs the first, unless `closed`.
+    let put = |closed: bool| {
+        let at = |i: usize| (REPOS[i % REPOS.len()], i / REPOS.len() + 1);
+        let mut files: Vec<Vec<(String, String)>> = vec![Vec::new(); REPOS.len()];
+        for i in 0..LENGTH {
+            let (repo, n) = at((i + 1) % LENGTH);
+            let needs = if closed && i == LENGTH - 1 {
+                String::new()
+            } else {
+                format!("[{repo}#{n}]")
+            };
+            files[i % REPOS.len()].push((format!("{:04}-x.md", at(i).1), needs));
+        }
+        for (repo, files) in REPOS.iter().zip(&files) {
+            let issues: Vec<_> = files
+                .iter()
+                .map(|(file, needs)| (file.as_str(), "open", needs.as_str(), "T"))
+                .collect();
+            overview.put(repo, &issues);
+        }
+    };
+    put(false);
+    for repo in REPOS {
+        let cards = overview.cards_of(repo);
+        assert_eq!(cards.len(), LENGTH / REPOS.len());
+        assert!(cards.iter().all(|card| card.cycle), "{repo}");
+    }
+    assert_eq!(
+        overview.card("ludwig", "1").holds_up,
+        [held("beacon", "2500", "T")]
+    );
+    put(true);
+    for repo in REPOS {
+        assert!(
+            overview.cards_of(repo).iter().all(|card| !card.cycle),
+            "{repo}"
+        );
+    }
+    assert_eq!(overview.stage("1"), Stage::Waiting);
+    assert_eq!(overview.card("beacon", "2500").stage, Stage::Next);
+}
+
+#[test]
+fn cards_go_doing_handed_next_then_waiting() {
+    let overview = Overview::new();
+    overview.put(
+        "ludwig",
+        &[
+            ("0001-a.md", "open", "[9]", "One"),
+            ("0002-b.md", "open", "", "Two"),
+            ("0003-c.md", "doing", "[9]", "Three"),
+            ("0004-d.md", "open", "[9]", "Four"),
+            ("0005-e.md", "open", "", "Five"),
+            ("0006-f.md", "open", "[9]", "Six"),
+        ],
+    );
+    overview.listed(&[]);
+    overview.work_on("6").unwrap();
+    let numbers: Vec<_> = overview.cards().into_iter().map(|c| c.number).collect();
+    let expected: Vec<_> = ["3", "6", "2", "5", "1", "4"].map(number).into();
+    assert_eq!(numbers, expected);
+}
+
+#[test]
+fn a_waiting_issue_is_handed_over_with_what_it_waits_for() {
+    let overview = Overview::listing(&["ludwig", "utsikt"]);
+    overview.put(
+        "ludwig",
+        &[
+            ("0001-a.md", "open", "[2, 3, utsikt#8, mdma#4]", "Overview"),
+            ("0002-b.md", "done", "", "Bus"),
+            ("0003-c.md", "open", "", "Hooks"),
+            ("0005-e.md", "open", "[2]", "Five"),
+        ],
+    );
+    overview.put("utsikt", &[("0008-a.md", "doing", "", "Typed events")]);
+    overview.listed(&[]);
+    overview.work_on("1").unwrap();
+    overview.work_on("5").unwrap();
+    let texts: Vec<_> = overview.messages().into_iter().map(|m| m.text).collect();
+    assert_eq!(
+        texts,
+        [
+            "work on #5 (Five)",
+            "work on #1 (Overview); it waits for ludwig#3 (open), utsikt#8 (doing), \
+             mdma#4 (unknown)",
+        ]
+    );
 }

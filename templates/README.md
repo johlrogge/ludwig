@@ -5,7 +5,7 @@ What a repo gets, and from where. Copied by hand for now; #4 (bootstrap a repo) 
 | File | From | Then |
 |---|---|---|
 | `.claude/agents/*.md` | `.claude/agents/` in this repo | the same in every repo, never edited there |
-| `issues/README.md` | `issues/README.md` in this repo | the same in every repo |
+| `issues/README.md` | `issues/README.md` in this repo | the same in every repo; it describes `needs`, what an issue waits for |
 | `.claude/settings.json` | `.claude/settings.json` in this repo | add what the project needs |
 | `CLAUDE.md` | `templates/CLAUDE.md` | fill in the `<…>` parts |
 | `VISION.md` | nothing | drawn out of the operator through questions, never made up |

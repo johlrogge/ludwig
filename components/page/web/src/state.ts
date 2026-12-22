@@ -9,6 +9,7 @@ import type {
   ReadRequest,
   ReplyRequest,
   Run,
+  Stage,
   StartRequest,
   StopRequest,
   View,
@@ -358,20 +359,25 @@ export function handingOf(state: State, card: CardSubject): Pending | null {
   return state.handing.get(cardKey(card))?.attempt ?? null;
 }
 
-/** The request to work on an issue, or null unless it is next and not under way. */
+/** The request to work on an issue, or null unless it can be handed and isn't under way. */
 export function workRequest(state: State, card: CardSubject): Request | null {
   const busy = isBusy({ attempt: handingOf(state, card) });
-  return busy || !isNext(state.view, card)
+  return busy || !isHandable(state.view, card)
     ? null
     : { path: "/work", body: { repo: card.repo, issue: card.issue } };
 }
 
-/** Only a card that is next can be handed; any other stage is the result. */
-function isNext(view: View | null, { repo, issue }: CardSubject): boolean {
+/** Whether an issue at this stage can be handed to its repo: one that is next or waits. */
+export function canHand(stage: Stage): boolean {
+  return stage.state === "next" || stage.state === "waiting";
+}
+
+/** Only a card that is next or waits can be handed; any other stage is the result. */
+function isHandable(view: View | null, { repo, issue }: CardSubject): boolean {
   const issues = view?.decks.find((deck) => deck.repo === repo)?.issues;
   return issues?.state === "read" &&
     issues.cards.some(({ number, stage }) =>
-      number === issue && stage.state === "next"
+      number === issue && canHand(stage)
     );
 }
 
@@ -669,14 +675,14 @@ function overdue(state: State, item: Expected, attempt: Pending): State {
 }
 
 /**
- * The cards being handed in the next view. Any stage but `next` is the result: one in
+ * The cards being handed in the next view. Any stage but `next` or `waiting` is the result: one in
  * flight stays until its response, a failure stays until it is dismissed or a new attempt
  * replaces it, and an accepted one is over.
  */
 function handingIn(state: State, next: View): State["handing"] {
   return new Map(
     [...state.handing].flatMap(([key, { card, attempt }]) => {
-      if (isNext(next, card) || attempt.phase === "failed") {
+      if (isHandable(next, card) || attempt.phase === "failed") {
         return [[key, { card, attempt }]];
       }
       return attempt.phase === "sending"

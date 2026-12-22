@@ -27,6 +27,8 @@
 //                once the stop is under way; the view shows when it is done.
 // POST /work     WorkRequest: hands an open issue to its repo: a message from the operator,
 //                "work on #N (title)", and the repo's session is started unless one runs.
+//                For a waiting issue the message goes on "; it waits for " and what isn't
+//                done, each as "repo#N (state)", joined by ", ": no other repo's text.
 //                404 for a repo or issue that isn't known; 409 if the issue isn't open, was
 //                handed already and has no reply yet, or it can't be told whether a session
 //                runs; 500 if it couldn't be recorded. If the message was recorded but the
@@ -266,7 +268,7 @@ export type Issues =
   | { readonly state: "unread" }
   /** A file can't be read, and no cards are shown; `problem` names the file. */
   | { readonly state: "bad"; readonly problem: string }
-  /** Its open issues: doing, then handed, then next; within a stage by number. */
+  /** Its open issues: doing, handed, next, then waiting; within a stage by number. */
   | { readonly state: "read"; readonly cards: readonly Card[] };
 
 /** An issue that isn't done. */
@@ -282,9 +284,33 @@ export interface Card {
   readonly waitsFor: readonly string[];
   /** The reason of the repo's block, if the block names this issue; otherwise null. */
   readonly blocked: string | null;
+  /** The issues it waits for, as its file's `needs:` lists them. */
+  readonly needs: readonly Need[];
+  /** The issues, not done, of the listed repos that wait for it: by repo, then number. */
+  readonly holdsUp: readonly HeldUp[];
+  /** Whether it waits for itself, through issues that aren't done. */
+  readonly cycle: boolean;
 }
 
-/** Where an issue is. Only `next` can be handed to the repo, with "work on this". */
+/** An issue that a card waits for. */
+export interface Need {
+  /** As `needs:` names it, or the card's own repo. */
+  readonly repo: string;
+  readonly number: number;
+  /** Null when it is unknown. */
+  readonly title: string | null;
+  /** "unknown": its repo isn't listed or its issues can't be read, or it has no such issue. */
+  readonly state: "open" | "doing" | "done" | "unknown";
+}
+
+/** An issue, not done, that waits for a card. */
+export interface HeldUp {
+  readonly repo: string;
+  readonly number: number;
+  readonly title: string;
+}
+
+/** Where an issue is. Only `next` and `waiting` can be handed to the repo, with "work on this". */
 export type Stage =
   /** Marked as being worked on; `session` tells whether a session of the repo runs. */
   | { readonly state: "doing"; readonly session: "runs" | "none" | "unknown" }
@@ -294,7 +320,10 @@ export type Stage =
     readonly message: number;
     readonly taken: boolean;
   }
-  | { readonly state: "next" };
+  /** Open, and all it waits for is done. */
+  | { readonly state: "next" }
+  /** Open, and waits for an issue that isn't done or isn't known. */
+  | { readonly state: "waiting" };
 
 export interface HistoryEntry {
   readonly kind: "status" | "question" | "document";

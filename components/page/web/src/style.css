@@ -544,7 +544,7 @@ li {
   margin: 0;
 }
 
-.card :is(.doubt, .count, .untaken, .taken) {
+.card :is(.doubt, .count, .untaken, .taken, .needs, .cycle) {
   font-size: 0.8125rem;
 }
 
@@ -561,6 +561,16 @@ li {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font-size: 0.875rem;
+}
+
+/* A cycle can't be worked out of by waiting: it stands out like a doubt. */
+.card .cycle {
+  font-weight: 600;
+}
+
+/* What waits is not yet to be worked on: its title steps back. */
+[data-stage="waiting"] .title {
+  color: var(--muted);
 }
 
 [data-stage="doing"] .title {

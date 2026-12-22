@@ -8,6 +8,7 @@
 
 mod calls;
 mod decks;
+mod graph;
 mod issues;
 mod runs;
 mod sessions;
@@ -30,6 +31,8 @@ use tokio::sync::{Notify, watch};
 use calls::Calls;
 pub use decks::{Blocked, Card, Deck, Issues, Presence, Stage};
 use decks::{Sources, presence};
+use graph::Graph;
+pub use graph::{HeldUp, Need, NeedState};
 use issues::Shelves;
 use runs::Runs;
 use sessions::Activities;
@@ -300,7 +303,7 @@ impl Hub {
                 }
                 .into());
             }
-            let text = format!("work on {issue} ({})", found.title);
+            let text = work_on_text(&Graph::of(&owner.shelves), repo, found);
             let thread = owner.bus.threads(repo).issues.remove(&issue);
             if let Some((message, _)) = thread.and_then(|thread| thread.asked) {
                 let repo = repo.clone();
@@ -615,6 +618,30 @@ impl Hub {
         let owner = self.0.owner.lock();
         owner.expect("a change to the bus panicked")
     }
+}
+
+/// "work on #N (title)", and what it waits for that isn't done, if anything. The message
+/// is recorded as from the operator, so it carries no other repo's text: a need is named
+/// by its repo, number and state only.
+fn work_on_text(graph: &Graph, repo: &RepoName, issue: &issue::Issue) -> String {
+    let work = format!("work on {} ({})", issue.number, issue.title);
+    let waits: Vec<_> = graph
+        .needs(repo, issue.number)
+        .iter()
+        .filter(|need| need.state != NeedState::Done)
+        .map(
+            |Need {
+                 repo,
+                 number,
+                 state,
+                 ..
+             }| format!("{repo}{number} ({state})"),
+        )
+        .collect();
+    if waits.is_empty() {
+        return work;
+    }
+    format!("{work}; it waits for {}", waits.join(", "))
 }
 
 impl Owner {
@@ -1097,12 +1124,12 @@ mod tests {
         let done = ("0001-bus.md", "---\nstatus: done\n---\n\n# Kick bike bus\n");
         let overview = doing("Overview of decks and cards")
             + "\nOne deck per repo.\n\nA card <b>per</b> issue.\n";
-        let measure = open("Measure sessions opened by hand");
+        let measure = "---\nstatus: open\nneeds: [1]\n---\n\n# Measure sessions opened by hand\n";
         let files = [
             readme,
             done,
             ("0013-x.md", &overview),
-            ("0020-y.md", &measure),
+            ("0020-y.md", measure),
         ];
         issues.put("/projects/ludwig/issues", &files);
         issues.put(
@@ -1112,7 +1139,11 @@ mod tests {
         let beacon_files = [
             ("0001-x.md", doing("Measure the memory")),
             ("0002-y.md", open("Read the sensors")),
-            ("0003-z.md", open("Show the battery")),
+            (
+                "0003-z.md",
+                "---\nstatus: open\nneeds: [2, utsikt#8, mdma#4]\n---\n\n# Show the battery\n"
+                    .into(),
+            ),
         ];
         let beacon_files = beacon_files.each_ref().map(|(n, t)| (*n, t.as_str()));
         issues.put("/projects/beacon/issues", &beacon_files);

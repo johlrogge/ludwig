@@ -65,8 +65,15 @@ Deno.test("the sample view has the shape the page expects", () => {
     [
       { state: "doing", session: "none" },
       { state: "handed", message: 10, taken: false },
-      { state: "next" },
+      { state: "waiting" },
     ],
+  );
+  const needs = decks.flatMap(({ issues }) =>
+    "cards" in issues ? issues.cards.flatMap(({ needs }) => needs) : []
+  );
+  assert.deepEqual(
+    [...new Set(needs.map(({ state }) => state))].sort(),
+    ["done", "open", "unknown"],
   );
   assert.deepEqual(
     decks.map(({ ssh }) => ssh),

@@ -71,6 +71,8 @@ Extended for #25 (a blocked status): `Deck` gets `blocked: { reason, at, issue, 
 
 Extended for #27 (expand an issue): `Card` gets `body: string`, the issue file's text after its `# Title` line, trimmed, from the same capped read as the title. It is Markdown, kept raw; the page shows it as plain text with its line breaks when the card is opened, which is page state only (#28 renders it).
 
+Extended for #31 (issues are a graph): an issue's front matter may list `needs: [12, ludwig#30]`, strictly, or the file is bad. The hub folds the graph once per view from the same looks as the decks (`graph.rs`). `Card` gets `needs: [{repo, number, title | null, state: "open" | "doing" | "done" | "unknown"}]`, `holdsUp: [{repo, number, title}]` (issues not done, of any listed repo, that need it) and `cycle: boolean`. A reference to a repo that isn't listed or read, or to an issue that isn't there, is unknown, never done. `Stage` gets `waiting`: an open, unhanded issue with any need not done; `next` now means all its needs are done. Order: doing, handed, next, waiting. A waiting issue can still be handed; the message goes on "; it waits for " and what isn't done, as "repo#N (state)": the message is recorded as from the operator, so it carries no other repo's titles.
+
 ## Where each part lives
 
 - **`components/issue`:** `IssueNumber` gets serde. A seam `trait IssueFiles { fn files(&self, dir) -> io::Result<Option<Vec<(String, String)>>> }` with `DirFiles` and `MemoryFiles`. `issue::read(&dyn IssueFiles, dir) -> Shelf { NoDir | Bad(String) | Read(Vec<Issue>) }` parses for both. `read_issue_files` moves here from `projects/ludwig/src/main.rs`, so `just issues` and the daemon share one reader.
