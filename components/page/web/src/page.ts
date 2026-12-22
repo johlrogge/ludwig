@@ -50,6 +50,7 @@ import {
   workRequest,
 } from "./state.js";
 import { onKey } from "./keys.js";
+import { type Theme, THEMES } from "./theme.js";
 import { markdown } from "./markdown.js";
 import { type EventOn, type View, viewsOf } from "./view.js";
 
@@ -111,6 +112,28 @@ const UNLISTED = "Not on the list of repos any more, so it can't be started.";
 
 const SEND_HINT = h("span", { class: "hint" }, "Ctrl+Enter sends");
 
+const THEME_LABELS: Readonly<Record<Theme, string>> = {
+  auto: "Auto",
+  light: "Light",
+  dark: "Dark",
+};
+
+/** The page's colors: the device's own choice, or always light, or always dark. */
+function themeSwitch(chosen: Theme): View<Action> {
+  return h(
+    "div",
+    { class: "theme", role: "group", "aria-label": "Colors" },
+    THEMES.map((theme) =>
+      h("button", {
+        key: theme,
+        type: "button",
+        "aria-pressed": `${theme === chosen}`,
+        on: { click: { type: "theme", theme } },
+      }, THEME_LABELS[theme])
+    ),
+  );
+}
+
 export function page(state: State): Screen {
   return {
     title: title(state),
@@ -127,6 +150,7 @@ export function page(state: State): Screen {
             { class: "connection", role: "status" },
             CONNECTION[state.connection],
           ),
+          themeSwitch(state.theme),
         ),
         state.view && [
           ...overview(state, state.view),

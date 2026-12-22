@@ -82,7 +82,7 @@ Deno.test("a daemon that serves this page changes nothing", () => {
 
 Deno.test("a daemon that changed before the stream connected reloads the page", () => {
   // Served by one build, connected to the next: the first version it hears is not its own.
-  const step = update(initWith("a", NO_DRAFTS).state, page("b"));
+  const step = update(initWith("a", NO_DRAFTS, "auto").state, page("b"));
   assert.equal(step.state.outdated, true);
   assert.deepEqual(step.effects, [{ type: "reload", drafts: NO_DRAFTS }]);
 });
@@ -111,7 +111,7 @@ Deno.test("the drafts of a reload stay for the items still open", () => {
     items: { 3: "yes", 8: "gone" },
     outgoing: { to: "utsikt", text: "Hi" },
   };
-  const start = initWith("a", drafts);
+  const start = initWith("a", drafts, "auto");
   assert.deepEqual(start.effects, init.effects);
   const state = update(start.state, {
     type: "view",

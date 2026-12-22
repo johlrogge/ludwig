@@ -1,53 +1,40 @@
 :root {
+  /*
+   * Each color once, light then dark: `color-scheme` picks, and with it the browser's own
+   * controls. The device's choice, unless the operator made one on the page (theme.ts).
+   */
   color-scheme: light dark;
-  --bg: #f7f7f5;
-  --text: #22252a;
-  --muted: #5d636d;
-  --line: #dcdcd8;
-  --field: #ffffff;
-  --ask-bg: #fff3d6;
-  --ask-line: #c77700;
-  --action: #1f5fae;
-  --action-text: #ffffff;
-  --bad-bg: #fbe3e1;
-  --bad: #a3221a;
+  --bg: light-dark(#f7f7f5, #17191c);
+  --text: light-dark(#22252a, #dcdee2);
+  --muted: light-dark(#5d636d, #9ba1ab);
+  --line: light-dark(#dcdcd8, #30343a);
+  --field: light-dark(#ffffff, #101214);
+  --ask-bg: light-dark(#fff3d6, #352a12);
+  --ask-line: light-dark(#c77700, #f0a930);
+  --ask-ink: light-dark(#8a5200, #f0a930);
+  --action: light-dark(#1f5fae, #8ab8f2);
+  --action-text: light-dark(#ffffff, #10151c);
+  --bad-bg: light-dark(#fbe3e1, #451d1a);
+  --bad: light-dark(#a3221a, #ffb0a8);
   /* The repos' palette, each readable as text on every background here (#35). */
-  --repo-red: #c21725;
-  --repo-blue: #0267c7;
-  --repo-green: #047f21;
-  --repo-orange: #9f5102;
-  --repo-violet: #7d40c8;
-  --repo-teal: #097974;
-  --repo-pink: #b51c79;
-  --repo-olive: #6d6e04;
-  --repo-sky: #027493;
-  --repo-amber: #896105;
+  --repo-red: light-dark(#c21725, #ffa098);
+  --repo-blue: light-dark(#0267c7, #91c1ff);
+  --repo-green: light-dark(#047f21, #59de65);
+  --repo-orange: light-dark(#9f5102, #ffa666);
+  --repo-violet: light-dark(#7d40c8, #c9acff);
+  --repo-teal: light-dark(#097974, #02d9d1);
+  --repo-pink: light-dark(#b51c79, #ff98ca);
+  --repo-olive: light-dark(#6d6e04, #c5c605);
+  --repo-sky: light-dark(#027493, #42cffe);
+  --repo-amber: light-dark(#896105, #f4b00c);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #17191c;
-    --text: #dcdee2;
-    --muted: #9ba1ab;
-    --line: #30343a;
-    --field: #101214;
-    --ask-bg: #352a12;
-    --ask-line: #f0a930;
-    --action: #8ab8f2;
-    --action-text: #10151c;
-    --bad-bg: #451d1a;
-    --bad: #ffb0a8;
-    --repo-red: #ffa098;
-    --repo-blue: #91c1ff;
-    --repo-green: #59de65;
-    --repo-orange: #ffa666;
-    --repo-violet: #c9acff;
-    --repo-teal: #02d9d1;
-    --repo-pink: #ff98ca;
-    --repo-olive: #c5c605;
-    --repo-sky: #42cffe;
-    --repo-amber: #f4b00c;
-  }
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 * {
@@ -116,6 +103,40 @@ h2 {
 .connection {
   color: var(--muted);
   font-size: 0.8125rem;
+}
+
+/* Out of the way, at the end of the header; the chosen one is filled. */
+.theme {
+  display: flex;
+  margin-left: auto;
+}
+
+.theme button {
+  padding: 0.0625rem 0.5rem;
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--line);
+  border-radius: 0;
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+
+.theme button + button {
+  margin-left: -1px;
+}
+
+.theme button:first-child {
+  border-radius: 0.25rem 0 0 0.25rem;
+}
+
+.theme button:last-child {
+  border-radius: 0 0.25rem 0.25rem 0;
+}
+
+.theme button[aria-pressed="true"] {
+  background: var(--action);
+  color: var(--action-text);
+  border-color: var(--action);
 }
 
 [data-connection="lost"] .top {
@@ -549,16 +570,8 @@ li {
 .count,
 .doubt,
 .untaken {
-  color: var(--ask-line);
+  color: var(--ask-ink);
   font-weight: 600;
-}
-
-@media (prefers-color-scheme: light) {
-  .count,
-  .doubt,
-  .untaken {
-    color: #8a5200;
-  }
 }
 
 .quote {

@@ -1567,3 +1567,17 @@ Deno.test("pairing starts only on this computer's page", () => {
   dispatch(arrived({ ...sample, devices: [] }));
   assert.equal(section(root, "devices"), undefined);
 });
+
+Deno.test("the header's switch shows the chosen colors, and a click chooses", () => {
+  const { root, effects } = open(arrived());
+  const pressed = () =>
+    root.all("button")
+      .filter((b) => b.getAttribute("aria-pressed") === "true")
+      .map(({ text }) => text);
+  const header = root.all("header")[0]!;
+  assert.deepEqual(texts(header.all("button")), ["Auto", "Light", "Dark"]);
+  assert.deepEqual(pressed(), ["Auto"]);
+  button(header, "Dark").fire("click");
+  assert.deepEqual(pressed(), ["Dark"]);
+  assert.deepEqual(effects.at(-1), { type: "theme", theme: "dark" });
+});

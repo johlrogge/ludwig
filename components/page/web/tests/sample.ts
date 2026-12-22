@@ -73,7 +73,7 @@ export const withRuns = (
 export const VERSION = "a";
 
 /** The start of a page without drafts. */
-export const init = initWith(VERSION, NO_DRAFTS);
+export const init = initWith(VERSION, NO_DRAFTS, "auto");
 
 /** The state after the actions, from the start. */
 export const after = (...actions: Action[]): State =>
