@@ -263,9 +263,10 @@ where
 /// As the operator's list has them now.
 fn ssh_hosts(sources: &Sources, repo: &RepoName) -> Vec<String> {
     let known = sources.runs.known.iter().find(|known| known.name == *repo);
-    let ssh = known.and_then(|known| known.listed.as_ref()?.ssh.as_ref());
-    let hosts = ssh.map(|ssh| ssh.hosts.iter().map(ToString::to_string));
-    hosts.into_iter().flatten().collect()
+    let listed = known.and_then(|known| known.listed.as_ref());
+    let keys = listed.into_iter().flat_map(|repo| &repo.ssh);
+    let hosts = keys.flat_map(|ssh| &ssh.hosts);
+    hosts.map(ToString::to_string).collect()
 }
 
 /// `None` for one that is done.

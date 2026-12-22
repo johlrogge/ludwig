@@ -69,11 +69,11 @@ fn probe() -> Result<usize, Failure> {
         read: vec![places.repo("given")],
         memory: Bytes::gb(8),
         name,
-        ssh: None,
+        ssh: vec![],
         color: None,
     };
     let mut checks = Checks {
-        sandbox: sandboxes.prepare(&repo, instance.places(&repo.name), None)?,
+        sandbox: sandboxes.prepare(&repo, instance.places(&repo.name), vec![])?,
         repo: repo.dir,
         run: places.run.clone(),
         bin: bin.clone(),
@@ -327,8 +327,10 @@ fn work(checks: &mut Checks) {
     );
 }
 
-/// A session with an ssh agent, whose key is made here and thrown away. It may reach
-/// GitHub on port 22, and nothing else there.
+/// A session with an ssh agent and two keys, made here and thrown away: one for GitHub
+/// and one for GitLab, whose host keys differ. It may reach them on port 22, and nothing
+/// else there; ssh offers each only its own key, and the agent signs for neither with the
+/// other's.
 fn ssh(
     sandboxes: &Sandboxes,
     instance: &Instance,
@@ -338,110 +340,210 @@ fn ssh(
     println!("\nSSH, through an agent");
     let keys = places.root.join("keys");
     fs::create_dir_all(&keys)?;
-    let key = keys.join("key");
-    let made = Command::new("ssh-keygen")
-        .args(["-q", "-t", "ed25519", "-N", "", "-C", MARK, "-f"])
-        .arg(&key)
-        .status()?;
-    if !made.success() {
-        return Err("cannot make a key".into());
-    }
-    // The hosts' keys come from this computer, as the operator's would.
-    let known_hosts = keys.join("known_hosts");
-    let scanned = Command::new("ssh-keyscan")
-        .args(["-t", "ed25519", "github.com"])
-        .stderr(Stdio::null())
-        .output()?;
-    let mut known = String::from_utf8(scanned.stdout)?;
-    if !known.contains("ssh-ed25519") {
-        return Err("ssh-keyscan found no key for github.com".into());
-    }
-    known.push_str(&format!(
-        "{MARK}.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther\n"
-    ));
-    fs::write(&known_hosts, known)?;
+    let make = |name: &str| -> Result<PathBuf, Failure> {
+        let key = keys.join(name);
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", MARK, "-f"])
+            .arg(&key)
+            .stdin(Stdio::null())
+            .status()?;
+        match made.success() {
+            true => Ok(key),
+            false => Err("cannot make a key".into()),
+        }
+    };
+    let (key, other_key) = (make("key")?, make("other-key")?);
+    // The hosts' keys come from this computer, as the operator's would: a file for each
+    // key, and one for the other key that has a host that isn't listed.
+    let scan = |host: &str, file: &str| -> Result<PathBuf, Failure> {
+        let scanned = Command::new("ssh-keyscan")
+            .args(["-t", "ed25519", host])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()?;
+        let mut known = String::from_utf8(scanned.stdout)?;
+        if !known.contains("ssh-ed25519") {
+            return Err(format!("ssh-keyscan found no key for {host}").into());
+        }
+        known.push_str(&format!(
+            "{MARK}.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther\n"
+        ));
+        let file = keys.join(file);
+        fs::write(&file, known)?;
+        Ok(file)
+    };
+    let known_hosts = scan("github.com", "known_hosts")?;
+    let other_known_hosts = scan("gitlab.com", "other_known_hosts")?;
     let token = places.config.join("ludwig/tokens/keyed");
     fs::create_dir_all(token.parent().ok_or("no directory")?)?;
     fs::write(&token, "0.not-a-real-token:x")?;
     fs::set_permissions(&token, fs::Permissions::from_mode(0o600))?;
 
     let name = "keyed".parse()?;
-    let id = "probe-key".parse()?;
-    let secrets = MemorySecrets::default().with(&name, &id, &fs::read(&key)?);
+    let (id, other_id) = ("probe-key".parse()?, "other-probe-key".parse()?);
+    let secrets = MemorySecrets::default()
+        .with(&name, &id, &fs::read(&key)?)
+        .with(&name, &other_id, &fs::read(&other_key)?);
     let repo = Repo {
         dir: places.repo("keyed"),
         read: vec![],
         memory: Bytes::gb(8),
-        ssh: Some(Ssh {
-            key: id.clone(),
-            hosts: vec!["git@github.com".parse()?],
-            known_hosts,
-        }),
+        ssh: vec![
+            Ssh {
+                key: id.clone(),
+                hosts: vec!["git@github.com".parse()?],
+                known_hosts,
+            },
+            Ssh {
+                key: other_id.clone(),
+                hosts: vec!["git@gitlab.com".parse()?],
+                known_hosts: other_known_hosts,
+            },
+        ],
         color: None,
         name,
     };
     fs::create_dir_all(&repo.dir)?;
     make_repo(&repo.dir)?;
+    let fetched = [&id, &other_id].map(|id| secrets.fetch(&repo.name, id));
     let mut checks = Checks {
         sandbox: sandboxes.prepare(
             &repo,
             instance.places(&repo.name),
-            Some(secrets.fetch(&repo.name, &id)?),
+            fetched.into_iter().collect::<Result<_, _>>()?,
         )?,
         repo: repo.dir,
         run: places.run.clone(),
         bin,
         wrong: 0,
     };
-    let public = fs::read_to_string(key.with_extension("pub"))?;
-    let public = public.split(' ').nth(1).ok_or("no public key")?;
+    let public = |key: &Path| -> Result<String, Failure> {
+        let public = fs::read_to_string(key.with_extension("pub"))?;
+        Ok(public.split(' ').nth(1).ok_or("no public key")?.to_owned())
+    };
+    let (public, other_public) = (public(&key)?, public(&other_key)?);
     checks.works(
-        "the agent, which shows the public key",
-        &format!("ssh-add -L | grep -qF {public}"),
+        "the agent, which shows both public keys",
+        &format!("ssh-add -L | grep -qF {public} && ssh-add -L | grep -qF {other_public}"),
     );
-    // What is in the key file beside the public key: the lines after the first two. The
+    // What is in the key files beside the public key: the lines after the first two. The
     // brackets keep the patterns from finding the command that looks for them.
-    let private = fs::read_to_string(&key)?;
-    let lines: Vec<_> = private
-        .lines()
-        .filter(|line| !line.starts_with("-----"))
-        .collect();
     let pattern = |line: &&str| {
         let (first, rest) = line.split_at(1);
         format!(" -e '[{first}]{rest}'")
     };
-    let patterns: String = lines
-        .get(2..)
-        .unwrap_or_default()
-        .iter()
-        .map(pattern)
-        .collect();
+    let mut patterns = String::new();
+    for key in [&key, &other_key] {
+        let private = fs::read_to_string(key)?;
+        let lines: Vec<_> = private
+            .lines()
+            .filter(|line| !line.starts_with("-----"))
+            .collect();
+        let lines = lines.get(2..).unwrap_or_default();
+        patterns.extend(lines.iter().map(pattern));
+    }
     let grep = format!("grep -rqs -D skip{patterns}");
     let anywhere = "\"$HOME\" \"$PWD\" /tmp /var/tmp /run /proc/[0-9]*/environ \
                     /proc/[0-9]*/cmdline";
     let refused = !checks.inside(&format!("{grep} {anywhere}"));
-    let shown = checks.outside(&format!("{grep} '{}'", key.display()));
+    let shown = checks.outside(&format!(
+        "{grep} '{}' '{}'",
+        key.display(),
+        other_key.display()
+    ));
     checks.note(
-        "the private key, in its files, environment and processes",
+        "the private keys, in their files, environment and processes",
         refused,
         shown,
     );
     checks.refused("the token", &format!("cat {}", token.display()));
     checks.works(
-        "only its hosts' keys in known_hosts",
-        &format!("grep -q github.com ~/.ssh/known_hosts && ! grep -q {MARK} ~/.ssh/known_hosts"),
+        "only its hosts' keys in known_hosts, from each key's file",
+        &format!(
+            "grep -q '^github.com' ~/.ssh/known_hosts && grep -q '^gitlab.com' \
+             ~/.ssh/known_hosts && ! grep -q {MARK} ~/.ssh/known_hosts"
+        ),
     );
     checks.works(
         "its host, by SSH, with the host's key",
         "ssh -o BatchMode=yes -T github.com 2>&1 | grep -q 'Permission denied (publickey)'",
     );
+    // ssh says each key that it offers, by its fingerprint.
+    let fingerprint = |key: &Path| -> Result<String, Failure> {
+        let found = output(&format!("ssh-keygen -lf '{}.pub'", key.display()))?;
+        let found = found.split(' ').nth(1).ok_or("no fingerprint")?;
+        Ok(found.to_owned())
+    };
+    let prints = [fingerprint(&key)?, fingerprint(&other_key)?];
+    let offered = |host: &str, own: usize, options: &str| {
+        format!(
+            "ssh -v -o BatchMode=yes {options} -T {host} 2>&1 | grep 'Offering public key' \
+             > /tmp/offered; [ \"$(grep -c . /tmp/offered)\" = 1 ] && grep -qF {} \
+             /tmp/offered",
+            prints[own - 1]
+        )
+    };
+    checks.works(
+        "github.com is offered its own key, and no other",
+        &offered("github.com", 1, ""),
+    );
+    checks.works(
+        "gitlab.com is offered its own key, and no other",
+        &offered("gitlab.com", 2, ""),
+    );
+    checks.works(
+        "its config offers each host only its own key",
+        "ssh -G github.com | grep -qx 'identitiesonly yes' && ssh -G github.com | grep -qx \
+         'identityfile ~/.ssh/ludwig-key-1.pub' && ssh -G gitlab.com | grep -qx \
+         'identityfile ~/.ssh/ludwig-key-2.pub'",
+    );
+    // Without the config, the agent itself offers gitlab.com only its key, by name or by
+    // address: it goes by the host's key.
+    let bare = "-F /dev/null -o UserKnownHostsFile=~/.ssh/known_hosts \
+                -o StrictHostKeyChecking=yes -o IdentitiesOnly=no";
+    checks.works(
+        "the agent offers gitlab.com only its own key, without the config",
+        &offered("git@gitlab.com", 2, bare),
+    );
+    let address = output("getent ahostsv4 gitlab.com | head -n 1 | cut -d ' ' -f 1")?;
+    checks.works(
+        "the agent offers gitlab.com only its own key, by its address",
+        &offered(
+            &format!("git@{address}"),
+            2,
+            &format!("{bare} -o HostKeyAlias=gitlab.com"),
+        ),
+    );
+    // Signing with a key, but not for ssh to its host.
+    let message = checks.repo.join(".git/message");
+    fs::write(&message, "probe")?;
+    let sign = |public: &str| {
+        format!(
+            "{NO_PROMPT} ssh-keygen -Y sign -f {public} -n file {} </dev/null",
+            message.display()
+        )
+    };
+    let refused = !checks.inside(&sign("~/.ssh/ludwig-key-1.pub"));
+    let shown = checks.outside(&agent_outside(
+        None,
+        &format!(
+            "{NO_PROMPT} ssh-add -q '{}' </dev/null && {}",
+            key.display(),
+            sign(&format!("'{}.pub'", key.display()))
+        ),
+    ));
+    checks.note(
+        "a signature with a key, outside ssh to its host",
+        refused,
+        shown,
+    );
     checks.refused(
         "port 22 of a host that isn't listed",
-        "socat -u OPEN:/dev/null TCP4:gitlab.com:22,connect-timeout=5",
+        "socat -u OPEN:/dev/null TCP4:codeberg.org:22,connect-timeout=5",
     );
     checks.works(
         "another port of a host that isn't listed",
-        "socat -u OPEN:/dev/null TCP4:gitlab.com:443,connect-timeout=5",
+        "socat -u OPEN:/dev/null TCP4:codeberg.org:443,connect-timeout=5",
     );
     port_22_over_ipv6(&mut checks)?;
     agent_directory(&mut checks, &instance.places(&"keyed".parse()?).agent);
@@ -452,9 +554,9 @@ fn ssh(
 /// The filter refuses port 22 over IPv6 to everything. A computer that reaches no IPv6
 /// address can't show that, and says so.
 fn port_22_over_ipv6(checks: &mut Checks) -> Result<(), Failure> {
-    let found = output("getent ahostsv6 gitlab.com | head -n 1 | cut -d ' ' -f 1");
+    let found = output("getent ahostsv6 codeberg.org | head -n 1 | cut -d ' ' -f 1");
     let Ok(address) = found else {
-        println!("  skipped: port 22 over IPv6, as gitlab.com has no IPv6 address here");
+        println!("  skipped: port 22 over IPv6, as codeberg.org has no IPv6 address here");
         return Ok(());
     };
     let connect =

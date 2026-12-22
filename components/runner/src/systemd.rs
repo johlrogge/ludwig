@@ -208,12 +208,13 @@ impl Units for SystemdUnits {
             let dir = repo.dir.display();
             return Err(UnitsError(format!("there is no directory {dir}")));
         }
-        // Before anything is made: without it the session would be of no use.
-        let key = repo
-            .ssh
-            .as_ref()
-            .map(|ssh| self.secrets.fetch(&repo.name, &ssh.key));
-        let key = key.transpose().map_err(|e| UnitsError(e.to_string()))?;
+        // Before anything is made: without them the session would be of no use. Each by
+        // its number in repos.json, as an id isn't shown.
+        let keys = repo.ssh.iter().zip(1..).map(|(ssh, number)| {
+            let fetched = self.secrets.fetch(&repo.name, &ssh.key);
+            fetched.map_err(|e| UnitsError(format!("ssh key {number} in repos.json: {e}")))
+        });
+        let keys = keys.collect::<Result<Vec<_>, _>>()?;
         let dtach = self.programs.dtach.path()?;
         self.programs.systemd_run.path()?;
         let kickoff = repo.dir.join("KICKOFF.md").exists();
@@ -223,7 +224,7 @@ impl Units for SystemdUnits {
         self.prepare(&repo.name, dtach)
             .map_err(|e| UnitsError(format!("cannot prepare {terminals}: {e}")))?;
         let places = self.instance.places(&repo.name);
-        let sandbox = self.sandboxes.prepare(repo, places, key);
+        let sandbox = self.sandboxes.prepare(repo, places, keys);
         let sandbox = sandbox.map_err(|e| UnitsError(e.to_string()))?;
         let claude = claude(conversation, kickoff, sandbox.told());
         let mut session = ["/bin/sh", "-c", SESSION].map(OsString::from).to_vec();
@@ -464,7 +465,7 @@ mod tests {
             dir: dir.into(),
             read: vec![],
             memory: Bytes::gb(16),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let session = session.iter().map(OsString::from).collect();
@@ -681,7 +682,7 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
             dir: dir.into(),
             read: vec![],
             memory: Bytes::gb(8),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let start = |root: &Path, dir| {
@@ -689,15 +690,16 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
             error.unwrap_err().to_string()
         };
         let keyed = Repo {
-            ssh: Some(repos::Ssh {
+            ssh: vec![repos::Ssh {
                 key: "be8e0ad8".parse().unwrap(),
                 hosts: vec!["admin@stage.local".parse().unwrap()],
                 known_hosts: "/k".into(),
-            }),
+            }],
             ..repo("/")
         };
         let error = units(root.path()).start(&keyed, Conversation::New);
-        let expected = "Secrets Manager did not give the secret of utsikt: it has no such secret";
+        let expected = "ssh key 1 in repos.json: Secrets Manager did not give the secret of \
+                        utsikt: it has no such secret";
         assert_eq!(error.unwrap_err().to_string(), expected);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
         let deep = PathBuf::from("/x").join("d".repeat(107));

@@ -594,7 +594,7 @@ mod tests {
             dir: "/projects/utsikt".into(),
             read: vec![],
             memory: Bytes::gb(8),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let hub = Hub::open(
@@ -782,7 +782,7 @@ mod tests {
             dir: "/projects/utsikt".into(),
             read: vec![],
             memory: Bytes::gb(8),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let (go_on, wait) = channel();
