@@ -79,6 +79,9 @@ pub struct Issue {
     pub body: String,
     /// What it waits for, as `needs:` lists it; empty without one.
     pub needs: Vec<Need>,
+    /// The full name of the goal it works towards, as `goal:` gives it, such as
+    /// `spec::Right`; whether the repo has that goal is not told here.
+    pub goal: Option<String>,
 }
 
 /// An issue that another one waits for: of the same repo, or of the repo named.
@@ -103,6 +106,18 @@ pub const MOST_NEEDS: usize = 32;
 
 /// The longest repo name, in bytes, that a need may give.
 pub const LONGEST_REPO: usize = 64;
+
+/// The longest goal name, in bytes, that `goal:` may give.
+pub const LONGEST_GOAL: usize = 256;
+
+/// A goal's full name: one word of at most [`LONGEST_GOAL`] bytes, nothing in it that
+/// hides or moves the cursor.
+fn goal(value: &str) -> Result<String, Problem> {
+    let hides = |c: char| c.is_control() || is_format(c) || c.is_whitespace();
+    let fits = !value.is_empty() && value.len() <= LONGEST_GOAL && !value.contains(hides);
+    fits.then(|| value.to_owned())
+        .ok_or_else(|| Problem::BadGoal(value.to_owned()))
+}
 
 /// `12` or `ludwig#30`.
 impl FromStr for Need {
@@ -186,6 +201,11 @@ pub enum Problem {
     BadNeed(String),
     #[error("`needs:` lists {0} twice")]
     NeededTwice(String),
+    #[error(
+        "`goal:` must be one goal's full name, such as spec::Right, of at most \
+         {LONGEST_GOAL} bytes, not `{0}`"
+    )]
+    BadGoal(String),
     #[error("`needs:` lists more than {MOST_NEEDS} issues")]
     TooManyNeeds,
     #[error("the front matter gives `{0}` twice")]
@@ -229,6 +249,7 @@ fn parse(file_name: &str, text: &str) -> Result<Issue, Problem> {
         None => Vec::new(),
         Some(list) => needs(list)?,
     };
+    let goal = value_of(front_matter, "goal:").map(goal).transpose()?;
     let (title, body) = title_and_body(body).ok_or(Problem::NoTitle)?;
     Ok(Issue {
         number,
@@ -236,6 +257,7 @@ fn parse(file_name: &str, text: &str) -> Result<Issue, Problem> {
         title: title.to_owned(),
         body: body.to_owned(),
         needs,
+        goal,
     })
 }
 
@@ -336,6 +358,7 @@ mod tests {
                     title: "Kick bike bus".into(),
                     body: "Text.".into(),
                     needs: vec![],
+                    goal: None,
                 },
                 Issue {
                     number: IssueNumber(3),
@@ -343,6 +366,7 @@ mod tests {
                     title: "Hooks".into(),
                     body: String::new(),
                     needs: vec![],
+                    goal: None,
                 },
             ]
         );
@@ -475,6 +499,37 @@ mod tests {
         assert_eq!(needs(&list(most + 1)), Err(Problem::TooManyNeeds));
         let huge = format!("[{}]", ",".repeat(100_000));
         assert_eq!(needs(&huge), Err(Problem::TooManyNeeds));
+    }
+
+    fn goal(value: &str) -> Result<Option<String>, Problem> {
+        let text = format!("---\nstatus: open\n{value}---\n# T\n");
+        let issues = parse_all([("0001-a.md", text)]).map_err(|e| e.problem)?;
+        Ok(issues[0].goal.clone())
+    }
+
+    #[test]
+    fn goal_names_the_goal_it_works_towards() {
+        assert_eq!(goal("goal: spec::Right \n"), Ok(Some("spec::Right".into())));
+        assert_eq!(goal(""), Ok(None));
+        let longest = "g".repeat(LONGEST_GOAL);
+        assert_eq!(
+            goal(&format!("goal: {longest}\n")),
+            Ok(Some(longest.clone()))
+        );
+        for bad in [
+            "",
+            "spec::A spec::B",
+            "a\u{202e}b",
+            "a\u{7}b",
+            &format!("{longest}g"),
+        ] {
+            let value = format!("goal: {bad}\n");
+            assert_eq!(goal(&value), Err(Problem::BadGoal(bad.into())), "{bad:?}");
+        }
+        assert_eq!(
+            goal("goal: a\ngoal: b\n"),
+            Err(Problem::RepeatedKey("goal".into()))
+        );
     }
 
     #[test]
