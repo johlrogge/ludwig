@@ -33,7 +33,7 @@ impl Sandboxed {
             dir: "/projects/utsikt".into(),
             read: vec![],
             memory: Bytes::gb(8),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let sessions = MemorySessions::default();
