@@ -14,6 +14,7 @@ export const question = (id: number): Item => ({
   text: `Question ${id}`,
   files: [],
   issue: null,
+  options: [],
 });
 
 /** The sample with these items, and no messages, managed repos or decks. */

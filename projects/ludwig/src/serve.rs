@@ -5,7 +5,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use bus::{Door, MessageId, RepoName, Speaker};
+use bus::{Ask, Door, MessageId, Options, Refusal, RepoName, Speaker};
 use chrono::{Local, Utc};
 use fact_log::FileLog;
 use file_store::{DirStorage, FileStore};
@@ -274,9 +274,17 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
             text,
             files,
             issue,
+            options,
         } => {
             let to_repo = to.is_some();
-            sent(hub, to_repo, hub.ask(speaker, to, text, files, issue)?)
+            let options = Options::new(options).map_err(Refusal::from)?;
+            let ask = Ask {
+                to,
+                text,
+                issue,
+                options,
+            };
+            sent(hub, to_repo, hub.ask(speaker, ask, files)?)
         }
         Request::Show { text, files, issue } => {
             Reply::Posted(hub.show(speaker, text, files, issue)?)
@@ -388,6 +396,7 @@ mod tests {
             text: "Merge?".into(),
             files: vec![],
             issue: Some("13".parse().unwrap()),
+            options: vec!["Yes".into()],
         };
         let show = |contents: Vec<u8>| Request::Show {
             text: String::new(),
@@ -424,6 +433,22 @@ mod tests {
             send(show(vec![b'a'; LIMIT + 1])),
             refused("the files of one message may be at most 5 MB together")
         );
+        let offering = |options: &[&str]| Request::Ask {
+            to: None,
+            text: "Merge?".into(),
+            files: vec![],
+            issue: None,
+            options: options.iter().map(|&o| o.to_owned()).collect(),
+        };
+        assert_eq!(
+            send(offering(&["Yes", "No\nor yes"])),
+            refused("the option \"No\\nor yes\" is more than one line")
+        );
+        assert_eq!(
+            send(offering(&["1", "2", "3", "4", "5", "6", "7"])),
+            refused("7 options are too many: a question offers at most 6")
+        );
+        assert_eq!(hub.subscribe().unwrap().borrow().bus.waiting.len(), 1);
 
         let blocked = |reason: &str| Request::Blocked {
             reason: reason.into(),
@@ -477,6 +502,7 @@ mod tests {
             text: "Which port?".into(),
             files: vec![],
             issue: None,
+            options: vec![],
         };
         let known_repos = vec![a.repo.clone()];
         assert_eq!(
@@ -740,7 +766,7 @@ mod tests {
             });
             let start = || client().start(sender.repo.clone(), Conversation::New);
             let (one, two) = (scope.spawn(start), scope.spawn(start));
-            let ask = client().ask(sender.clone(), None, "Merge?".into(), vec![], None);
+            let ask = client().ask(sender.clone(), Ask::new(None, "Merge?"), vec![]);
             let question = ask.unwrap().id;
             let open = Answer::Open { later: false };
             assert_eq!(client().answer_to(sender.clone(), question).unwrap(), open);

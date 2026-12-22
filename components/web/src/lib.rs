@@ -257,6 +257,7 @@ fn status_of(error: &HubError) -> StatusCode {
         HubError::Refused(refusal) => match refusal {
             Refusal::EmptyText
             | Refusal::NoFiles(_)
+            | Refusal::BadOptions(_)
             | Refusal::NotADocument(_)
             | Refusal::NotAQuestion(_)
             | Refusal::OwnMessage(_)

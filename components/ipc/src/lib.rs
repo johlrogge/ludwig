@@ -58,6 +58,10 @@ pub enum Request {
         files: Vec<File>,
         #[serde(default)]
         issue: Option<IssueNumber>,
+        /// The answers it offers; the daemon checks them. A command from before options
+        /// sends none.
+        #[serde(default)]
+        options: Vec<String>,
     },
     Show {
         text: String,
@@ -158,6 +162,7 @@ pub enum RunNow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bus::Ask;
     use std::sync::mpsc;
     use std::thread;
     use std::time::Duration;
@@ -205,6 +210,9 @@ mod tests {
     fn answered(request: Request) -> Reply {
         match request {
             Request::Say { text, issue, .. } => Reply::Refused(format!("no: {text} {issue:?}")),
+            Request::Ask { options, .. } if !options.is_empty() => {
+                Reply::Refused(format!("no: {options:?}"))
+            }
             Request::Ask { to: None, .. } => Reply::Posted("7".parse().unwrap()),
             Request::Ask { to: Some(to), .. } => Reply::Sent(Sent {
                 id: "8".parse().unwrap(),
@@ -252,7 +260,7 @@ mod tests {
         with_server("inproc://typed", |client| {
             assert_eq!(
                 client
-                    .ask(sender(), None, "?".into(), vec![], None)
+                    .ask(sender(), Ask::new(None, "?"), vec![])
                     .unwrap()
                     .id,
                 id("7")
@@ -270,7 +278,7 @@ mod tests {
             assert_eq!(refused.to_string(), "no: hello Some(IssueNumber(13))");
 
             let repo = || sender().repo;
-            let sent = client.ask(sender(), Some(repo()), "?".into(), vec![], None);
+            let sent = client.ask(sender(), Ask::new(Some(repo()), "?"), vec![]);
             let known_repos = vec![repo()];
             assert_eq!(
                 sent.unwrap(),
@@ -279,6 +287,13 @@ mod tests {
                     known_repos
                 }
             );
+            let options = ["Yes", "No"].map(str::to_owned).into();
+            let ask = Ask {
+                options: bus::Options::new(options).unwrap(),
+                ..Ask::new(None, "?")
+            };
+            let refused = client.ask(sender(), ask, vec![]).unwrap_err();
+            assert_eq!(refused.to_string(), r#"no: ["Yes", "No"]"#);
             client.arrive(sender()).unwrap();
             let refused = client
                 .blocked(sender(), "No network".into(), issue)
@@ -323,7 +338,7 @@ mod tests {
                 .exchange(Duration::from_secs(5), b"nonsense")
                 .unwrap();
             assert!(matches!(reply, Reply::Refused(_)), "{reply:?}");
-            assert!(client.ask(sender(), None, "?".into(), vec![], None).is_ok());
+            assert!(client.ask(sender(), Ask::new(None, "?"), vec![]).is_ok());
         });
     }
 
@@ -356,7 +371,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_from_before_issues_still_reads() {
+    fn a_request_from_before_issues_and_options_still_reads() {
         let who = r#"{"id":"a","dir":"/projects/a","repo":"a"}"#;
         for (old, read) in [
             (
@@ -374,6 +389,7 @@ mod tests {
                     text: "?".into(),
                     files: vec![],
                     issue: None,
+                    options: vec![],
                 },
             ),
             (
@@ -445,7 +461,7 @@ mod tests {
             server.run(|_, responder| responder.reply(&open))
         });
         let client = Client::new("inproc://wrong-kind");
-        let result = client.ask(sender(), None, "?".into(), vec![], None);
+        let result = client.ask(sender(), Ask::new(None, "?"), vec![]);
         assert!(matches!(result, Err(ClientError::Unexpected(_))));
         stop.stop();
         serving.join().unwrap().unwrap();
@@ -489,7 +505,7 @@ mod tests {
             with_server(address, |client| {
                 let second = Server::listen(address);
                 assert!(matches!(second, Err(ServerError::InUse(_))));
-                assert!(client.ask(sender(), None, "?".into(), vec![], None).is_ok());
+                assert!(client.ask(sender(), Ask::new(None, "?"), vec![]).is_ok());
             });
         }
     }
@@ -502,7 +518,7 @@ mod tests {
         assert!(path.exists());
 
         with_server(&format!("ipc://{}", path.display()), |client| {
-            assert!(client.ask(sender(), None, "?".into(), vec![], None).is_ok());
+            assert!(client.ask(sender(), Ask::new(None, "?"), vec![]).is_ok());
         });
         assert!(!path.exists());
     }

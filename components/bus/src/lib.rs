@@ -6,6 +6,7 @@
 mod blocks;
 mod door;
 mod fact;
+mod options;
 mod repo;
 mod repo_messages;
 pub mod text;
@@ -25,6 +26,7 @@ pub use door::{Door, Speaker};
 pub use fact::{
     EmptySessionId, Fact, Files, MessageId, NoFiles, Sender, SessionId, Source, Subject, Value,
 };
+pub use options::{Ask, BadOptions, LONGEST_OPTION, MOST_OPTIONS, Options};
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
 pub use repo_messages::{Incoming, Wants};
@@ -38,6 +40,8 @@ pub enum Refusal {
     EmptyText,
     #[error(transparent)]
     NoFiles(#[from] NoFiles),
+    #[error(transparent)]
+    BadOptions(#[from] BadOptions),
     #[error("there is no question or document {0}")]
     UnknownItem(MessageId),
     #[error("{0} is already closed")]
@@ -158,6 +162,7 @@ enum Kind {
     Question {
         files: Vec<Attachment>,
         state: State<String>,
+        options: Options,
     },
     Document {
         files: Files,
@@ -217,6 +222,14 @@ impl Kind {
             Self::Status => None,
             Self::Question { state, .. } => Some(state.as_ref().map(|r| Some(r.as_str()))),
             Self::Document { state, .. } => Some(state.as_ref().map(Option::as_deref)),
+        }
+    }
+
+    /// The answers a question offers; anything else offers none.
+    fn options(&self) -> &[String] {
+        match self {
+            Self::Question { options, .. } => options.as_slice(),
+            Self::Status | Self::Document { .. } => &[],
         }
     }
 
@@ -297,9 +310,14 @@ impl Bus {
                 files,
                 to: None,
                 issue,
+                options,
             } => {
                 let state = State::NEW;
-                let kind = Kind::Question { files, state };
+                let kind = Kind::Question {
+                    files,
+                    state,
+                    options,
+                };
                 let message = message(session, repo, text, kind, issue);
                 self.messages.insert(id, message);
             }
@@ -320,6 +338,8 @@ impl Bus {
                 files,
                 to: Some(to),
                 issue,
+                // A repo answers as it likes; only the page offers them.
+                options: _,
             } => {
                 if let Some(from) = author(session, repo, proven, true) {
                     let message = RepoMessage::new(from, to, at, text, issue);
@@ -440,17 +460,20 @@ impl Bus {
         }))
     }
 
-    /// The facts that record a question, and its id. It is for the operator unless `to`
-    /// names a repo.
+    /// The facts that record a question, and its id.
     pub fn ask(
         &self,
         speaker: &Speaker,
-        to: Option<RepoName>,
-        text: String,
+        ask: Ask,
         files: Vec<Attachment>,
-        issue: Option<IssueNumber>,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
+        let Ask {
+            to,
+            text,
+            issue,
+            options,
+        } = ask;
         let text = not_empty(text)?;
         Ok(self.message(speaker, now, |id| Value::Question {
             id,
@@ -458,6 +481,7 @@ impl Bus {
             files,
             to,
             issue,
+            options,
         }))
     }
 
@@ -791,14 +815,7 @@ mod tests {
         }
 
         fn asked(&mut self, session: &str, text: &str, minute: u32) -> MessageId {
-            self.sent(self.ask(
-                &sender(session),
-                None,
-                text.into(),
-                vec![],
-                None,
-                at(minute),
-            ))
+            self.sent(self.ask(&sender(session), Ask::new(None, text), vec![], at(minute)))
         }
 
         fn said(&mut self, session: &str, text: &str, minute: u32) -> MessageId {
@@ -895,7 +912,7 @@ mod tests {
             Err(Refusal::EmptyText)
         );
         assert_eq!(
-            bus.ask(&a, None, "\t".into(), vec![], None, at(1)),
+            bus.ask(&a, Ask::new(None, "\t"), vec![], at(1)),
             Err(Refusal::EmptyText)
         );
         assert_eq!(
@@ -936,7 +953,7 @@ mod tests {
     fn files_are_found_by_their_place() {
         let mut bus = Bus::default();
         let files = vec![attachment("one"), attachment("two")];
-        let id = bus.sent(bus.ask(&sender("a"), None, "Which?".into(), files, None, at(0)));
+        let id = bus.sent(bus.ask(&sender("a"), Ask::new(None, "Which?"), files, at(0)));
         assert_eq!(bus.file(id, 1), Ok(&attachment("two")));
         assert_eq!(bus.file(id, 2), Err(Refusal::UnknownFile(id)));
     }

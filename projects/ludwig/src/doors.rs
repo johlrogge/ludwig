@@ -103,7 +103,7 @@ impl Drop for OpenDoor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bus::{Sender, Source};
+    use bus::{Ask, Sender, Source};
     use chrono::{DateTime, Utc};
     use fact_log::{Log, MemoryLog};
     use file_store::{FileStore, MemoryStorage};
@@ -208,15 +208,9 @@ mod tests {
             name: "plan.md".into(),
             contents: b"plan".into(),
         };
-        let ask = hub.ask(
-            &ludwig,
-            Some(name("mdma")),
-            "Which?".into(),
-            vec![file],
-            None,
-        );
+        let ask = hub.ask(&ludwig, Ask::new(Some(name("mdma")), "Which?"), vec![file]);
         let id = ask.unwrap();
-        let answered = hub.ask(&ludwig, Some(name("mdma")), "And?".into(), vec![], None);
+        let answered = hub.ask(&ludwig, Ask::new(Some(name("mdma")), "And?"), vec![]);
         let answered = answered.unwrap();
         hub.reply_from(&mdma, answered, "80".into()).unwrap();
         let before = log.read().unwrap();
@@ -234,7 +228,7 @@ mod tests {
                 client.say(who(), None, "Hi".into(), None).map(drop),
                 client.blocked(who(), "Stuck".into(), None),
                 client.unblocked(who(), None).map(drop),
-                client.ask(who(), None, "?".into(), vec![], None).map(drop),
+                client.ask(who(), Ask::new(None, "?"), vec![]).map(drop),
                 client.arrive(who()),
                 client.next_message(who()).map(drop),
                 client.unanswered(who()).map(drop),

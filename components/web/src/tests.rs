@@ -2,7 +2,7 @@ use super::*;
 use attachment::{ContentHash, File};
 use axum::body::{Body, BodyDataStream, to_bytes};
 use axum::http::request::Builder;
-use bus::{Answer, Bus, Door, Fact, Sender, Speaker};
+use bus::{Answer, Ask, Bus, Door, Fact, Sender, Speaker};
 use chrono::{DateTime, Utc};
 use fact_log::{Log, LogError, MemoryLog};
 use file_store::{FileStore, MemoryStorage, Storage};
@@ -78,7 +78,7 @@ fn managing() -> (Hub, MemoryUnits) {
 /// A hub with one open question, number 1.
 fn asked() -> Hub {
     let hub = open(MemoryLog::default(), MemoryStorage::default());
-    hub.ask(&sender(), None, "Merge?".into(), vec![], None)
+    hub.ask(&sender(), Ask::new(None, "Merge?"), vec![])
         .unwrap();
     hub
 }
@@ -87,7 +87,7 @@ fn asked() -> Hub {
 /// and a picture.
 fn shown(files: MemoryStorage) -> Hub {
     let hub = open(MemoryLog::default(), files);
-    hub.ask(&sender(), None, "Merge?".into(), vec![], None)
+    hub.ask(&sender(), Ask::new(None, "Merge?"), vec![])
         .unwrap();
     let files = [("a.html", HTML), ("b.png", PNG)].map(|(name, contents)| File {
         name: name.into(),
@@ -298,7 +298,7 @@ async fn the_operator_writes_to_a_repo() {
 async fn the_operator_answers_a_repos_question_once() {
     let hub = asked();
     let to = Some("utsikt".parse().unwrap());
-    hub.ask(&sender(), to, "Which port?".into(), vec![], None)
+    hub.ask(&sender(), Ask::new(to, "Which port?"), vec![])
         .unwrap();
     for status in [StatusCode::NO_CONTENT, StatusCode::CONFLICT] {
         let response = send(&hub, post("/replies"), r#"{"item":2,"text":"80"}"#).await;
@@ -391,7 +391,7 @@ async fn a_failed_write_is_an_error() {
     }
     let log = MemoryLog::default();
     let hub = open(log.clone(), MemoryStorage::default());
-    hub.ask(&sender(), None, "Merge?".into(), vec![], None)
+    hub.ask(&sender(), Ask::new(None, "Merge?"), vec![])
         .unwrap();
     let hub = open(FullLog(log), MemoryStorage::default());
     let response = send(&hub, post("/replies"), r#"{"item":1,"text":"Yes"}"#).await;

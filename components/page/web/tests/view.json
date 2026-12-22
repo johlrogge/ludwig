@@ -14,7 +14,11 @@
         }
       ],
       "proven": true,
-      "issue": 13
+      "issue": 13,
+      "options": [
+        "Yes",
+        "Not yet"
+      ]
     },
     {
       "kind": "document",
@@ -30,7 +34,8 @@
         }
       ],
       "proven": true,
-      "issue": null
+      "issue": null,
+      "options": []
     }
   ],
   "later": [
@@ -42,7 +47,8 @@
       "text": "Which port?",
       "files": [],
       "proven": false,
-      "issue": null
+      "issue": null,
+      "options": []
     }
   ],
   "sessions": [

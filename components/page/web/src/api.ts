@@ -164,6 +164,12 @@ export interface Item {
   readonly files: readonly FileLink[];
   /** An issue of the repo it comes from, or null. */
   readonly issue: number | null;
+  /**
+   * The answers a question offers, in the order given: each one line of at most 80
+   * characters, at most 6, as the session wrote them; text, never markup. Each is a button
+   * whose answer is exactly its text. Empty for a document and for most questions.
+   */
+  readonly options: readonly string[];
 }
 
 /** A file as it was when it was sent. */
