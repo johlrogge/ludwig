@@ -174,24 +174,42 @@ fn object(line: &str) -> Result<serde_json::Map<String, Value>, String> {
 /// What the header of a `<target>.findings` record says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
+    /// Its `crate` line: the crate's name and version, as `thermostat 0.1.0`.
+    pub krate: Option<String>,
+    /// Its `target` line: the spec target that it is the record of.
+    pub target: String,
     /// Its `source` line's fingerprint, if it has one.
     pub source: Option<String>,
 }
 
-/// The header of a findings record, version 1: the lines up to the first blank one.
-pub fn parse_record(text: &str) -> Result<Record, String> {
-    let mut header = text.lines().take_while(|line| !line.trim().is_empty());
-    let first = header.next().unwrap_or_default();
-    let version = first.strip_prefix("mikado-test findings ");
-    match version {
+/// The header of the findings record of `target`, version 1: the lines up to the first
+/// blank one. A record of another target is refused, as mikado-test refuses it (its
+/// ADR-026): it was copied or renamed, and doesn't tell of this target's run.
+pub fn parse_record(text: &str, target: &str) -> Result<Record, String> {
+    let header: Vec<_> = text
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .collect();
+    let first = header.first().copied().unwrap_or_default();
+    match first.strip_prefix("mikado-test findings ") {
         Some("1") => {}
-        Some(other) => return Err(format!("unknown version {other}: Ludwig reads 1")),
+        Some(other) => return Err(format!("line 1: unknown version {other}: Ludwig reads 1")),
         None => return Err("not a record of mikado-test findings".into()),
     }
-    let source = header.find_map(|line| line.strip_prefix("source "));
-    let source = source.map(str::trim).filter(|source| !source.is_empty());
+    let value = |key: &str| {
+        let value = header.iter().find_map(|line| line.strip_prefix(key));
+        let value = value.map(str::trim).filter(|value| !value.is_empty());
+        value.map(str::to_owned)
+    };
+    let of = value("target ").ok_or("the record names no target")?;
+    if of != target {
+        let error = format!("the record is of target `{of}`, not `{target}`");
+        return Err(error);
+    }
     Ok(Record {
-        source: source.map(str::to_owned),
+        krate: value("crate "),
+        target: of,
+        source: value("source "),
     })
 }
 
@@ -287,20 +305,38 @@ mod tests {
     const RECORD: &str = "mikado-test findings 1\ncrate thermostat 0.1.0\nsource 0123456789abcdef\ntarget spec\ntier quick\n\npassing  example  spec::livable\n";
 
     #[test]
-    fn a_records_source_comes_from_its_header() {
-        let record = parse_record(RECORD).unwrap();
-        assert_eq!(record.source.as_deref(), Some("0123456789abcdef"));
+    fn a_records_header_is_read() {
+        let record = parse_record(RECORD, "spec").unwrap();
+        let want = Record {
+            krate: Some("thermostat 0.1.0".into()),
+            target: "spec".into(),
+            source: Some("0123456789abcdef".into()),
+        };
+        assert_eq!(record, want);
         let without = RECORD.replace("source 0123456789abcdef\n", "");
-        assert_eq!(parse_record(&without).unwrap().source, None);
+        assert_eq!(parse_record(&without, "spec").unwrap().source, None);
         let below = format!("{without}source 0123\n");
-        assert_eq!(parse_record(&below).unwrap().source, None);
+        assert_eq!(parse_record(&below, "spec").unwrap().source, None);
         assert_eq!(
-            parse_record(&RECORD.replace("findings 1", "findings 2")),
-            Err("unknown version 2: Ludwig reads 1".into())
+            parse_record(&RECORD.replace("findings 1", "findings 2"), "spec"),
+            Err("line 1: unknown version 2: Ludwig reads 1".into())
         );
         assert_eq!(
-            parse_record("passing  example  spec::livable\n"),
+            parse_record("passing  example  spec::livable\n", "spec"),
             Err("not a record of mikado-test findings".into())
+        );
+    }
+
+    #[test]
+    fn a_record_of_another_target_is_refused() {
+        assert_eq!(
+            parse_record(RECORD, "roadmap"),
+            Err("the record is of target `spec`, not `roadmap`".into())
+        );
+        let without = RECORD.replace("target spec\n", "");
+        assert_eq!(
+            parse_record(&without, "spec"),
+            Err("the record names no target".into())
         );
     }
 
@@ -311,6 +347,8 @@ mod tests {
             goals: vec![],
         };
         let record = |source: Option<&str>| Record {
+            krate: None,
+            target: "spec".into(),
             source: source.map(str::to_owned),
         };
         let stale = Fresh::NotFresh;

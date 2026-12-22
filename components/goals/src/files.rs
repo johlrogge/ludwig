@@ -43,7 +43,9 @@ pub fn read(files: &dyn GoalFiles, repo: &Path) -> Ledger {
             Err(e) => return Ledger::Bad(format!("tests/{name}: {e}")),
         };
         let findings = format!("{target}{FINDINGS}");
-        let record = texts.get(findings.as_str()).map(|text| parse_record(text));
+        let record = texts
+            .get(findings.as_str())
+            .map(|text| parse_record(text, target));
         let record = match record.transpose() {
             Ok(record) => record,
             Err(e) => return Ledger::Bad(format!("tests/{findings}: {e}")),
@@ -135,7 +137,7 @@ mod tests {
         let files = MemoryFiles::default();
         let repo = Path::new("/projects/a");
         let goals = goals();
-        let other = RECORD.replace("7c9a", "0000");
+        let other = RECORD.replace("7c9a", "0000").replace("spec", "roadmap");
         files.put(
             repo,
             &[
@@ -170,6 +172,13 @@ mod tests {
         assert_eq!(read(&files, repo), Ledger::Bad(problem.into()));
         files.put(repo, &[("spec.goals", &goals()), ("spec.findings", "x\n")]);
         let problem = "tests/spec.findings: not a record of mikado-test findings";
+        assert_eq!(read(&files, repo), Ledger::Bad(problem.into()));
+        let copied = RECORD.replace("target spec", "target roadmap");
+        files.put(
+            repo,
+            &[("spec.goals", &goals()), ("spec.findings", &copied)],
+        );
+        let problem = "tests/spec.findings: the record is of target `roadmap`, not `spec`";
         assert_eq!(read(&files, repo), Ledger::Bad(problem.into()));
     }
 
