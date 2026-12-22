@@ -28,27 +28,39 @@ const SOCKET: &str = "socket";
 const LOOK_LIMIT: Duration = Duration::from_secs(5);
 
 /// Runs an ssh agent beside a command, and ends it with the command, which starts only
-/// once the agent has a key. `$0` is the agent's directory, `$1` ssh-agent and `$2`
-/// ssh-add. Ludwig gives the agent the key from outside, through the socket.
+/// once the agent has every key. `$0` is the agent's directory, `$1` ssh-agent, `$2`
+/// ssh-add and `$3` the number of keys. Ludwig gives the agent the keys from outside,
+/// through the socket.
 ///
 /// The agent runs outside the sandbox, as the operator, and whoever has its socket can ask
 /// it to load a library (`ssh-add -s` or `-S`). An allowlist that matches no path refuses
 /// every one of them.
 pub const AGENT: &str = r#"ludwig_socket=$0/socket
 ludwig_add=$2
+ludwig_keys=$3
 "$1" -D -P '!*' -a "$ludwig_socket" </dev/null >/dev/null 2>&1 &
 ludwig_agent=$!
-shift 2
+shift 3
 trap 'kill "$ludwig_agent" 2>/dev/null; wait "$ludwig_agent"' EXIT
+ludwig_ready() {
+  ludwig_listed=$(SSH_AUTH_SOCK=$ludwig_socket "$ludwig_add" -l 2>/dev/null) || return 1
+  ludwig_have=0
+  while IFS= read -r ludwig_line; do
+    ludwig_have=$((ludwig_have + 1))
+  done <<ludwig_end
+$ludwig_listed
+ludwig_end
+  [ "$ludwig_have" -ge "$ludwig_keys" ]
+}
 ludwig_waited=0
-until SSH_AUTH_SOCK=$ludwig_socket "$ludwig_add" -l >/dev/null 2>&1; do
+until ludwig_ready; do
   if ! kill -0 "$ludwig_agent" 2>/dev/null; then
     echo "the ssh agent did not start" >&2
     exit 1
   fi
   ludwig_waited=$((ludwig_waited + 1))
   if [ "$ludwig_waited" -gt 1200 ]; then
-    echo "the key for the ssh agent never came" >&2
+    echo "the keys for the ssh agent never came" >&2
     exit 1
   fi
   sleep 0.05
@@ -56,6 +68,14 @@ done
 "$@"
 exit $?
 "#;
+
+/// One key's public half, and the hosts that ssh offers it to, and no other key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Identity {
+    /// As `ssh-keygen -y` writes it: the type and the key, without a comment.
+    pub public: String,
+    pub hosts: Vec<Reached>,
+}
 
 /// A host as the session reaches it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,29 +129,73 @@ pub fn known_hosts(hosts: &[Reached], file: &Path, keygen: &Path) -> Result<Stri
     Ok(lines)
 }
 
-/// The session's `~/.ssh/config`: each host by its name, at the address found here.
-pub fn config(hosts: &[Reached]) -> String {
+/// The public half of a private key, found here, through a pipe: the private key goes to
+/// no file. Without a passphrase, since nobody is there to give one.
+pub fn public(key: &Secret, keygen: &Path) -> Result<String, SandboxError> {
+    let mut derive = Command::new(keygen);
+    derive.args(["-y", "-P", "", "-f", "/dev/stdin"]);
+    derive
+        .env("SSH_ASKPASS_REQUIRE", "never")
+        .env_remove("DISPLAY")
+        .env_remove("WAYLAND_DISPLAY");
+    // ssh-keygen's own error says what is wrong with the key, and never the key.
+    let derived = call_with(&mut derive, &with_ending(key), LOOK_LIMIT)
+        .map_err(|e| SandboxError::BadKey(e.to_string()))?;
+    let derived = String::from_utf8_lossy(&derived);
+    let mut parts = derived.split_whitespace();
+    match (parts.next(), parts.next()) {
+        (Some(kind), Some(key)) => Ok(format!("{kind} {key}")),
+        _ => Err(SandboxError::BadKey("ssh-keygen gave no public key".into())),
+    }
+}
+
+/// The key with a line ending, which ssh-add and ssh-keygen need.
+fn with_ending(key: &Secret) -> Zeroizing<Vec<u8>> {
+    let key = key.bytes();
+    let mut input = Zeroizing::new(Vec::with_capacity(key.len() + 1));
+    input.extend_from_slice(key);
+    if !input.ends_with(b"\n") {
+        input.push(b'\n');
+    }
+    input
+}
+
+/// Where the public half of the key with this index is in the session's home.
+fn public_file(index: usize) -> String {
+    format!("ludwig-key-{}.pub", index + 1)
+}
+
+/// The session's `~/.ssh/config`: each host by its name, at the address found here, with
+/// only its own key.
+pub fn config(identities: &[Identity]) -> String {
     let mut config = String::from(
         "# Ludwig writes this file each time a session of this repo starts.\n\
-         # The key is in the ssh agent, and the hosts are in repos.json.\n",
+         # The keys are in the ssh agent, and the hosts are in repos.json.\n",
     );
-    for Reached { host, address } in hosts {
-        let SshHost { user, name } = host;
-        config.push_str(&format!(
-            "\nHost {name}\n  HostName {address}\n  User {user}\n  HostKeyAlias {name}\n  \
-             IdentitiesOnly no\n  AddressFamily inet\n  StrictHostKeyChecking yes\n  \
-             UpdateHostKeys no\n"
-        ));
+    for (index, identity) in identities.iter().enumerate() {
+        let file = public_file(index);
+        for Reached { host, address } in &identity.hosts {
+            let SshHost { user, name } = host;
+            config.push_str(&format!(
+                "\nHost {name}\n  HostName {address}\n  User {user}\n  HostKeyAlias {name}\n  \
+                 IdentityFile ~/.ssh/{file}\n  IdentitiesOnly yes\n  AddressFamily inet\n  \
+                 StrictHostKeyChecking yes\n  UpdateHostKeys no\n"
+            ));
+        }
     }
     config
 }
 
-/// Put both files in the home's `.ssh`, which must be a directory there.
-pub fn write(home: &Path, config: &str, known_hosts: &str) -> io::Result<()> {
+/// Put the files in the home's `.ssh`, which must be a directory there: the config, the
+/// hosts' keys and the public half of each key.
+pub fn write(home: &Path, identities: &[Identity], known_hosts: &str) -> io::Result<()> {
     let dir = home.join(".ssh");
     private_dir(&dir)?;
+    for (index, identity) in identities.iter().enumerate() {
+        replace(&dir, &public_file(index), &format!("{}\n", identity.public))?;
+    }
     replace(&dir, "known_hosts", known_hosts)?;
-    replace(&dir, "config", config)
+    replace(&dir, "config", &config(identities))
 }
 
 /// Write a new file beside the old and put it in its place, so that what a session left
@@ -149,17 +213,27 @@ fn replace(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     fs::rename(new, dir.join(name))
 }
 
-/// The ssh agent of one session, with the key that it is to get.
+/// A key for the agent, which signs with it only for its hosts.
+#[derive(Debug)]
+pub struct AgentKey {
+    pub key: Secret,
+    pub hosts: Vec<SshHost>,
+    /// The operator's file with the hosts' keys, which the agent binds the key to. Never
+    /// the session's copy, which it can change.
+    pub known_hosts: PathBuf,
+}
+
+/// The ssh agent of one session, with the keys that it is to get.
 #[derive(Debug)]
 pub struct Agent {
     dir: PathBuf,
     ssh_add: PathBuf,
-    key: Secret,
+    keys: Vec<AgentKey>,
 }
 
 impl Agent {
     /// Ready for a new agent: no socket of an old one is left.
-    pub(crate) fn prepare(dir: &Path, ssh_add: &Path, key: Secret) -> io::Result<Self> {
+    pub(crate) fn prepare(dir: &Path, ssh_add: &Path, keys: Vec<AgentKey>) -> io::Result<Self> {
         let socket = dir.join(SOCKET);
         if socket.as_os_str().len() > 107 {
             let error = format!("{} is too long for a socket", socket.display());
@@ -170,8 +244,13 @@ impl Agent {
         Ok(Self {
             dir: dir.to_owned(),
             ssh_add: ssh_add.to_owned(),
-            key,
+            keys,
         })
+    }
+
+    /// How many keys the agent waits for.
+    pub(crate) fn keys(&self) -> usize {
+        self.keys.len()
     }
 
     /// Where the agent's directory is on the host.
@@ -179,10 +258,11 @@ impl Agent {
         &self.dir
     }
 
-    /// Give the key to the agent of a command that was started, once it listens. The key
-    /// goes through a pipe, and never to a file.
+    /// Give the keys to the agent of a command that was started, once it listens. Each
+    /// goes through a pipe, and never to a file, and is bound to its hosts' keys: the
+    /// agent signs with it only for ssh that is connected to one of them, as the user
+    /// listed, and never for anything else.
     pub(crate) fn load(&self, limit: Duration) -> Result<(), SandboxError> {
-        let key = self.key.bytes();
         let deadline = Instant::now() + limit;
         let socket = self.dir.join(SOCKET);
         while UnixStream::connect(&socket).is_err() {
@@ -191,21 +271,26 @@ impl Agent {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        // ssh-add takes no key without a line ending.
-        let mut input = Zeroizing::new(Vec::with_capacity(key.len() + 1));
-        input.extend_from_slice(key);
-        if !input.ends_with(b"\n") {
-            input.push(b'\n');
+        for AgentKey {
+            key,
+            hosts,
+            known_hosts,
+        } in &self.keys
+        {
+            let mut add = Command::new(&self.ssh_add);
+            add.arg("-q").arg("-H").arg(known_hosts);
+            for host in hosts {
+                add.arg("-h").arg(host.to_string());
+            }
+            add.arg("-").env("SSH_AUTH_SOCK", &socket);
+            add.env("SSH_ASKPASS_REQUIRE", "never")
+                .env_remove("DISPLAY")
+                .env_remove("WAYLAND_DISPLAY");
+            let left = deadline.saturating_duration_since(Instant::now());
+            call_with(&mut add, &with_ending(key), left)
+                .map_err(|e| SandboxError::Agent(e.to_string()))?;
         }
-        let mut add = Command::new(&self.ssh_add);
-        add.args(["-q", "-"]).env("SSH_AUTH_SOCK", &socket);
-        add.env("SSH_ASKPASS_REQUIRE", "never")
-            .env_remove("DISPLAY");
-        let left = deadline.saturating_duration_since(Instant::now());
-        match call_with(&mut add, &input, left) {
-            Ok(_) => Ok(()),
-            Err(e) => Err(SandboxError::Agent(e.to_string())),
-        }
+        Ok(())
     }
 }
 
@@ -250,14 +335,93 @@ mod tests {
         assert!(error.ends_with("SSH: it has no IPv4 address"), "{error}");
     }
 
+    fn identity(public: &str, hosts: &[Reached]) -> Identity {
+        Identity {
+            public: public.into(),
+            hosts: hosts.to_vec(),
+        }
+    }
+
     #[test]
-    fn each_host_gets_its_address_its_user_and_its_own_name_for_the_key() {
-        let config = config(&[host("admin@stage.local", [192, 168, 1, 5])]);
-        let entry = "\nHost stage.local\n  HostName 192.168.1.5\n  User admin\n  \
-                     HostKeyAlias stage.local\n  IdentitiesOnly no\n  AddressFamily inet\n  \
-                     StrictHostKeyChecking yes\n  UpdateHostKeys no\n";
-        assert!(config.ends_with(entry), "{config}");
+    fn each_host_gets_its_address_its_user_its_own_name_for_the_key_and_one_key() {
+        let config = config(&[
+            identity(
+                "ssh-ed25519 AAAAone",
+                &[host("admin@stage.local", [192, 168, 1, 5])],
+            ),
+            identity(
+                "ssh-ed25519 AAAAtwo",
+                &[host("admin@prod.local", [192, 168, 1, 6])],
+            ),
+        ]);
+        let entry = |name: &str, address: &str, key: usize| {
+            format!(
+                "\nHost {name}\n  HostName {address}\n  User admin\n  HostKeyAlias {name}\n  \
+                 IdentityFile ~/.ssh/ludwig-key-{key}.pub\n  IdentitiesOnly yes\n  \
+                 AddressFamily inet\n  StrictHostKeyChecking yes\n  UpdateHostKeys no\n"
+            )
+        };
+        let entries =
+            entry("stage.local", "192.168.1.5", 1) + &entry("prod.local", "192.168.1.6", 2);
+        assert!(config.ends_with(&entries), "{config}");
         assert!(config.lines().take(2).all(|line| line.starts_with('#')));
+    }
+
+    /// The real ssh, which reads the config as a session's would, and connects nowhere.
+    #[test]
+    fn ssh_offers_each_host_its_own_key_and_no_other() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        let identities = [
+            identity(
+                "ssh-ed25519 AAAAone",
+                &[host("admin@stage.local", [192, 168, 1, 5])],
+            ),
+            identity(
+                "ssh-ed25519 AAAAtwo",
+                &[host("pi@prod.local", [192, 168, 1, 6])],
+            ),
+        ];
+        write(home, &identities, "").unwrap();
+        let read = |name: &str| fs::read_to_string(home.join(".ssh").join(name)).unwrap();
+        assert_eq!(read("ludwig-key-2.pub"), "ssh-ed25519 AAAAtwo\n");
+        let resolved = |name: &str| {
+            let mut ssh = Command::new("ssh");
+            ssh.arg("-F")
+                .arg(home.join(".ssh/config"))
+                .args(["-G", name]);
+            without_prompts(&mut ssh)
+                .env("HOME", home)
+                .stdin(std::process::Stdio::null());
+            let output = ssh.output().unwrap();
+            assert!(output.status.success(), "{output:?}");
+            let output = String::from_utf8(output.stdout).unwrap();
+            let lines = output.lines().filter(|line| {
+                ["identityfile ", "identitiesonly ", "user ", "hostname "]
+                    .iter()
+                    .any(|key| line.starts_with(key))
+            });
+            lines.map(str::to_owned).collect::<Vec<_>>()
+        };
+        let file = |n: usize| format!("identityfile ~/.ssh/ludwig-key-{n}.pub");
+        assert_eq!(
+            resolved("prod.local"),
+            [
+                "user pi",
+                "hostname 192.168.1.6",
+                "identitiesonly yes",
+                &file(2)
+            ]
+        );
+        assert_eq!(
+            resolved("stage.local"),
+            [
+                "user admin",
+                "hostname 192.168.1.5",
+                "identitiesonly yes",
+                &file(1)
+            ]
+        );
     }
 
     #[test]
@@ -310,21 +474,31 @@ mod tests {
         fs::write(&outside, "his").unwrap();
         symlink(&outside, home.join(".ssh/config")).unwrap();
         symlink(&outside, home.join(".ssh/.known_hosts.ludwig")).unwrap();
-        write(&home, "config\n", "keys\n").unwrap();
+        symlink(&outside, home.join(".ssh/ludwig-key-1.pub")).unwrap();
+        let identities = [identity("ssh-ed25519 AAAA", &[])];
+        write(&home, &identities, "keys\n").unwrap();
         assert_eq!(fs::read_to_string(&outside).unwrap(), "his");
         let read = |name: &str| fs::read_to_string(home.join(".ssh").join(name)).unwrap();
         assert_eq!(
-            (read("config"), read("known_hosts")),
-            ("config\n".into(), "keys\n".into())
+            (
+                read("config"),
+                read("known_hosts"),
+                read("ludwig-key-1.pub")
+            ),
+            (
+                config(&identities),
+                "keys\n".into(),
+                "ssh-ed25519 AAAA\n".into()
+            )
         );
         let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&home.join(".ssh/config")), 0o600);
         assert_eq!(mode(&home.join(".ssh")), 0o700);
-        assert_eq!(fs::read_dir(home.join(".ssh")).unwrap().count(), 2);
+        assert_eq!(fs::read_dir(home.join(".ssh")).unwrap().count(), 3);
 
         fs::remove_dir_all(home.join(".ssh")).unwrap();
         symlink(root.path(), home.join(".ssh")).unwrap();
-        assert!(write(&home, "config\n", "keys\n").is_err());
+        assert!(write(&home, &identities, "keys\n").is_err());
         assert!(!root.path().join("config").exists());
     }
 
@@ -403,50 +577,132 @@ bmRsZQAAAAAAAAAFcHJvYmUBAgMEBQY=
         }
     }
 
-    /// The real agent, with a key made for the test.
-    #[test]
-    fn the_agent_gets_the_key_through_its_socket_and_ends_with_the_command() {
-        let root = tempfile::tempdir().unwrap();
-        let key = root.path().join("key");
-        let made = Command::new("ssh-keygen")
-            .args([
-                "-q",
-                "-t",
-                "ed25519",
-                "-N",
-                "",
-                "-C",
-                "made-for-a-test",
-                "-f",
-            ])
-            .arg(&key)
-            .status()
-            .unwrap();
-        assert!(made.success());
+    /// A key made for a test, and its public half as ssh-keygen wrote it.
+    fn made_key(root: &Path, name: &str) -> (Secret, String) {
+        let key = root.join(name);
+        let mut make = Command::new("ssh-keygen");
+        make.args([
+            "-q",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-C",
+            "made-for-a-test",
+            "-f",
+        ]);
+        make.arg(&key).stdin(std::process::Stdio::null());
+        assert!(without_prompts(&mut make).status().unwrap().success());
         let private = fs::read(&key).unwrap();
         let without_ending = &private[..private.len() - 1];
         let secret = Secret::new(Zeroizing::new(without_ending.to_vec()));
-        let agent = Agent::prepare(&root.path().join("agent"), Path::new("ssh-add"), secret);
-        let agent = agent.unwrap();
+        (
+            secret,
+            fs::read_to_string(key.with_extension("pub")).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_public_half_is_found_without_a_file_or_a_prompt() {
+        let root = tempfile::tempdir().unwrap();
+        let (key, written) = made_key(root.path(), "key");
+        let public = public(&key, Path::new("ssh-keygen")).unwrap();
+        assert!(written.starts_with(&format!("{public} ")), "{public}");
+        let garbage = Secret::new(Zeroizing::new(b"no key".to_vec()));
+        let error = super::public(&garbage, Path::new("ssh-keygen")).unwrap_err();
+        let error = error.to_string();
+        assert!(
+            error.starts_with("cannot find the public half of an ssh key: "),
+            "{error}"
+        );
+        assert!(!error.contains("no key"), "{error}");
+    }
+
+    /// What runs beside the real agent: it lists the keys, and then tries each key on each
+    /// host, `$1` with the other key and `$2` with its own. A host is an sshd that ssh starts
+    /// itself, so nothing listens on a port. `$0` is the test's directory, `$3` sshd.
+    const TRIES: &str = r#"ssh-add -L
+ludwig_try() {
+  ssh -F /dev/null -o BatchMode=yes -o UserKnownHostsFile="$0/known_hosts" \
+    -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -i "$0/$2.pub" \
+    -o ProxyCommand="$1 -i -f /dev/null -o HostKey=$0/host-$3 \
+    -o AuthorizedKeysFile=$0/authorized_keys -o StrictModes=no -o UsePAM=no \
+    -o PidFile=none -o LogLevel=QUIET" "host-$3.test" true </dev/null >/dev/null 2>&1
+  echo "$2 on $3: $?"
+}
+for ludwig_host in a b; do
+  for ludwig_key in one two; do
+    ludwig_try "$ludwig_sshd" "$ludwig_key" "$ludwig_host"
+  done
+done
+echo hi > "$0/message"
+ssh-keygen -Y sign -f "$0/one.pub" -n file "$0/message" </dev/null >/dev/null 2>&1
+echo "signed without ssh: $?"
+"#;
+
+    /// sshd, which is beside ssh.
+    fn sshd() -> PathBuf {
+        let path = std::env::var_os("PATH").unwrap();
+        let ssh = std::env::split_paths(&path).map(|dir| dir.join("ssh"));
+        let ssh = ssh.into_iter().find(|ssh| ssh.exists()).unwrap();
+        let sshd = ssh.canonicalize().unwrap().with_file_name("sshd");
+        assert!(sshd.exists(), "{}", sshd.display());
+        sshd
+    }
+
+    /// The real agent, with keys made for the test, and hosts that are sshd started by ssh.
+    #[test]
+    fn the_agent_gets_every_key_and_signs_with_each_only_for_its_own_host() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let (one, first) = made_key(dir, "one");
+        let (two, second) = made_key(dir, "two");
+        fs::write(dir.join("authorized_keys"), first.clone() + &second).unwrap();
+        let mut known = String::new();
+        for host in ["a", "b"] {
+            let (_, public) = made_key(dir, &format!("host-{host}"));
+            let public = public.split(' ').take(2).collect::<Vec<_>>().join(" ");
+            known.push_str(&format!("host-{host}.test {public}\n"));
+        }
+        // Another host's key, which ssh-add leaves out.
+        known.push_str("other.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther\n");
+        fs::write(dir.join("known_hosts"), known).unwrap();
+        let user = Command::new("id").arg("-un").output().unwrap().stdout;
+        let user = String::from_utf8(user).unwrap();
+        let key = |key, host: &str| AgentKey {
+            key,
+            hosts: vec![format!("{}@host-{host}.test", user.trim()).parse().unwrap()],
+            known_hosts: dir.join("known_hosts"),
+        };
+        let keys = vec![key(one, "a"), key(two, "b")];
+        let agent = Agent::prepare(&dir.join("agent"), Path::new("ssh-add"), keys).unwrap();
+        assert_eq!(agent.keys(), 2);
         let socket = agent.dir().join(SOCKET);
-        let inside = format!("SSH_AUTH_SOCK={} ssh-add -L", socket.display());
         let mut run = Command::new("/bin/sh");
         run.args(["-c", AGENT])
             .arg(agent.dir())
-            .args(["ssh-agent", "ssh-add"]);
-        run.args(["/bin/sh", "-c", &inside]);
+            .args(["ssh-agent", "ssh-add", "2"]);
+        run.args(["/bin/sh", "-c", TRIES]).arg(dir);
+        without_prompts(&mut run)
+            .env("SSH_AUTH_SOCK", &socket)
+            .env("ludwig_sshd", sshd())
+            .stdin(std::process::Stdio::null());
         let running = run.stdout(std::process::Stdio::piped()).spawn().unwrap();
         agent.load(Duration::from_secs(10)).unwrap();
         let output = running.wait_with_output().unwrap();
         assert!(output.status.success());
-        let public = fs::read_to_string(key.with_extension("pub")).unwrap();
-        assert_eq!(String::from_utf8(output.stdout).unwrap(), public);
+        let output = String::from_utf8(output.stdout).unwrap();
+        // The command started once both were there.
+        let listed = first + &second;
+        let tries = "one on a: 0\ntwo on a: 255\none on b: 255\ntwo on b: 0\n\
+                     signed without ssh: 255\n";
+        assert_eq!(output, listed + tries);
         assert!(!socket.exists(), "the agent ended with the command");
 
         let error = agent.load(Duration::ZERO).unwrap_err();
         assert_eq!(
             error.to_string(),
-            "cannot give the key to the ssh agent: it did not start"
+            "cannot give the keys to the ssh agent: it did not start"
         );
     }
 }
