@@ -759,6 +759,30 @@ Deno.test("a text file loads when first opened, and stays loaded across views", 
   });
 });
 
+Deno.test("a file whose load failed is loaded again when opened again", () => {
+  const show = (open: boolean): Action => ({
+    type: "showFile",
+    url: "/files/3/0",
+    open,
+  });
+  const failed: Action = {
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: { state: "failed", error: "The file can't be shown: gone" },
+  };
+  const state = after(arrived, show(true), failed, show(false));
+  assert.deepEqual(shownFile(state, "/files/3/0"), {
+    open: false,
+    content: { state: "failed", error: "The file can't be shown: gone" },
+  });
+  const again = update(state, show(true));
+  assert.deepEqual(again.effects, [{ type: "load", url: "/files/3/0" }]);
+  assert.deepEqual(shownFile(again.state, "/files/3/0"), {
+    open: true,
+    content: { state: "loading" },
+  });
+});
+
 Deno.test("a file that was never opened takes no content", () => {
   const state = after(arrived, {
     type: "fileLoaded",
