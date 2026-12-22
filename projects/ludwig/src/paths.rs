@@ -66,6 +66,12 @@ impl Paths {
         Ok(config.join("ludwig/repos.json"))
     }
 
+    /// Whether, and where, the page is on the network.
+    pub fn page_file(&self) -> Result<PathBuf, PathError> {
+        let config = self.config.as_ref().ok_or(PathError::Config)?;
+        Ok(config.join("ludwig/page.json"))
+    }
+
     pub fn home(&self) -> Option<&Path> {
         self.home.as_deref()
     }

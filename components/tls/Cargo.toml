@@ -1,0 +1,21 @@
+[package]
+name = "tls"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "A certificate authority of one's own, name-constrained, and a server certificate from it"
+
+[dependencies]
+rcgen = { version = "0.14.12", default-features = false, features = ["pem", "ring", "x509-parser"] }
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+sha2.workspace = true
+thiserror.workspace = true
+time = "0.3.55"
+x509-parser = "0.18"
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -24,7 +24,7 @@ export const question = (id: number): Item => ({
   options: [],
 });
 
-/** The sample with these items, and no messages, managed repos or decks. */
+/** The sample with these items, and no messages, managed repos, decks or devices. */
 export const withItems = (
   waiting: readonly Item[],
   later: readonly Item[] = [],
@@ -35,6 +35,7 @@ export const withItems = (
   messages: [],
   managed: [],
   decks: [],
+  devices: [],
 });
 
 export const running = (

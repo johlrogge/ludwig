@@ -20,13 +20,14 @@ use secrets::Bws;
 use sessions::{ClaudeCode, Watch};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::task::{JoinError, JoinHandle};
 use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
 use crate::doors::Doors;
 use crate::guide;
+use crate::lan;
 
 const DEFAULT_PORT: u16 = 5839;
 
@@ -37,6 +38,9 @@ const GRACE: Duration = Duration::from_secs(2);
 /// costs a tenth of a second of processor time.
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 const SESSIONS_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often the network door's certificate is looked at.
+const CERTIFICATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How often the hub reads the issues of the listed repos, while the page is open.
 const ISSUES_INTERVAL: Duration = Duration::from_secs(5);
@@ -68,7 +72,13 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let log = FileLog::open(&data_dir)?;
     let files = FileStore::new(DirStorage::open(&data_dir)?);
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let (runner, problems) = runner(ctx, &path)?;
+    let (runner, mut problems) = runner(ctx, &path)?;
+    let lan = lan::open(&ctx.paths.page_file()?, &data_dir.join("tls")).await;
+    let lan = lan.unwrap_or_else(|problem| {
+        problems.push(problem);
+        None
+    });
+    problems.extend(lan.as_ref().and_then(|lan| lan.notice.clone()));
     let watch = Watch::new(ClaudeCode::find(&path), repo_in);
     // Only the directories on the operator's list are read, never one that a session names.
     let hub = Hub::open(
@@ -104,20 +114,38 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         }
     });
 
-    let (stop_web, web_stopped) = oneshot::channel::<()>();
-    let web = axum::serve(listener, web::router(hub.clone(), port));
-    let web = web.with_graceful_shutdown(async {
-        let _ = web_stopped.await;
-    });
-    let web = tokio::spawn(web.into_future());
-
-    let looks = [
+    let (stop_web, web_stopped) = watch::channel(());
+    let stopped = move || {
+        let mut stopped = web_stopped.clone();
+        async move {
+            let _ = stopped.changed().await;
+        }
+    };
+    let network = lan.as_ref().map(|lan| lan.network.clone());
+    let door = web::Door::Local { port, network };
+    let web = axum::serve(listener, web::router(hub.clone(), door));
+    let mut webs = vec![tokio::spawn(
+        web.with_graceful_shutdown(stopped()).into_future(),
+    )];
+    let lan_url = lan.as_ref().map(|lan| lan.url.clone());
+    let mut looks = vec![
         tokio::spawn(look_at_runs(hub.clone(), doors)),
         tokio::spawn(look_at_sessions(hub.clone())),
         tokio::spawn(look_at_issues(hub.clone())),
     ];
+    if let Some(lan) = lan {
+        let web = axum::serve(lan.listener, web::router(hub.clone(), lan.door));
+        webs.push(tokio::spawn(
+            web.with_graceful_shutdown(stopped()).into_future(),
+        ));
+        let keeping = keep_certificate(hub.clone(), lan.certificate);
+        looks.push(tokio::spawn(watched_over(hub.clone(), keeping)));
+    }
 
     println!("Ludwig is at http://127.0.0.1:{port}/");
+    if let Some(url) = lan_url {
+        println!("and, for paired devices, on the network at {url}");
+    }
     tokio::select! {
         _ = interrupt.recv() => {}
         _ = terminate.recv() => {}
@@ -134,10 +162,22 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     stop_ipc.stop();
     hub.close();
     drop(stop_web);
-    if let Ok(ended) = tokio::time::timeout(GRACE, web).await {
-        ended??;
+    let webs = all_ended(webs);
+    if let Ok(ended) = tokio::time::timeout(GRACE, webs).await {
+        for web in ended {
+            web??;
+        }
     }
     Ok(ipc.await??)
+}
+
+/// Every one of them, once all have ended.
+async fn all_ended<T>(handles: Vec<JoinHandle<T>>) -> Vec<Result<T, JoinError>> {
+    let mut ended = Vec::with_capacity(handles.len());
+    for handle in handles {
+        ended.push(handle.await);
+    }
+    ended
 }
 
 /// What starts the sessions, and what stands in its way. The rest works without it.
@@ -188,6 +228,40 @@ async fn look_at_runs(hub: Hub, mut doors: Doors) {
         }
         doors.keep();
     }
+}
+
+/// Renew the network door's certificate when it is due, and say so on the page when that
+/// fails or it is close to expiring.
+async fn keep_certificate(hub: Hub, certificate: tls::Certificate) {
+    let mut ticks = tokio::time::interval(CERTIFICATE_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let certificate = certificate.clone();
+        let renewing = move || lan::renew(&certificate, time::OffsetDateTime::now_utc());
+        // A panic here ends this, which `watched_over` tells.
+        let problem = tokio::task::spawn_blocking(renewing).await;
+        hub.network_has(problem.expect("renewing the certificate panicked"));
+    }
+}
+
+/// Runs what keeps the network door's certificate, which never ends by itself: if it ends,
+/// or panics, the page says so. Ending this ends it.
+async fn watched_over(hub: Hub, keeping: impl Future<Output = ()> + Send + 'static) {
+    struct Aborted(JoinHandle<()>);
+    impl Drop for Aborted {
+        fn drop(&mut self) {
+            self.0.abort();
+        }
+    }
+    let mut keeping = Aborted(tokio::spawn(keeping));
+    let how = match (&mut keeping.0).await {
+        Err(e) if e.is_panic() => "failed",
+        _ => "ended",
+    };
+    hub.network_has(Some(format!(
+        "what renews the network door's certificate {how}; restart Ludwig to start it again"
+    )));
 }
 
 /// Only while somebody has the page open: nothing else needs it.
@@ -714,6 +788,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(problem(&hub), None);
+    }
+
+    #[tokio::test]
+    async fn the_page_says_when_the_certificate_is_no_longer_kept() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
+            MemoryFiles::default(),
+            vec![],
+        )
+        .unwrap();
+        let problem = |hub: &Hub| hub.subscribe().unwrap().borrow().problem.clone();
+        watched_over(hub.clone(), async { panic!("disk") }).await;
+        assert!(
+            problem(&hub)
+                .unwrap()
+                .contains("certificate failed; restart Ludwig")
+        );
+        watched_over(hub.clone(), async {}).await;
+        assert!(problem(&hub).unwrap().contains("certificate ended"));
+
+        // Ending the watch ends what it watches.
+        let (alive, gone) = oneshot::channel::<()>();
+        let watching = tokio::spawn(watched_over(hub.clone(), async move {
+            let _alive = alive;
+            std::future::pending::<()>().await;
+        }));
+        tokio::task::yield_now().await;
+        watching.abort();
+        assert!(gone.await.is_err(), "dropped with it");
     }
 
     #[tokio::test]

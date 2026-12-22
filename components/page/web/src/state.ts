@@ -1,13 +1,16 @@
 // The page's state: the daemon's latest view as it came, plus the page's own UI state.
 
 import type {
+  Door,
   Item,
   LaterRequest,
   Managed,
   Message,
   MessageRequest,
+  PairingResponse,
   ReadRequest,
   ReplyRequest,
+  RevokeRequest,
   Run,
   Stage,
   StartRequest,
@@ -48,7 +51,22 @@ export interface State {
   readonly version: string;
   /** Whether the daemon serves another page, which is being loaded in place of this one. */
   readonly outdated: boolean;
+  /** Which door the page came through, once the daemon has said. */
+  readonly door: Door | null;
+  /** Pairing a device, on this computer's page. */
+  readonly pairing: Pairing;
+  /**
+   * Requests whose only result is how far they came, by the key of their subject, until
+   * the view shows them done: revoking a device.
+   */
+  readonly tracked: ReadonlyMap<string, Progress>;
 }
+
+/** A pairing code, from asking for one until the operator closes it. */
+export type Pairing =
+  | { readonly state: "closed" | "asking" }
+  | { readonly state: "shown"; readonly invite: PairingResponse }
+  | { readonly state: "failed"; readonly error: string };
 
 /** What was typed, kept across a reload. */
 export interface Drafts {
@@ -136,7 +154,8 @@ export type Request =
   | { readonly path: "/messages"; readonly body: MessageRequest }
   | { readonly path: "/start"; readonly body: StartRequest }
   | { readonly path: "/stop"; readonly body: StopRequest }
-  | { readonly path: "/work"; readonly body: WorkRequest };
+  | { readonly path: "/work"; readonly body: WorkRequest }
+  | { readonly path: "/revoke"; readonly body: RevokeRequest };
 
 /** A managed repo. */
 export interface RepoSubject {
@@ -152,8 +171,16 @@ export interface CardSubject {
 /** What waits for a view to show its result. */
 export type Expected = RepoSubject | CardSubject;
 
-/** What a request is about: an open item, the outgoing message, a repo or a card. */
-export type Subject = number | "outgoing" | Expected;
+/** What a request is about whose only result is how far it came, by its key. */
+export interface Tracked {
+  readonly tracked: string;
+}
+
+/**
+ * What a request is about: an open item, the outgoing message, a repo, a card, or what is
+ * tracked.
+ */
+export type Subject = number | "outgoing" | Expected | Tracked;
 
 export type Action =
   | { readonly type: "view"; readonly view: View }
@@ -199,7 +226,17 @@ export type Action =
     readonly type: "fileLoaded";
     readonly url: string;
     readonly content: Exclude<FileContent, { state: "loading" }>;
-  };
+  }
+  /** Which door the page came through. */
+  | { readonly type: "door"; readonly door: Door }
+  /** Asks for a code that pairs a device. */
+  | { readonly type: "pairDevice" }
+  | {
+    readonly type: "pairing";
+    readonly pairing: Extract<Pairing, { state: "shown" | "failed" }>;
+  }
+  | { readonly type: "closePairing" }
+  | { readonly type: "revoke"; readonly device: number };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
@@ -214,7 +251,9 @@ export type Effect =
   /** Gives "fileLoaded". */
   | { readonly type: "load"; readonly url: string }
   /** Loads the page again, with what was typed. */
-  | { readonly type: "reload"; readonly drafts: Drafts };
+  | { readonly type: "reload"; readonly drafts: Drafts }
+  /** Gives "pairing". */
+  | { readonly type: "pair" };
 
 const UNTOUCHED: Work = { text: "", attempt: null, typed: null };
 
@@ -249,6 +288,9 @@ export function initWith(
       files: new Map(),
       version,
       outdated: false,
+      door: null,
+      pairing: { state: "closed" },
+      tracked: new Map(),
     },
     effects: [{ type: "connect", delayMs: 0 }],
   };
@@ -395,6 +437,7 @@ export function runRequest(
 
 export function subjectOf({ body }: Request): Subject {
   if ("item" in body) return body.item;
+  if ("device" in body) return revoking(body.device);
   if ("issue" in body) return { repo: body.repo, issue: body.issue };
   return "repo" in body ? { repo: body.repo } : "outgoing";
 }
@@ -460,6 +503,7 @@ export function update(state: State, action: Action): Step<State, Effect> {
         closed: [...state.closed, ...closedBy(state, action.view)],
         runs: runsIn(state, action.view),
         handing: handingIn(state, action.view),
+        tracked: trackedIn(state, action.view),
       });
     case "disconnected":
       return {
@@ -560,45 +604,44 @@ export function update(state: State, action: Action): Step<State, Effect> {
     }
     case "overdue":
       return still(overdue(state, action.item, action.attempt));
+    case "door":
+      return still({ ...state, door: action.door });
+    case "pairDevice":
+      if (state.door !== "local" || state.pairing.state === "asking") {
+        return still(state);
+      }
+      return {
+        state: { ...state, pairing: { state: "asking" } },
+        effects: [{ type: "pair" }],
+      };
+    case "pairing":
+      // Closed while it was asked for: the code dies unseen in 5 minutes.
+      if (state.pairing.state !== "asking") return still(state);
+      return still({ ...state, pairing: action.pairing });
+    case "closePairing":
+      return still({ ...state, pairing: { state: "closed" } });
+    case "revoke": {
+      const { device } = action;
+      const request = revokeRequest(state, device);
+      if (request === null) return still(state);
+      return {
+        state: withTracked(state, revoking(device), { phase: "sending" }),
+        effects: [{ type: "send", request }],
+      };
+    }
     case "sent":
-      if (typeof action.item === "object") {
-        return "issue" in action.item
-          ? handed(state, action.item)
-          : accepted(state, action.item.repo);
+    case "failed": {
+      const { item } = action;
+      if (isTracked(item)) {
+        const progress: Progress = action.type === "sent"
+          ? { phase: "sent" }
+          : { phase: "failed", error: action.error };
+        return still(withTracked(state, item, progress));
       }
-      if (action.item === "outgoing") {
-        return still(withOutgoing(state, { text: "", attempt: null }));
-      }
-      return still({
-        ...withResult(state, action.item, { phase: "sent" }),
-        closed: state.closed.filter((c) =>
-          c.item.id !== action.item || c.phase !== "sending"
-        ),
-      });
-    case "failed":
-      if (typeof action.item === "object") {
-        const { item, error } = action;
-        return still(
-          "issue" in item
-            ? notHanded(state, item, error)
-            : refused(state, item.repo, error),
-        );
-      }
-      if (action.item === "outgoing") {
-        const { error } = action;
-        return still(
-          withOutgoing(state, { attempt: { phase: "failed", error } }),
-        );
-      }
-      return still({
-        ...withResult(state, action.item, {
-          phase: "failed",
-          error: action.error,
-        }),
-        closed: state.closed.map((c) =>
-          c.item.id === action.item ? { ...c, phase: "unsent" } : c
-        ),
-      });
+      return action.type === "sent"
+        ? sent(state, item)
+        : failed(state, item, action.error);
+    }
     case "dismiss":
       return still({
         ...state,
@@ -613,6 +656,92 @@ export function update(state: State, action: Action): Step<State, Effect> {
 
 function still(state: State): Step<State, Effect> {
   return { state, effects: [] };
+}
+
+type Untracked = Exclude<Subject, Tracked>;
+
+function isTracked(item: Subject): item is Tracked {
+  return typeof item === "object" && "tracked" in item;
+}
+
+/** The response to a request about anything but what is tracked: it was recorded. */
+function sent(state: State, item: Untracked): Step<State, Effect> {
+  if (typeof item === "object") {
+    return "issue" in item ? handed(state, item) : accepted(state, item.repo);
+  }
+  if (item === "outgoing") {
+    return still(withOutgoing(state, { text: "", attempt: null }));
+  }
+  return still({
+    ...withResult(state, item, { phase: "sent" }),
+    closed: state.closed.filter((c) =>
+      c.item.id !== item || c.phase !== "sending"
+    ),
+  });
+}
+
+/** The response to a request about anything but what is tracked: it wasn't recorded. */
+function failed(
+  state: State,
+  item: Untracked,
+  error: string,
+): Step<State, Effect> {
+  if (typeof item === "object") {
+    return still(
+      "issue" in item
+        ? notHanded(state, item, error)
+        : refused(state, item.repo, error),
+    );
+  }
+  if (item === "outgoing") {
+    return still(
+      withOutgoing(state, { attempt: { phase: "failed", error } }),
+    );
+  }
+  return still({
+    ...withResult(state, item, {
+      phase: "failed",
+      error: error,
+    }),
+    closed: state.closed.map((c) =>
+      c.item.id === item ? { ...c, phase: "unsent" } : c
+    ),
+  });
+}
+
+/** What revoking a device is about. */
+export function revoking(device: number): Tracked {
+  return { tracked: `revoke ${device}` };
+}
+
+/** How far the revoking of a device came, or null when it isn't under way. */
+export function revokingOf(state: State, device: number): Progress | null {
+  return state.tracked.get(revoking(device).tracked) ?? null;
+}
+
+/** The request to revoke a device that the view lists, or null if it is under way. */
+export function revokeRequest(state: State, device: number): Request | null {
+  const listed = state.view?.devices.some(({ id }) => id === device) ?? false;
+  return !listed || isBusy({ attempt: revokingOf(state, device) })
+    ? null
+    : { path: "/revoke", body: { device } };
+}
+
+/** Sets how far a tracked request came; a response for one that isn't kept changes nothing. */
+function withTracked(
+  state: State,
+  { tracked }: Tracked,
+  progress: Progress,
+): State {
+  const sending = progress.phase === "sending";
+  if (!sending && !state.tracked.has(tracked)) return state;
+  return { ...state, tracked: new Map(state.tracked).set(tracked, progress) };
+}
+
+/** What the next view still shows to be done: a device it no longer lists is revoked. */
+function trackedIn(state: State, next: View): State["tracked"] {
+  const open = new Set(next.devices.map(({ id }) => revoking(id).tracked));
+  return new Map([...state.tracked].filter(([key]) => open.has(key)));
 }
 
 /** How a text file is shown; closed and not loaded unless it was opened. */

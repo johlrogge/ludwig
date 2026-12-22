@@ -3,6 +3,7 @@ mod files;
 mod guide;
 mod hook;
 mod inbox;
+mod lan;
 mod paths;
 mod patience;
 mod quote;

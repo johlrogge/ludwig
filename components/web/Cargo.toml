@@ -10,9 +10,11 @@ description = "The daemon's HTTP side: the page, its live view, its files and th
 attachment.workspace = true
 axum.workspace = true
 bus.workspace = true
+devices.workspace = true
 hub.workspace = true
 issue.workspace = true
 page.workspace = true
+qrcode = { version = "0.15.0", default-features = false }
 runner.workspace = true
 serde.workspace = true
 serde_json.workspace = true

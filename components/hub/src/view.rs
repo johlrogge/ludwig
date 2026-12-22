@@ -5,6 +5,7 @@ use std::fmt::Display;
 use bus::RepoName;
 use bus::view::show_time;
 use chrono::TimeZone;
+use devices::DeviceId;
 use runner::{Run, RunId, TOTAL_MEMORY};
 use serde::Serialize;
 
@@ -26,6 +27,17 @@ pub struct View {
     pub problem: Option<String>,
     /// The most memory all sessions may use together.
     pub shared_limit: String,
+    /// The devices that may use the page over the network, oldest first. Never their keys,
+    /// nor a pairing code.
+    pub devices: Vec<DeviceView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceView {
+    pub id: DeviceId,
+    pub name: String,
+    pub paired_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -72,10 +84,17 @@ impl View {
             bus,
             runs,
             activities,
+            devices,
+            network,
             ..
         } = sources;
-        let problems = runs.problems().chain(activities.problems());
-        let problems: Vec<_> = problems.chain(activities.missed(bus, runs, zone)).collect();
+        let network = network.map(str::to_owned);
+        let problems: Vec<_> = runs
+            .problems()
+            .chain(network)
+            .chain(activities.problems())
+            .chain(activities.missed(bus, runs, zone))
+            .collect();
         Self {
             bus: bus
                 .view(zone, &runs.colors)
@@ -88,6 +107,14 @@ impl View {
                 .collect(),
             problem: (!problems.is_empty()).then(|| problems.join("\n")),
             shared_limit: TOTAL_MEMORY.to_string(),
+            devices: devices
+                .list()
+                .map(|device| DeviceView {
+                    id: device.id,
+                    name: device.name.to_string(),
+                    paired_at: show_time(device.paired_at, zone),
+                })
+                .collect(),
         }
     }
 }
