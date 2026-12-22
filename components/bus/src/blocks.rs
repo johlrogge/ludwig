@@ -13,6 +13,9 @@ pub struct Block {
     pub at: DateTime<Utc>,
     /// An issue of the repo.
     pub issue: Option<IssueNumber>,
+    /// Whether it is proven that a session of the repo said it, and not only what the session
+    /// says: it came through the repo's own door.
+    pub proven: bool,
 }
 
 impl Block {
@@ -72,16 +75,27 @@ impl Bus {
         self.blocks.get(repo)
     }
 
-    /// Fold in what a session of `repo` said: a block, its end, or a status to the operator,
-    /// which ends it too.
-    pub(crate) fn fold_block(&mut self, repo: Option<&RepoName>, value: &Value, at: DateTime<Utc>) {
+    /// Fold in what a session of `repo` said, `proven` if it came through the repo's own
+    /// door: a block, its end, or a status to the operator, which ends it too.
+    pub(crate) fn fold_block(
+        &mut self,
+        repo: Option<&RepoName>,
+        proven: bool,
+        value: &Value,
+        at: DateTime<Utc>,
+    ) {
         let Some(repo) = repo else { return };
         match value {
             Value::Blocked { reason, issue } => {
                 let reason = reason.clone();
                 let issue = *issue;
-                self.blocks
-                    .insert(repo.clone(), Block { reason, at, issue });
+                let block = Block {
+                    reason,
+                    at,
+                    issue,
+                    proven,
+                };
+                self.blocks.insert(repo.clone(), block);
             }
             Value::Unblocked { issue } => {
                 if self.blocks.get(repo).is_some_and(|b| b.ended_by(*issue)) {
@@ -241,6 +255,23 @@ mod tests {
 
         block(&mut bus, "mdma", "Stuck", None, 2);
         assert!(bus.unblocked(&mdma, issue("4"), at(3)).is_err());
+    }
+
+    #[test]
+    fn a_block_is_proven_only_through_the_repos_own_door() {
+        let mut bus = Bus::default();
+        block(&mut bus, "mdma", "Stuck", None, 0);
+        assert!(!bus.block_of(&repo("mdma")).unwrap().proven);
+
+        let claim = Sender {
+            id: "session-u".parse().unwrap(),
+            dir: "/projects/utsikt".into(),
+            repo: repo("utsikt"),
+        };
+        let utsikt = Door::Of(repo("utsikt")).admit(claim, &bus).unwrap();
+        let facts = bus.blocked(&utsikt, "Stuck".into(), None, &repo("ludwig"), at(1));
+        bus.apply(facts.unwrap());
+        assert!(bus.block_of(&repo("utsikt")).unwrap().proven);
     }
 
     #[test]

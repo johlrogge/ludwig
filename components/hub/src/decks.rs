@@ -30,7 +30,8 @@ pub struct Deck {
     pub for_you: usize,
     /// Messages to it that no session has taken.
     pub untaken: usize,
-    /// What a session of it said it can't go on with, until one goes on or says a status.
+    /// What a session of it said it can't go on with, until one goes on or says a status,
+    /// or the run that the session was of ends.
     pub blocked: Option<Blocked>,
     pub issues: Issues,
 }
@@ -42,6 +43,9 @@ pub struct Blocked {
     /// When it was said.
     pub at: String,
     pub issue: Option<IssueNumber>,
+    /// Whether it is proven that a session of the repo said it: it came through the socket
+    /// that only that repo's session has.
+    pub proven: bool,
 }
 
 /// Whether a session of a repo runs.
@@ -108,6 +112,14 @@ pub struct Sources<'a> {
     pub now: DateTime<Utc>,
 }
 
+impl Sources<'_> {
+    /// The repo's block, which ends with the run whose session said it.
+    pub fn block_of(&self, repo: &RepoName) -> Option<&bus::Block> {
+        let block = self.bus.block_of(repo);
+        block.filter(|block| !self.runs.ended_after(repo, block.at))
+    }
+}
+
 /// The listed repos in the operator's order, then the others heard from.
 pub fn decks<Z: TimeZone>(sources: &Sources, zone: &Z) -> Vec<Deck>
 where
@@ -132,7 +144,7 @@ where
     let session = presence(sources, repo);
     let threads = bus.threads(repo);
     let asking = calls.asking(repo, *now).into_iter();
-    let block = bus.block_of(repo);
+    let block = sources.block_of(repo);
     let issues = match sources.shelves.of(repo) {
         None => Issues::None {
             why: "not on the list".into(),
@@ -163,6 +175,7 @@ where
             reason: block.reason.clone(),
             at: show_time(block.at, zone),
             issue: block.issue,
+            proven: block.proven,
         }),
         issues,
     }

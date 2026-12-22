@@ -194,11 +194,14 @@ impl Hub {
     /// wait for systemd, and for each other. Nothing else waits for them.
     pub fn refresh(&self) {
         let _looking = self.0.looking.lock().expect("a look at what runs panicked");
-        let turn = self.owner().runs_turn;
+        let (turn, began) = {
+            let owner = self.owner();
+            (owner.runs_turn, (owner.now)())
+        };
         let look = self.0.runner.list();
         let mut owner = self.owner();
         if owner.runs_turn == turn {
-            owner.runs.take_in(look);
+            owner.runs.take_in(look, began);
             owner.publish();
         }
     }
@@ -209,7 +212,8 @@ impl Hub {
         let mut owner = self.owner();
         owner.runs_turn.give_up();
         let error = format!("cannot tell what Ludwig runs: {OVERDUE}");
-        owner.runs.take_in(Err(UnitsError(error)));
+        let now = (owner.now)();
+        owner.runs.take_in(Err(UnitsError(error)), now);
         owner.publish();
     }
 
@@ -447,8 +451,20 @@ impl Hub {
     }
 
     /// The speaker's repo goes on; with an issue, only a block about that issue ends.
-    pub fn unblocked(&self, speaker: &Speaker, issue: Option<IssueNumber>) -> Result<(), HubError> {
-        self.settle(|bus, now| bus.unblocked(speaker, issue, now))
+    /// Whether it was blocked, so that the block ended: a block whose run ended is none.
+    pub fn unblocked(
+        &self,
+        speaker: &Speaker,
+        issue: Option<IssueNumber>,
+    ) -> Result<bool, HubError> {
+        let mut owner = self.owner();
+        if owner.sources().block_of(speaker.repo()).is_none() {
+            return Ok(false);
+        }
+        let facts = owner.bus.unblocked(speaker, issue, (owner.now)())?;
+        let ended = !facts.is_empty();
+        owner.record(facts)?;
+        Ok(ended)
     }
 
     /// A session is there, though it has nothing to say yet.

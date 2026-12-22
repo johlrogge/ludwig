@@ -301,7 +301,8 @@
       "blocked": {
         "reason": "The sandbox has no network, so the probe can't run",
         "at": "21 Dec 12:11",
-        "issue": 13
+        "issue": 13,
+        "proven": true
       },
       "issues": {
         "state": "read",

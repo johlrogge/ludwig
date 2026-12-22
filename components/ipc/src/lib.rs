@@ -116,6 +116,10 @@ pub enum Reply {
     Sent(Sent),
     /// What was asked for is recorded.
     Done,
+    /// Whether the session's repo was blocked, so that the block ended.
+    Unblocked {
+        ended: bool,
+    },
     /// Messages to a repo, oldest first.
     Inbox(Vec<Incoming>),
     Files(Vec<File>),
@@ -216,7 +220,10 @@ mod tests {
             }),
             Request::NextMessage | Request::Unanswered => Reply::Inbox(vec![]),
             Request::Files(_) => Reply::Files(vec![file(3)]),
-            Request::Arrive | Request::Take(_) | Request::Unblocked { .. } => Reply::Done,
+            Request::Arrive | Request::Take(_) => Reply::Done,
+            Request::Unblocked { issue } => Reply::Unblocked {
+                ended: issue.is_some(),
+            },
             Request::Blocked { reason, issue } => Reply::Refused(format!("no: {reason} {issue:?}")),
             Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
         }
@@ -277,7 +284,8 @@ mod tests {
                 .blocked(sender(), "No network".into(), issue)
                 .unwrap_err();
             assert_eq!(refused.to_string(), "no: No network Some(IssueNumber(13))");
-            client.unblocked(sender(), None).unwrap();
+            assert!(!client.unblocked(sender(), None).unwrap());
+            assert!(client.unblocked(sender(), issue).unwrap());
             client.take(sender(), id("7")).unwrap();
             assert_eq!(client.next_message(sender()).unwrap(), None);
             assert_eq!(client.unanswered(sender()).unwrap(), []);

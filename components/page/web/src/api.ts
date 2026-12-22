@@ -226,7 +226,7 @@ export interface Deck {
   readonly untaken: number;
   /**
    * What a session of it said it can't go on with, until one says it goes on or says a
-   * status; null if none did.
+   * status, or the run that the session was of ends; null if none did.
    */
   readonly blocked: Blocked | null;
   readonly issues: Issues;
@@ -240,6 +240,11 @@ export interface Blocked {
   readonly at: string;
   /** An issue of the repo that it is about, or null. */
   readonly issue: number | null;
+  /**
+   * Whether it is proven that a session of the repo said it: it came through the socket that
+   * only that repo's session has. Otherwise any session may have claimed the repo.
+   */
+  readonly proven: boolean;
 }
 
 /** What is known of a repo's issues. */

@@ -1,6 +1,7 @@
 //! What is known of the sessions that Ludwig runs, from the looks so far.
 
 use bus::RepoName;
+use chrono::{DateTime, Utc};
 use repos::Repo;
 use runner::{Found, Run, Runner, UnitsError};
 
@@ -14,6 +15,16 @@ pub struct Runs {
     pub doors: Vec<String>,
     /// What went wrong at the latest look.
     latest: Vec<String>,
+    /// The runs that were seen to run and then not, since the daemon started.
+    ended: Vec<Ended>,
+}
+
+/// A run of a repo that ran from `since` and no longer did at the look that began `seen`,
+/// or when the next one started.
+struct Ended {
+    repo: RepoName,
+    since: DateTime<Utc>,
+    seen: DateTime<Utc>,
 }
 
 /// The latest look at a repo's run failed, so what runs for it can't be told now.
@@ -45,11 +56,14 @@ impl Runs {
             lasting,
             doors: Vec::new(),
             latest: Vec::new(),
+            ended: Vec::new(),
         }
     }
 
-    /// Take in a look. Where it failed, the last that was known stays, and is stale.
-    pub fn take_in(&mut self, look: Result<Vec<Found>, UnitsError>) {
+    /// Take in a look that began `at` this time. Where it failed, the last that was known
+    /// stays, and is stale. A run that ran at the last look and doesn't now has ended: it
+    /// stopped, failed, or is gone with its repo from the list.
+    pub fn take_in(&mut self, look: Result<Vec<Found>, UnitsError>, at: DateTime<Utc>) {
         self.latest.clear();
         let found = match look {
             Ok(found) => found,
@@ -63,11 +77,15 @@ impl Runs {
         };
         let mut before = std::mem::take(&mut self.known);
         for Found { repo: name, run } in found {
-            let at = before.iter().position(|known| known.name == name);
-            let old = at.map(|at| before.remove(at));
+            let position = before.iter().position(|known| known.name == name);
+            let old = position.map(|position| before.remove(position));
             let (listed, last) = old.map_or((None, None), |old| (old.listed, old.run));
             let (run, stale) = match run {
-                Ok(run) => (Some(run), false),
+                Ok(run) => {
+                    self.ended
+                        .extend(ended(&name, last.as_ref(), Some(&run), at));
+                    (Some(run), false)
+                }
                 Err(error) => {
                     self.latest.push(format!("{name}: {error}"));
                     let stale = last.is_some();
@@ -81,6 +99,22 @@ impl Runs {
                 stale,
             });
         }
+        for gone in before {
+            let ended = ended(&gone.name, gone.run.as_ref(), None, at);
+            self.ended.extend(ended);
+        }
+    }
+
+    /// Whether the run of the repo that ran `at` this time has ended: it was seen to end,
+    /// or a run that started later runs now. Nothing is known of a repo that Ludwig doesn't
+    /// run, nor of what ended before the daemon started.
+    pub fn ended_after(&self, repo: &RepoName, at: DateTime<Utc>) -> bool {
+        let newer = matches!(
+            self.run_of(repo),
+            Ok(Some(Run::Running { since, .. })) if *since > at
+        );
+        let seen = self.ended.iter().filter(|ended| ended.repo == *repo);
+        newer || seen.into_iter().any(|e| e.since <= at && at < e.seen)
     }
 
     /// What is known to run for the repo, if anything is. What an earlier look found is no
@@ -98,5 +132,86 @@ impl Runs {
     pub fn problems(&self) -> impl Iterator<Item = String> {
         let now = self.doors.iter().chain(&self.latest);
         self.lasting.iter().chain(now).cloned()
+    }
+}
+
+/// The run that ran before and doesn't now, if one did: another run is another start.
+fn ended(
+    repo: &RepoName,
+    before: Option<&Run>,
+    now: Option<&Run>,
+    seen: DateTime<Utc>,
+) -> Option<Ended> {
+    let Some(Run::Running { id, since, .. }) = before else {
+        return None;
+    };
+    let seen = match now {
+        Some(Run::Running { id: still, .. }) if still == id => return None,
+        // It ended before the next one started.
+        Some(Run::Running { since: next, .. }) => seen.min(*next),
+        _ => seen,
+    };
+    Some(Ended {
+        repo: repo.clone(),
+        since: *since,
+        seen,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use repos::Bytes;
+    use runner::{MemoryUnits, RunId, Usage};
+
+    fn at(minute: u32) -> DateTime<Utc> {
+        format!("2026-12-22T11:{minute:02}:00Z").parse().unwrap()
+    }
+
+    fn name(name: &str) -> RepoName {
+        name.parse().unwrap()
+    }
+
+    fn running(id: &str, since: u32) -> Run {
+        Run::Running {
+            id: RunId(id.into()),
+            since: at(since),
+            usage: Usage::default(),
+            dir: "/projects/mdma".into(),
+            limit: Bytes::gb(8),
+            isolated: true,
+        }
+    }
+
+    fn found(run: Result<Run, UnitsError>) -> Vec<Found> {
+        vec![Found {
+            repo: name("mdma"),
+            run,
+        }]
+    }
+
+    fn runs() -> Runs {
+        Runs::new(&Runner::new(vec![], MemoryUnits::new(|| at(0))), vec![])
+    }
+
+    #[test]
+    fn a_run_ends_when_it_is_gone_or_another_runs() {
+        let mdma = name("mdma");
+        let mut runs = runs();
+        runs.take_in(Ok(found(Ok(running("run-1", 1)))), at(2));
+        assert!(!runs.ended_after(&mdma, at(3)));
+        runs.take_in(Ok(found(Ok(running("run-2", 4)))), at(5));
+        assert!(runs.ended_after(&mdma, at(3)), "run-1 ended");
+        assert!(!runs.ended_after(&mdma, at(4)), "run-2 runs");
+
+        // A failed look tells nothing.
+        runs.take_in(Err(UnitsError("no systemd".into())), at(6));
+        runs.take_in(Ok(found(Err(UnitsError("hidden".into())))), at(7));
+        assert!(!runs.ended_after(&mdma, at(4)));
+
+        runs.take_in(Ok(vec![]), at(8));
+        assert!(runs.ended_after(&mdma, at(4)), "gone from the list");
+        assert!(!runs.ended_after(&mdma, at(9)), "said after it ended");
+        assert!(!runs.ended_after(&name("utsikt"), at(4)), "never run");
     }
 }
