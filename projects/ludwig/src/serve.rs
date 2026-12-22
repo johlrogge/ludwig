@@ -39,6 +39,9 @@ const GRACE: Duration = Duration::from_secs(2);
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 const SESSIONS_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How often the network door's certificate is looked at.
+const CERTIFICATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
 /// How often the hub reads the issues of the listed repos, while the page is open.
 const ISSUES_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -124,18 +127,18 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         web.with_graceful_shutdown(stopped()).into_future(),
     )];
     let lan_url = lan.as_ref().map(|lan| lan.url.clone());
+    let mut looks = vec![
+        tokio::spawn(look_at_runs(hub.clone(), doors)),
+        tokio::spawn(look_at_sessions(hub.clone())),
+        tokio::spawn(look_at_issues(hub.clone())),
+    ];
     if let Some(lan) = lan {
         let web = axum::serve(lan.listener, web::router(hub.clone(), lan.door));
         webs.push(tokio::spawn(
             web.with_graceful_shutdown(stopped()).into_future(),
         ));
+        looks.push(tokio::spawn(keep_certificate(hub.clone(), lan.certificate)));
     }
-
-    let looks = [
-        tokio::spawn(look_at_runs(hub.clone(), doors)),
-        tokio::spawn(look_at_sessions(hub.clone())),
-        tokio::spawn(look_at_issues(hub.clone())),
-    ];
 
     println!("Ludwig is at http://127.0.0.1:{port}/");
     if let Some(url) = lan_url {
@@ -222,6 +225,22 @@ async fn look_at_runs(hub: Hub, mut doors: Doors) {
             return;
         }
         doors.keep();
+    }
+}
+
+/// Renew the network door's certificate when it is due, and say so on the page when that
+/// fails or it is close to expiring.
+async fn keep_certificate(hub: Hub, certificate: tls::Certificate) {
+    let mut ticks = tokio::time::interval(CERTIFICATE_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let certificate = certificate.clone();
+        let renewing = move || lan::renew(&certificate, time::OffsetDateTime::now_utc());
+        match tokio::task::spawn_blocking(renewing).await {
+            Ok(problem) => hub.network_has(problem),
+            Err(_) => return,
+        }
     }
 }
 

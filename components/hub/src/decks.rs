@@ -153,6 +153,8 @@ pub struct Sources<'a> {
     pub calls: &'a Calls,
     pub progress: &'a Progress,
     pub devices: &'a devices::Devices,
+    /// What is wrong with the page's door on the network now.
+    pub network: Option<&'a str>,
     pub now: DateTime<Utc>,
 }
 

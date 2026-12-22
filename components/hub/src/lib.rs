@@ -149,6 +149,8 @@ struct Owner {
     calls: Calls,
     progress: Progress,
     devices: Devices,
+    /// What is wrong with the page's door on the network now.
+    network: Option<String>,
     /// The pairing code that can be used now. Never in the view, never stored.
     pairing: Pairing,
     /// Where device keys come from.
@@ -202,6 +204,7 @@ impl Hub {
             calls: Calls::default(),
             progress: Progress::default(),
             devices,
+            network: None,
             pairing: Pairing::new(OsRandom),
             random: Box::new(OsRandom),
             handed_out: BTreeMap::new(),
@@ -397,6 +400,14 @@ impl Hub {
     pub fn need_doors(&self) -> Vec<RepoName> {
         let owner = self.owner();
         owner.runs.known.iter().map(|k| k.name.clone()).collect()
+    }
+
+    /// What is wrong with the page's door on the network now, such as its certificate; it
+    /// replaces what was wrong before.
+    pub fn network_has(&self, problem: Option<String>) {
+        let mut owner = self.owner();
+        owner.network = problem;
+        owner.publish();
     }
 
     /// What is wrong with the doors now; it replaces what was wrong before.
@@ -769,6 +780,7 @@ impl Owner {
             calls: &self.calls,
             progress: &self.progress,
             devices: &self.devices,
+            network: self.network.as_deref(),
             now: (self.now)(),
         }
     }
@@ -970,6 +982,19 @@ mod tests {
         assert_eq!(view(&hub).devices, []);
         drop(hub);
         assert_eq!(open(log).admit_device(&token), None);
+    }
+
+    #[test]
+    fn what_is_wrong_with_the_network_door_shows_until_it_isnt() {
+        let hub = open(MemoryLog::default());
+        hub.network_has(Some("the certificate expires 5 Jan 12:00".into()));
+        let problem = view(&hub).problem.clone();
+        assert_eq!(
+            problem.as_deref(),
+            Some("the certificate expires 5 Jan 12:00")
+        );
+        hub.network_has(None);
+        assert_eq!(view(&hub).problem, None);
     }
 
     #[test]

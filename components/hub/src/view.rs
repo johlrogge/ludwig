@@ -85,9 +85,15 @@ impl View {
             runs,
             activities,
             devices,
+            network,
             ..
         } = sources;
-        let problems: Vec<_> = runs.problems().chain(activities.problems()).collect();
+        let network = network.map(str::to_owned);
+        let problems: Vec<_> = runs
+            .problems()
+            .chain(network)
+            .chain(activities.problems())
+            .collect();
         Self {
             bus: bus
                 .view(zone, &runs.colors)
