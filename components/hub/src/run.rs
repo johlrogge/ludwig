@@ -140,7 +140,6 @@ impl Hub {
         let id = {
             let mut owner = self.owner();
             let now = (owner.now)();
-            owner.errands.age(now);
             if let Some(id) = owner.errands.going(repo, now) {
                 return Err(RunError::Going {
                     repo: repo.clone(),

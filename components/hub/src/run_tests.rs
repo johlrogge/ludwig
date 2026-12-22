@@ -577,7 +577,7 @@ fn a_repo_lists_its_own_commands_through_its_own_door() {
 }
 
 #[test]
-fn output_is_dropped_after_10_minutes_even_if_nothing_else_happens() {
+fn unfetched_output_is_dropped_by_the_first_view_after_10_minutes() {
     let fixture = Fixture::new(vec![Ok((0, b"one".to_vec()))]);
     fixture.run("status", &[]).unwrap();
     fixture.work();

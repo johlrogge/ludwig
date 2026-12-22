@@ -732,9 +732,6 @@ impl Hub {
     /// at the sessions or the issues found isn't shown as current.
     pub fn subscribe(&self) -> Option<watch::Receiver<Arc<View>>> {
         let mut owner = self.owner();
-        let now = (owner.now)();
-        owner.activities.age(now);
-        owner.shelves.age(now);
         owner.publish();
         let views = owner.views.as_ref().map(watch::Sender::subscribe);
         self.0.visits.notify_waiters();
@@ -837,10 +834,17 @@ impl Owner {
     }
 
     /// Send the view, unless it looks like the last one.
-    /// Show the view, once what runs printed and is too old to keep is gone.
-    fn publish(&mut self) {
-        let now = (self.now)();
+    /// Forget what is too old to show: looks that no longer tell what is now, and what
+    /// runs printed that nobody fetched in time.
+    fn age(&mut self, now: DateTime<Utc>) {
+        self.activities.age(now);
+        self.shelves.age(now);
         self.errands.age(now);
+    }
+
+    /// Show the view, of what is not too old to show.
+    fn publish(&mut self) {
+        self.age((self.now)());
         let Some(views) = &self.views else { return };
         let view = (self.show)(&self.sources());
         views.send_if_modified(|last| {
