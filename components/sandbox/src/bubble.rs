@@ -378,7 +378,12 @@ mod tests {
                 address: address.into(),
             }],
         };
-        let keys = vec![key(), key()];
+        let keys = ["admin@stage.local", "admin@prod.local"].map(|host| ssh::AgentKey {
+            key: key(),
+            hosts: vec![host.parse().unwrap()],
+            known_hosts: "/k".into(),
+        });
+        let keys = keys.into();
         seen.keyed = Some(Keyed {
             identities: vec![
                 identity("admin@stage.local", [192, 168, 1, 5]),

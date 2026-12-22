@@ -95,7 +95,8 @@ pub(crate) fn check(entries: &[SshEntry]) -> Result<(), String> {
     if entries.is_empty() {
         return Err("ssh: the list has no key".into());
     }
-    let mut seen: Vec<(&str, usize)> = Vec::new();
+    // ssh matches a host's block whatever the case.
+    let mut seen: Vec<(String, usize)> = Vec::new();
     for (number, entry) in entries.iter().enumerate() {
         // By number: an id isn't shown.
         if let Some(first) = entries[..number].iter().position(|e| e.key == entry.key) {
@@ -106,7 +107,8 @@ pub(crate) fn check(entries: &[SshEntry]) -> Result<(), String> {
             return Err("ssh: hosts is empty, so the key would be of no use".into());
         }
         for host in &entry.hosts {
-            match seen.iter().find(|(name, _)| *name == host.name) {
+            let lower = host.name.to_ascii_lowercase();
+            match seen.iter().find(|(name, _)| *name == lower) {
                 Some((_, at)) if *at == number => {
                     return Err(format!("ssh: {} is listed twice", host.name));
                 }
@@ -114,7 +116,7 @@ pub(crate) fn check(entries: &[SshEntry]) -> Result<(), String> {
                     let name = &host.name;
                     return Err(format!("ssh: {name} is listed under two keys"));
                 }
-                None => seen.push((&host.name, number)),
+                None => seen.push((lower, number)),
             }
         }
     }
@@ -166,10 +168,14 @@ mod tests {
     fn each_host_has_one_key_and_each_key_is_listed_once() {
         let two = [entry("k1", &["a@x"]), entry("k2", &["a@y", "b@z"])];
         assert!(check(&two).is_ok());
-        let shared = [entry("k1", &["a@x"]), entry("k2", &["b@y", "b@x"])];
+        let shared = [entry("k1", &["a@x"]), entry("k2", &["b@y", "b@X"])];
         assert_eq!(
             check(&shared).unwrap_err(),
-            "ssh: x is listed under two keys"
+            "ssh: X is listed under two keys"
+        );
+        assert_eq!(
+            check(&[entry("k", &["a@Stage.local", "b@stage.LOCAL"])]).unwrap_err(),
+            "ssh: stage.LOCAL is listed twice"
         );
         let again = [entry("k1", &["a@x"]), entry("k1", &["a@y"])];
         assert_eq!(check(&again).unwrap_err(), "ssh: key 2 is key 1 again");

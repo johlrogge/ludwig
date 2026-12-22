@@ -260,6 +260,12 @@ impl Sandboxes {
             known_hosts.push_str(&ssh::known_hosts(&hosts, &entry.known_hosts, keygen)?);
             identities.push(ssh::Identity { public, hosts });
         }
+        let keys = ssh.iter().zip(keys).map(|(entry, key)| ssh::AgentKey {
+            key,
+            hosts: entry.hosts.clone(),
+            known_hosts: entry.known_hosts.clone(),
+        });
+        let keys = keys.collect();
         let agent = ssh::Agent::prepare(&places.agent, self.tools.ssh_add.path()?, keys)?;
         Ok(Keyed {
             identities,

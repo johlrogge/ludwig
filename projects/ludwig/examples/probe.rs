@@ -327,9 +327,10 @@ fn work(checks: &mut Checks) {
     );
 }
 
-/// A session with an ssh agent and two keys, made here and thrown away: one for GitHub,
-/// and one for its other name, ssh.github.com. It may reach them on port 22, and nothing
-/// else there, and ssh offers each only its own key.
+/// A session with an ssh agent and two keys, made here and thrown away: one for GitHub
+/// and one for GitLab, whose host keys differ. It may reach them on port 22, and nothing
+/// else there; ssh offers each only its own key, and the agent signs for neither with the
+/// other's.
 fn ssh(
     sandboxes: &Sandboxes,
     instance: &Instance,
@@ -372,7 +373,7 @@ fn ssh(
         Ok(file)
     };
     let known_hosts = scan("github.com", "known_hosts")?;
-    let other_known_hosts = scan("ssh.github.com", "other_known_hosts")?;
+    let other_known_hosts = scan("gitlab.com", "other_known_hosts")?;
     let token = places.config.join("ludwig/tokens/keyed");
     fs::create_dir_all(token.parent().ok_or("no directory")?)?;
     fs::write(&token, "0.not-a-real-token:x")?;
@@ -395,7 +396,7 @@ fn ssh(
             },
             Ssh {
                 key: other_id.clone(),
-                hosts: vec!["git@ssh.github.com".parse()?],
+                hosts: vec!["git@gitlab.com".parse()?],
                 known_hosts: other_known_hosts,
             },
         ],
@@ -459,7 +460,7 @@ fn ssh(
     checks.works(
         "only its hosts' keys in known_hosts, from each key's file",
         &format!(
-            "grep -q '^github.com' ~/.ssh/known_hosts && grep -q '^ssh.github.com' \
+            "grep -q '^github.com' ~/.ssh/known_hosts && grep -q '^gitlab.com' \
              ~/.ssh/known_hosts && ! grep -q {MARK} ~/.ssh/known_hosts"
         ),
     );
@@ -467,29 +468,82 @@ fn ssh(
         "its host, by SSH, with the host's key",
         "ssh -o BatchMode=yes -T github.com 2>&1 | grep -q 'Permission denied (publickey)'",
     );
-    // ssh says each key that it offers.
-    let offers = |host: &str, own: usize, other: usize| {
+    // ssh says each key that it offers, by its fingerprint.
+    let fingerprint = |key: &Path| -> Result<String, Failure> {
+        let found = output(&format!("ssh-keygen -lf '{}.pub'", key.display()))?;
+        let found = found.split(' ').nth(1).ok_or("no fingerprint")?;
+        Ok(found.to_owned())
+    };
+    let prints = [fingerprint(&key)?, fingerprint(&other_key)?];
+    let offered = |host: &str, own: usize, options: &str| {
         format!(
-            "ssh -v -o BatchMode=yes -T {host} 2>&1 | grep 'Offering public key' > \
-             /tmp/offered; grep -q ludwig-key-{own}.pub /tmp/offered && ! grep -q \
-             ludwig-key-{other}.pub /tmp/offered"
+            "ssh -v -o BatchMode=yes {options} -T {host} 2>&1 | grep 'Offering public key' \
+             > /tmp/offered; [ \"$(grep -c . /tmp/offered)\" = 1 ] && grep -qF {} \
+             /tmp/offered",
+            prints[own - 1]
         )
     };
     checks.works(
-        "github.com is offered its own key, and not the other",
-        &offers("github.com", 1, 2),
+        "github.com is offered its own key, and no other",
+        &offered("github.com", 1, ""),
     );
     checks.works(
-        "ssh.github.com is offered its own key, and not the other",
-        &offers("ssh.github.com", 2, 1),
+        "gitlab.com is offered its own key, and no other",
+        &offered("gitlab.com", 2, ""),
+    );
+    checks.works(
+        "its config offers each host only its own key",
+        "ssh -G github.com | grep -qx 'identitiesonly yes' && ssh -G github.com | grep -qx \
+         'identityfile ~/.ssh/ludwig-key-1.pub' && ssh -G gitlab.com | grep -qx \
+         'identityfile ~/.ssh/ludwig-key-2.pub'",
+    );
+    // Without the config, the agent itself offers gitlab.com only its key, by name or by
+    // address: it goes by the host's key.
+    let bare = "-F /dev/null -o UserKnownHostsFile=~/.ssh/known_hosts \
+                -o StrictHostKeyChecking=yes -o IdentitiesOnly=no";
+    checks.works(
+        "the agent offers gitlab.com only its own key, without the config",
+        &offered("git@gitlab.com", 2, bare),
+    );
+    let address = output("getent ahostsv4 gitlab.com | head -n 1 | cut -d ' ' -f 1")?;
+    checks.works(
+        "the agent offers gitlab.com only its own key, by its address",
+        &offered(
+            &format!("git@{address}"),
+            2,
+            &format!("{bare} -o HostKeyAlias=gitlab.com"),
+        ),
+    );
+    // Signing with a key, but not for ssh to its host.
+    let message = checks.repo.join(".git/message");
+    fs::write(&message, "probe")?;
+    let sign = |public: &str| {
+        format!(
+            "{NO_PROMPT} ssh-keygen -Y sign -f {public} -n file {} </dev/null",
+            message.display()
+        )
+    };
+    let refused = !checks.inside(&sign("~/.ssh/ludwig-key-1.pub"));
+    let shown = checks.outside(&agent_outside(
+        None,
+        &format!(
+            "{NO_PROMPT} ssh-add -q '{}' </dev/null && {}",
+            key.display(),
+            sign(&format!("'{}.pub'", key.display()))
+        ),
+    ));
+    checks.note(
+        "a signature with a key, outside ssh to its host",
+        refused,
+        shown,
     );
     checks.refused(
         "port 22 of a host that isn't listed",
-        "socat -u OPEN:/dev/null TCP4:gitlab.com:22,connect-timeout=5",
+        "socat -u OPEN:/dev/null TCP4:codeberg.org:22,connect-timeout=5",
     );
     checks.works(
         "another port of a host that isn't listed",
-        "socat -u OPEN:/dev/null TCP4:gitlab.com:443,connect-timeout=5",
+        "socat -u OPEN:/dev/null TCP4:codeberg.org:443,connect-timeout=5",
     );
     port_22_over_ipv6(&mut checks)?;
     agent_directory(&mut checks, &instance.places(&"keyed".parse()?).agent);
@@ -500,9 +554,9 @@ fn ssh(
 /// The filter refuses port 22 over IPv6 to everything. A computer that reaches no IPv6
 /// address can't show that, and says so.
 fn port_22_over_ipv6(checks: &mut Checks) -> Result<(), Failure> {
-    let found = output("getent ahostsv6 gitlab.com | head -n 1 | cut -d ' ' -f 1");
+    let found = output("getent ahostsv6 codeberg.org | head -n 1 | cut -d ' ' -f 1");
     let Ok(address) = found else {
-        println!("  skipped: port 22 over IPv6, as gitlab.com has no IPv6 address here");
+        println!("  skipped: port 22 over IPv6, as codeberg.org has no IPv6 address here");
         return Ok(());
     };
     let connect =

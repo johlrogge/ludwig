@@ -213,17 +213,27 @@ fn replace(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     fs::rename(new, dir.join(name))
 }
 
+/// A key for the agent, which signs with it only for its hosts.
+#[derive(Debug)]
+pub struct AgentKey {
+    pub key: Secret,
+    pub hosts: Vec<SshHost>,
+    /// The operator's file with the hosts' keys, which the agent binds the key to. Never
+    /// the session's copy, which it can change.
+    pub known_hosts: PathBuf,
+}
+
 /// The ssh agent of one session, with the keys that it is to get.
 #[derive(Debug)]
 pub struct Agent {
     dir: PathBuf,
     ssh_add: PathBuf,
-    keys: Vec<Secret>,
+    keys: Vec<AgentKey>,
 }
 
 impl Agent {
     /// Ready for a new agent: no socket of an old one is left.
-    pub(crate) fn prepare(dir: &Path, ssh_add: &Path, keys: Vec<Secret>) -> io::Result<Self> {
+    pub(crate) fn prepare(dir: &Path, ssh_add: &Path, keys: Vec<AgentKey>) -> io::Result<Self> {
         let socket = dir.join(SOCKET);
         if socket.as_os_str().len() > 107 {
             let error = format!("{} is too long for a socket", socket.display());
@@ -249,7 +259,9 @@ impl Agent {
     }
 
     /// Give the keys to the agent of a command that was started, once it listens. Each
-    /// goes through a pipe, and never to a file.
+    /// goes through a pipe, and never to a file, and is bound to its hosts' keys: the
+    /// agent signs with it only for ssh that is connected to one of them, as the user
+    /// listed, and never for anything else.
     pub(crate) fn load(&self, limit: Duration) -> Result<(), SandboxError> {
         let deadline = Instant::now() + limit;
         let socket = self.dir.join(SOCKET);
@@ -259,9 +271,18 @@ impl Agent {
             }
             thread::sleep(Duration::from_millis(20));
         }
-        for key in &self.keys {
+        for AgentKey {
+            key,
+            hosts,
+            known_hosts,
+        } in &self.keys
+        {
             let mut add = Command::new(&self.ssh_add);
-            add.args(["-q", "-"]).env("SSH_AUTH_SOCK", &socket);
+            add.arg("-q").arg("-H").arg(known_hosts);
+            for host in hosts {
+                add.arg("-h").arg(host.to_string());
+            }
+            add.arg("-").env("SSH_AUTH_SOCK", &socket);
             add.env("SSH_ASKPASS_REQUIRE", "never")
                 .env_remove("DISPLAY")
                 .env_remove("WAYLAND_DISPLAY");
@@ -597,34 +618,85 @@ bmRsZQAAAAAAAAAFcHJvYmUBAgMEBQY=
         assert!(!error.contains("no key"), "{error}");
     }
 
-    /// The real agent, with keys made for the test.
+    /// What runs beside the real agent: it lists the keys, and then tries each key on each
+    /// host, `$1` with the other key and `$2` with its own. A host is an sshd that ssh starts
+    /// itself, so nothing listens on a port. `$0` is the test's directory, `$3` sshd.
+    const TRIES: &str = r#"ssh-add -L
+ludwig_try() {
+  ssh -F /dev/null -o BatchMode=yes -o UserKnownHostsFile="$0/known_hosts" \
+    -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes -i "$0/$2.pub" \
+    -o ProxyCommand="$1 -i -f /dev/null -o HostKey=$0/host-$3 \
+    -o AuthorizedKeysFile=$0/authorized_keys -o StrictModes=no -o UsePAM=no \
+    -o PidFile=none -o LogLevel=QUIET" "host-$3.test" true </dev/null >/dev/null 2>&1
+  echo "$2 on $3: $?"
+}
+for ludwig_host in a b; do
+  for ludwig_key in one two; do
+    ludwig_try "$ludwig_sshd" "$ludwig_key" "$ludwig_host"
+  done
+done
+echo hi > "$0/message"
+ssh-keygen -Y sign -f "$0/one.pub" -n file "$0/message" </dev/null >/dev/null 2>&1
+echo "signed without ssh: $?"
+"#;
+
+    /// sshd, which is beside ssh.
+    fn sshd() -> PathBuf {
+        let path = std::env::var_os("PATH").unwrap();
+        let ssh = std::env::split_paths(&path).map(|dir| dir.join("ssh"));
+        let ssh = ssh.into_iter().find(|ssh| ssh.exists()).unwrap();
+        let sshd = ssh.canonicalize().unwrap().with_file_name("sshd");
+        assert!(sshd.exists(), "{}", sshd.display());
+        sshd
+    }
+
+    /// The real agent, with keys made for the test, and hosts that are sshd started by ssh.
     #[test]
-    fn the_agent_gets_every_key_through_its_socket_and_ends_with_the_command() {
+    fn the_agent_gets_every_key_and_signs_with_each_only_for_its_own_host() {
         let root = tempfile::tempdir().unwrap();
-        let (one, first) = made_key(root.path(), "one");
-        let (two, second) = made_key(root.path(), "two");
-        let agent = Agent::prepare(
-            &root.path().join("agent"),
-            Path::new("ssh-add"),
-            vec![one, two],
-        );
-        let agent = agent.unwrap();
+        let dir = root.path();
+        let (one, first) = made_key(dir, "one");
+        let (two, second) = made_key(dir, "two");
+        fs::write(dir.join("authorized_keys"), first.clone() + &second).unwrap();
+        let mut known = String::new();
+        for host in ["a", "b"] {
+            let (_, public) = made_key(dir, &format!("host-{host}"));
+            let public = public.split(' ').take(2).collect::<Vec<_>>().join(" ");
+            known.push_str(&format!("host-{host}.test {public}\n"));
+        }
+        // Another host's key, which ssh-add leaves out.
+        known.push_str("other.test ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther\n");
+        fs::write(dir.join("known_hosts"), known).unwrap();
+        let user = Command::new("id").arg("-un").output().unwrap().stdout;
+        let user = String::from_utf8(user).unwrap();
+        let key = |key, host: &str| AgentKey {
+            key,
+            hosts: vec![format!("{}@host-{host}.test", user.trim()).parse().unwrap()],
+            known_hosts: dir.join("known_hosts"),
+        };
+        let keys = vec![key(one, "a"), key(two, "b")];
+        let agent = Agent::prepare(&dir.join("agent"), Path::new("ssh-add"), keys).unwrap();
         assert_eq!(agent.keys(), 2);
         let socket = agent.dir().join(SOCKET);
-        let inside = format!("SSH_AUTH_SOCK={} ssh-add -L", socket.display());
         let mut run = Command::new("/bin/sh");
         run.args(["-c", AGENT])
             .arg(agent.dir())
             .args(["ssh-agent", "ssh-add", "2"]);
-        run.args(["/bin/sh", "-c", &inside]);
-        without_prompts(&mut run).stdin(std::process::Stdio::null());
+        run.args(["/bin/sh", "-c", TRIES]).arg(dir);
+        without_prompts(&mut run)
+            .env("SSH_AUTH_SOCK", &socket)
+            .env("ludwig_sshd", sshd())
+            .stdin(std::process::Stdio::null());
         let running = run.stdout(std::process::Stdio::piped()).spawn().unwrap();
         agent.load(Duration::from_secs(10)).unwrap();
         let output = running.wait_with_output().unwrap();
         assert!(output.status.success());
+        let output = String::from_utf8(output.stdout).unwrap();
         // The command started once both were there.
-        let listed = String::from_utf8(output.stdout).unwrap();
-        assert_eq!(listed, first + &second);
+        let listed = first + &second;
+        let tries = "one on a: 0\ntwo on a: 255\none on b: 255\ntwo on b: 0\n\
+                     signed without ssh: 255\n";
+        assert_eq!(output, listed + tries);
         assert!(!socket.exists(), "the agent ended with the command");
 
         let error = agent.load(Duration::ZERO).unwrap_err();
