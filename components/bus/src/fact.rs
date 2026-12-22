@@ -2,8 +2,10 @@ use std::fmt;
 use std::str::FromStr;
 
 use attachment::Attachment;
+use devices::{DeviceFact, DeviceId, DeviceName, TokenHash};
 use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
+use stainless_facts::Operation;
 
 use crate::{Options, RepoName};
 
@@ -11,13 +13,15 @@ use crate::{Options, RepoName};
 pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
 
 /// What a fact is about: the session that did something, or whose item the operator
-/// dealt with, or the repo that the operator wrote to. A session is a plain string in
-/// the log and a repo is an object, so lines from before repos read as sessions.
+/// dealt with, or the repo that the operator wrote to, or a device that may use the page
+/// over the network. A session is a plain string in the log and the others are objects,
+/// so lines from before repos read as sessions.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum Subject {
     Session(SessionId),
     Repo { repo: RepoName },
+    Device { device: DeviceId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +95,32 @@ pub enum Value {
     Read { document: MessageId },
     /// Puts an open item off, or takes it back.
     Later { item: MessageId, later: bool },
+    /// The device that the fact is about may use the page over the network, with the key
+    /// whose hash this is. The key itself is never stored.
+    DevicePaired { name: DeviceName, hash: TokenHash },
+    /// The device that the fact is about may no longer.
+    DeviceRevoked,
+}
+
+/// What a fact says about a device, for [`devices::Devices`] to fold; `None` for the rest.
+pub fn device_fact(fact: &Fact) -> Option<DeviceFact> {
+    let Subject::Device { device: id } = fact.entity() else {
+        return None;
+    };
+    if fact.operation() != Operation::Assert {
+        return None;
+    }
+    let id = *id;
+    match fact.value() {
+        Value::DevicePaired { name, hash } => Some(DeviceFact::Paired {
+            id,
+            name: name.clone(),
+            hash: hash.clone(),
+            at: *fact.timestamp(),
+        }),
+        Value::DeviceRevoked => Some(DeviceFact::Revoked { id }),
+        _ => None,
+    }
 }
 
 /// The files of a document: at least one.
@@ -204,5 +234,47 @@ impl FromStr for MessageId {
 
     fn from_str(id: &str) -> Result<Self, Self::Err> {
         id.parse().map(Self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Bus;
+
+    #[test]
+    fn a_device_is_read_where_it_is_written_and_only_devices_fold_it() {
+        let hash = "630dcd2966c4336691125448bbb25b4ff412a49c732db2c8abc1b8581bd710dd";
+        let paired = format!(
+            r#"[{{"device":1}},{{"t":"DevicePaired","v":{{"name":"Phone","hash":"{hash}"}}}},"2026-12-22T11:00:00Z","operator","Assert"]"#
+        );
+        let revoked =
+            r#"[{"device":1},{"t":"DeviceRevoked"},"2026-12-22T11:05:00Z","operator","Assert"]"#;
+        let facts: Vec<Fact> = [paired.as_str(), revoked]
+            .map(|line| {
+                let fact = Fact::from_line(line).unwrap();
+                assert_eq!(fact.to_line().unwrap(), line);
+                fact
+            })
+            .into();
+        let id = "1".parse().unwrap();
+        assert_eq!(
+            facts.iter().map(device_fact).collect::<Vec<_>>(),
+            [
+                Some(DeviceFact::Paired {
+                    id,
+                    name: "Phone".to_owned().try_into().unwrap(),
+                    hash: hash.to_owned().try_into().unwrap(),
+                    at: "2026-12-22T11:00:00Z".parse().unwrap(),
+                }),
+                Some(DeviceFact::Revoked { id }),
+            ]
+        );
+        let bus = Bus::replay(facts.clone());
+        assert!(bus.repos().next().is_none());
+        let again = device_fact(&facts[1]).unwrap();
+        let fact = bus.of_device(again, "2026-12-22T11:05:00Z".parse().unwrap());
+        assert_eq!(fact, facts[1]);
+        assert_eq!(fact.source(), &Source::Operator);
     }
 }

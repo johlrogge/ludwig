@@ -105,7 +105,11 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     });
 
     let (stop_web, web_stopped) = oneshot::channel::<()>();
-    let web = axum::serve(listener, web::router(hub.clone(), port));
+    let door = web::Door::Local {
+        port,
+        network: None,
+    };
+    let web = axum::serve(listener, web::router(hub.clone(), door));
     let web = web.with_graceful_shutdown(async {
         let _ = web_stopped.await;
     });

@@ -538,5 +538,8 @@
         "problem": "issues/0007-screen.md: missing the title"
       }
     }
+  ],
+  "devices": [
+    { "id": 2, "name": "Phone", "pairedAt": "21 Dec 12:12" }
   ]
 }

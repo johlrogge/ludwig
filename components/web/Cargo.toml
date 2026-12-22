@@ -10,6 +10,7 @@ description = "The daemon's HTTP side: the page, its live view, its files and th
 attachment.workspace = true
 axum.workspace = true
 bus.workspace = true
+devices.workspace = true
 hub.workspace = true
 issue.workspace = true
 page.workspace = true

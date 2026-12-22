@@ -23,6 +23,9 @@ use ::sessions::{SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{Answer, Ask, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use devices::{
+    Code, DeviceId, DeviceName, Devices, OsRandom, PairError, Pairing, Random, Token, UnknownDevice,
+};
 use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
 use issue::{IssueFiles, IssueNumber, Shelf};
@@ -40,7 +43,7 @@ pub use progress::{DoingError, LONGEST_DOING, check_doing};
 use runs::Runs;
 use sessions::Activities;
 pub use sessions::{Activity, Session};
-pub use view::{Managed, RunView, View};
+pub use view::{DeviceView, Managed, RunView, View};
 
 /// How long a session that was handed a message has to take it. Taking it follows at once
 /// after printing it, so this only delays a message whose session died in between.
@@ -68,6 +71,10 @@ pub enum HubError {
     Work(#[from] WorkError),
     #[error(transparent)]
     Doing(#[from] DoingError),
+    #[error(transparent)]
+    Pair(#[from] PairError),
+    #[error(transparent)]
+    Device(#[from] UnknownDevice),
 }
 
 /// Why an issue was not handed to its repo.
@@ -141,6 +148,11 @@ struct Owner {
     issues_turn: Turn,
     calls: Calls,
     progress: Progress,
+    devices: Devices,
+    /// The pairing code that can be used now. Never in the view, never stored.
+    pairing: Pairing,
+    /// Where device keys come from.
+    random: Box<dyn Random>,
     /// The messages that were handed to a session that hasn't taken them yet, and when.
     /// Not a fact: after a restart a message may be handed out twice, but never lost.
     handed_out: BTreeMap<MessageId, DateTime<Utc>>,
@@ -169,8 +181,14 @@ impl Hub {
         Z: TimeZone + Send + 'static,
         Z::Offset: std::fmt::Display,
     {
+        let facts = log.read()?;
+        let mut devices = Devices::default();
+        facts
+            .iter()
+            .filter_map(bus::device_fact)
+            .for_each(|fact| devices.apply(fact));
         let mut owner = Owner {
-            bus: Bus::replay(log.read()?),
+            bus: Bus::replay(facts),
             log: Box::new(log),
             files: Arc::new(files),
             now: Box::new(now),
@@ -183,6 +201,9 @@ impl Hub {
             issues_turn: Turn::default(),
             calls: Calls::default(),
             progress: Progress::default(),
+            devices,
+            pairing: Pairing::new(OsRandom),
+            random: Box::new(OsRandom),
             handed_out: BTreeMap::new(),
             views: None,
         };
@@ -610,6 +631,45 @@ impl Hub {
         Ok((file.kind, files.get(&file.hash)?))
     }
 
+    /// A new code that pairs one device, for a while; the one before it is dead. Only for
+    /// the page on this computer: it is never in the view.
+    pub fn pairing_code(&self) -> Code {
+        let mut owner = self.owner();
+        let now = (owner.now)();
+        owner.pairing.issue(now)
+    }
+
+    /// Spend the pairing code and pair a device: the key it proves itself with from now on.
+    pub fn pair(&self, code: &str, name: DeviceName) -> Result<Token, HubError> {
+        let mut owner = self.owner();
+        let now = (owner.now)();
+        owner.pairing.redeem(code, now)?;
+        let token = Token::new(&mut *owner.random);
+        let paired = owner.devices.pair(name, &token, now);
+        let fact = owner.bus.of_device(paired, now);
+        owner.record(vec![fact])?;
+        Ok(token)
+    }
+
+    /// The paired device that `token` proves, if any.
+    pub fn admit_device(&self, token: &Token) -> Option<DeviceId> {
+        self.owner().devices.admit(token)
+    }
+
+    pub fn is_paired(&self, device: DeviceId) -> bool {
+        self.owner().devices.is_paired(device)
+    }
+
+    /// The device may no longer use the page. Its event streams end at the next view, which
+    /// this change is.
+    pub fn revoke(&self, device: DeviceId) -> Result<(), HubError> {
+        let mut owner = self.owner();
+        let now = (owner.now)();
+        let revoked = owner.devices.revoke(device)?;
+        let fact = owner.bus.of_device(revoked, now);
+        Ok(owner.record(vec![fact])?)
+    }
+
     /// The current view and every later one. `None` once the hub is closed. What an old look
     /// at the sessions or the issues found isn't shown as current.
     pub fn subscribe(&self) -> Option<watch::Receiver<Arc<View>>> {
@@ -685,6 +745,9 @@ impl Owner {
             return Ok(());
         }
         self.log.append(&facts)?;
+        for fact in facts.iter().filter_map(bus::device_fact) {
+            self.devices.apply(fact);
+        }
         self.bus.apply(facts);
         self.publish();
         Ok(())
@@ -705,6 +768,7 @@ impl Owner {
             shelves: &self.shelves,
             calls: &self.calls,
             progress: &self.progress,
+            devices: &self.devices,
             now: (self.now)(),
         }
     }
@@ -865,6 +929,58 @@ mod tests {
         );
         let next = hub.say(&sender(), None, "Back".into(), None).unwrap();
         assert!(next > document, "ids continue: {next}");
+    }
+
+    fn device(name: &str) -> DeviceName {
+        name.to_owned().try_into().unwrap()
+    }
+
+    #[test]
+    fn a_device_pairs_once_with_the_code_and_survives_a_restart() {
+        let log = MemoryLog::default();
+        let hub = open(log.clone());
+        assert!(matches!(
+            hub.pair("ABCDEFGH", device("Phone")),
+            Err(HubError::Pair(PairError::Wrong))
+        ));
+        let code = hub.pairing_code().to_string();
+        let mut views = hub.subscribe().unwrap();
+        views.mark_unchanged();
+        let token = hub.pair(&code, device("Phone")).unwrap();
+        assert!(views.has_changed().unwrap());
+        assert!(matches!(
+            hub.pair(&code, device("Tablet")),
+            Err(HubError::Pair(PairError::Spent))
+        ));
+        let phone = hub.admit_device(&token).unwrap();
+        let shown = serde_json::to_string(&*view(&hub)).unwrap();
+        assert!(shown.contains(r#""devices":[{"id":1,"name":"Phone","pairedAt":"21 Dec 11:03"}]"#));
+        assert!(!shown.contains(&code), "the code is never in the view");
+        let hash = String::from(token.hash());
+        assert!(!shown.contains(&hash) && !shown.contains(&token.to_string()));
+        drop(hub);
+
+        let hub = open(log.clone());
+        assert_eq!(hub.admit_device(&token), Some(phone));
+        assert!(hub.is_paired(phone));
+        hub.revoke(phone).unwrap();
+        assert_eq!(hub.admit_device(&token), None);
+        assert!(!hub.is_paired(phone));
+        assert!(matches!(hub.revoke(phone), Err(HubError::Device(_))));
+        assert_eq!(view(&hub).devices, []);
+        drop(hub);
+        assert_eq!(open(log).admit_device(&token), None);
+    }
+
+    #[test]
+    fn a_pairing_that_cant_be_stored_pairs_nothing() {
+        let hub = open(FullLog);
+        let code = hub.pairing_code().to_string();
+        assert!(matches!(
+            hub.pair(&code, device("Phone")),
+            Err(HubError::Log(_))
+        ));
+        assert_eq!(view(&hub).devices, []);
     }
 
     #[test]
@@ -1245,6 +1361,13 @@ mod tests {
         hub.doing(&of(&ludwig, "session-a"), probing).unwrap();
         hub.answer_to(&of(&ludwig, "session-a"), "3".parse().unwrap())
             .unwrap();
+        // A phone is paired; a tablet was, and is revoked.
+        for device in ["Tablet", "Phone"] {
+            let code = hub.pairing_code().to_string();
+            hub.pair(&code, device.to_owned().try_into().unwrap())
+                .unwrap();
+        }
+        hub.revoke("1".parse().unwrap()).unwrap();
 
         let shown = serde_json::to_value(&*view(&hub)).unwrap();
         assert_eq!(shown, sample);

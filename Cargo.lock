@@ -191,6 +191,7 @@ version = "0.1.0"
 dependencies = [
  "attachment",
  "chrono",
+ "devices",
  "issue",
  "palette",
  "serde",
@@ -517,6 +518,7 @@ dependencies = [
  "attachment",
  "bus",
  "chrono",
+ "devices",
  "fact-log",
  "file-store",
  "issue",
@@ -1518,6 +1520,7 @@ dependencies = [
  "axum",
  "bus",
  "chrono",
+ "devices",
  "fact-log",
  "file-store",
  "hub",

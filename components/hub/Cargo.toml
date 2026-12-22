@@ -12,6 +12,7 @@ bus.workspace = true
 issue.workspace = true
 palette.workspace = true
 chrono.workspace = true
+devices.workspace = true
 fact-log.workspace = true
 file-store.workspace = true
 repos.workspace = true

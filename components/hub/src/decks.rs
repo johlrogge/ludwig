@@ -152,6 +152,7 @@ pub struct Sources<'a> {
     pub shelves: &'a Shelves,
     pub calls: &'a Calls,
     pub progress: &'a Progress,
+    pub devices: &'a devices::Devices,
     pub now: DateTime<Utc>,
 }
 

@@ -25,6 +25,7 @@ pub use blocks::Block;
 pub use door::{Door, Speaker};
 pub use fact::{
     EmptySessionId, Fact, Files, MessageId, NoFiles, Sender, SessionId, Source, Subject, Value,
+    device_fact,
 };
 pub use options::{Ask, BadOptions, LONGEST_OPTION, MOST_OPTIONS, Options};
 pub use repo::{BadRepoName, RepoName};
@@ -261,6 +262,8 @@ impl Bus {
             match subject {
                 Subject::Session(session) => self.assert(session, value, at, source),
                 Subject::Repo { repo } => self.assert_of_repo(repo, value, at),
+                // Folded by `devices::Devices`, through `device_fact`.
+                Subject::Device { .. } => {}
             }
         }
     }
@@ -396,6 +399,8 @@ impl Bus {
             }
             // Folded in above.
             Value::Message { .. } | Value::Blocked { .. } | Value::Unblocked { .. } => {}
+            // Only ever about a device.
+            Value::DevicePaired { .. } | Value::DeviceRevoked => {}
         }
     }
 
@@ -688,6 +693,17 @@ impl Bus {
     fn by_operator(&self, session: &SessionId, value: Value, now: DateTime<Utc>) -> Fact {
         let subject = Subject::Session(session.clone());
         self.fact(subject, value, now, Source::Operator)
+    }
+
+    /// What the operator does with a device, as a fact: the other way of [`device_fact`].
+    pub fn of_device(&self, fact: devices::DeviceFact, now: DateTime<Utc>) -> Fact {
+        let (device, value) = match fact {
+            devices::DeviceFact::Paired { id, name, hash, .. } => {
+                (id, Value::DevicePaired { name, hash })
+            }
+            devices::DeviceFact::Revoked { id } => (id, Value::DeviceRevoked),
+        };
+        self.fact(Subject::Device { device }, value, now, Source::Operator)
     }
 
     /// The log only takes facts in time order, so a clock that was set back must not

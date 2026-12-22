@@ -2,7 +2,7 @@ use super::*;
 use attachment::{ContentHash, File};
 use axum::body::{Body, BodyDataStream, to_bytes};
 use axum::http::request::Builder;
-use bus::{Answer, Ask, Bus, Door, Fact, Sender, Speaker};
+use bus::{Answer, Ask, Bus, Fact, Sender, Speaker};
 use chrono::{DateTime, Utc};
 use fact_log::{Log, LogError, MemoryLog};
 use file_store::{FileStore, MemoryStorage, Storage};
@@ -29,7 +29,7 @@ fn session_of(repo: &str) -> Speaker {
         dir: format!("/projects/{repo}"),
         repo: repo.parse().unwrap(),
     };
-    Door::Shared.admit(claim, &Bus::default()).unwrap()
+    bus::Door::Shared.admit(claim, &Bus::default()).unwrap()
 }
 
 fn no_sessions() -> Watch {
@@ -109,7 +109,11 @@ fn answer_to(hub: &Hub, item: &str) -> Answer {
 
 async fn send(hub: &Hub, request: Builder, body: &str) -> Response {
     let request = request.body(Body::from(body.to_owned())).unwrap();
-    router(hub.clone(), 5839).oneshot(request).await.unwrap()
+    let door = Door::Local {
+        port: 5839,
+        network: None,
+    };
+    router(hub.clone(), door).oneshot(request).await.unwrap()
 }
 
 fn get(path: &str) -> Builder {
@@ -167,6 +171,8 @@ async fn the_page_version_comes_first_then_every_change_until_the_hub_closes() {
     };
     let version = format!("event: page\ndata: {}\n\n", page::VERSION);
     assert_eq!(next_event(&mut events).await, Some(version));
+    let door = "event: door\ndata: local\n\n".to_owned();
+    assert_eq!(next_event(&mut events).await, Some(door));
     assert_eq!(next_event(&mut events).await, Some(expected(&hub)));
     hub.reply("1".parse().unwrap(), "Yes".into()).unwrap();
     let event = next_event(&mut events).await;
@@ -576,4 +582,277 @@ async fn an_issue_is_handed_to_its_repo() {
         let response = send(&hub, post("/work"), body).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
     }
+}
+
+const HOST_LAN: &str = "host.local:5840";
+const ORIGIN_LAN: &str = "https://host.local:5840";
+
+fn network() -> Network {
+    Network {
+        pair_url: "https://host.local:5840/pair".into(),
+        ca_pem: "-----BEGIN CERTIFICATE-----\n…".into(),
+        fingerprint: "AB:CD".into(),
+    }
+}
+
+async fn on_lan(hub: &Hub, request: Builder, body: &str) -> Response {
+    let request = request.body(Body::from(body.to_owned())).unwrap();
+    let door = Door::Lan {
+        names: vec!["host.local".into(), "ludwig.local".into()],
+        port: 5840,
+    };
+    router(hub.clone(), door).oneshot(request).await.unwrap()
+}
+
+async fn on_this_computer(hub: &Hub, request: Builder, body: &str) -> Response {
+    let request = request.body(Body::from(body.to_owned())).unwrap();
+    let door = Door::Local {
+        port: 5839,
+        network: Some(network()),
+    };
+    router(hub.clone(), door).oneshot(request).await.unwrap()
+}
+
+fn lan_get(path: &str) -> Builder {
+    Request::get(path).header(HOST, HOST_LAN)
+}
+
+fn lan_post(path: &str) -> Builder {
+    Request::post(path)
+        .header(HOST, HOST_LAN)
+        .header(ORIGIN, ORIGIN_LAN)
+        .header(CONTENT_TYPE, "application/json")
+}
+
+fn with_key(request: Builder, cookie: &str) -> Builder {
+    request.header(COOKIE, format!("theme=dark; {cookie}"))
+}
+
+/// A device paired through the network door: its cookie, as the browser sends it back.
+async fn paired(hub: &Hub, name: &str) -> String {
+    let code = hub.pairing_code().to_string();
+    let body = format!(r#"{{"code":"{code}","name":"{name}"}}"#);
+    let response = on_lan(hub, lan_post("/pair"), &body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let set = response.headers()[SET_COOKIE].to_str().unwrap().to_owned();
+    set.split(';').next().unwrap().to_owned()
+}
+
+async fn json_of(response: Response) -> serde_json::Value {
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn a_device_pairs_with_the_code_from_this_computer() {
+    let hub = asked();
+    let response = on_this_computer(&hub, post("/pairing"), "{}").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let pairing = json_of(response).await;
+    let code = pairing["code"].as_str().unwrap().to_owned();
+    assert_eq!(code.len(), 8);
+    assert_eq!(
+        pairing["url"],
+        format!("https://host.local:5840/pair#{code}")
+    );
+    assert_eq!(pairing["fingerprint"], "AB:CD");
+
+    let pair = |code: &str, name: &str| format!(r#"{{"code":"{code}","name":"{name}"}}"#);
+    let wrong = on_lan(&hub, lan_post("/pair"), &pair("AAAAAAAA", "Phone")).await;
+    assert_eq!(wrong.status(), StatusCode::BAD_REQUEST);
+    assert!(!wrong.headers().contains_key(SET_COOKIE));
+    let unnamed = on_lan(&hub, lan_post("/pair"), &pair(&code, " ")).await;
+    assert_eq!(unnamed.status(), StatusCode::BAD_REQUEST);
+    let response = on_lan(&hub, lan_post("/pair"), &pair(&code, "Phone")).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let set = response.headers()[SET_COOKIE].to_str().unwrap();
+    let (cookie, attributes) = set.split_once("; ").unwrap();
+    assert!(
+        cookie.starts_with("__Host-ludwig=") && cookie.len() == 14 + 43,
+        "{cookie}"
+    );
+    assert_eq!(
+        attributes,
+        "Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=34560000"
+    );
+    let again = on_lan(&hub, lan_post("/pair"), &pair(&code, "Tablet")).await;
+    assert_eq!(again.status(), StatusCode::GONE);
+
+    let response = on_lan(&hub, with_key(lan_get("/"), cookie), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[SET_COOKIE], set, "renewed on use");
+    let body = r#"{"item":1,"text":"Yes"}"#;
+    let response = on_lan(&hub, with_key(lan_post("/replies"), cookie), body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        answer_to(&hub, "1"),
+        Answer::Closed {
+            reply: Some("Yes".into())
+        }
+    );
+    let view = hub.subscribe().unwrap().borrow().clone();
+    assert_eq!(view.devices.len(), 1);
+    assert_eq!(view.devices[0].name, "Phone");
+}
+
+#[tokio::test]
+async fn nothing_but_pairing_without_a_paired_device() {
+    let hub = asked();
+    for request in [
+        lan_get("/"),
+        lan_get("/index.html"),
+        lan_get("/main.js"),
+        lan_get("/events"),
+        lan_get("/files/1/0"),
+        lan_post("/replies"),
+        lan_post("/revoke"),
+        with_key(lan_get("/"), "__Host-ludwig=not-a-key"),
+        with_key(lan_get("/"), &format!("__Host-ludwig={}", "A".repeat(43))),
+    ] {
+        let shown = format!("{request:?}");
+        let response = on_lan(&hub, request, r#"{"item":1,"text":"Yes"}"#).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{shown}");
+        assert_eq!(error_of(response).await, "this device is not paired");
+    }
+    assert_eq!(answer_to(&hub, "1"), Answer::Open { later: false });
+
+    let page = lan_get("/").header(ACCEPT, "text/html,application/xhtml+xml");
+    let response = on_lan(&hub, page, "").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(response.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert!(String::from_utf8_lossy(&body).contains("url=/pair"));
+
+    for public in ["/style.css", "/app.js", "/view.js"] {
+        let response = on_lan(&hub, lan_get(public), "").await;
+        assert_eq!(response.status(), StatusCode::OK, "{public}");
+    }
+}
+
+#[tokio::test]
+async fn the_network_door_keeps_other_hosts_and_sites_out() {
+    let hub = asked();
+    let cookie = paired(&hub, "Phone").await;
+    let body = r#"{"item":1,"text":"Yes"}"#;
+    let gets = [
+        "127.0.0.1:5840",
+        "host.local:5839",
+        "evil.example:5840",
+        "host.local",
+    ];
+    for host in gets {
+        let request = with_key(Request::get("/").header(HOST, host), &cookie);
+        let response = on_lan(&hub, request, "").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{host}");
+    }
+    let other = with_key(Request::get("/").header(HOST, "ludwig.local:5840"), &cookie);
+    assert_eq!(on_lan(&hub, other, "").await.status(), StatusCode::OK);
+    for origin in [
+        "http://host.local:5840",
+        "https://evil.example",
+        "https://ludwig.local:5840",
+        "null",
+    ] {
+        let request = Request::post("/replies")
+            .header(HOST, HOST_LAN)
+            .header(ORIGIN, origin)
+            .header(CONTENT_TYPE, "application/json");
+        let response = on_lan(&hub, with_key(request, &cookie), body).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin}");
+    }
+    let request = Request::post("/replies")
+        .header(HOST, HOST_LAN)
+        .header(ORIGIN, ORIGIN_LAN)
+        .header(CONTENT_TYPE, "text/plain");
+    let response = on_lan(&hub, with_key(request, &cookie), body).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let code = hub.pairing_code().to_string();
+    let pairing = Request::post("/pair")
+        .header(HOST, HOST_LAN)
+        .header(ORIGIN, "https://evil.example")
+        .header(CONTENT_TYPE, "application/json");
+    let body = format!(r#"{{"code":"{code}","name":"Evil"}}"#);
+    let response = on_lan(&hub, pairing, &body).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(answer_to(&hub, "1"), Answer::Open { later: false });
+}
+
+#[tokio::test]
+async fn pairing_starts_only_on_this_computer() {
+    let hub = asked();
+    let cookie = paired(&hub, "Phone").await;
+    let pairing = on_lan(&hub, with_key(lan_post("/pairing"), &cookie), "{}").await;
+    assert_eq!(pairing.status(), StatusCode::FORBIDDEN);
+    let authority = on_lan(&hub, with_key(lan_get("/ca.crt"), &cookie), "").await;
+    assert_eq!(authority.status(), StatusCode::FORBIDDEN);
+
+    let response = on_this_computer(&hub, get("/ca.crt"), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[CONTENT_TYPE],
+        "application/x-x509-ca-cert"
+    );
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    assert_eq!(body, network().ca_pem.as_bytes());
+
+    let response = send(&hub, post("/pairing"), "{}").await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert!(error_of(response).await.contains("page.json"));
+    let response = send(&hub, get("/ca.crt"), "").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    for path in ["/pair", "/pairing"] {
+        let request = Request::post(path)
+            .header(HOST, HOST_OK)
+            .header(ORIGIN, "http://evil.example")
+            .header(CONTENT_TYPE, "application/json");
+        let response = on_this_computer(&hub, request, "{}").await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn a_revoked_device_is_out_and_its_stream_ends() {
+    let hub = asked();
+    let phone = paired(&hub, "Phone").await;
+    let tablet = paired(&hub, "Tablet").await;
+    let response = on_lan(&hub, with_key(lan_get("/events"), &phone), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut events = response.into_body().into_data_stream();
+    let mut tablets = on_lan(&hub, with_key(lan_get("/events"), &tablet), "")
+        .await
+        .into_body()
+        .into_data_stream();
+    for events in [&mut events, &mut tablets] {
+        next_event(events).await.unwrap();
+        assert_eq!(
+            next_event(events).await.as_deref(),
+            Some("event: door\ndata: lan\n\n")
+        );
+        next_event(events).await.unwrap();
+    }
+
+    let unknown = on_lan(
+        &hub,
+        with_key(lan_post("/revoke"), &tablet),
+        r#"{"device":9}"#,
+    )
+    .await;
+    assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    let revoke = with_key(lan_post("/revoke"), &tablet);
+    let response = on_lan(&hub, revoke, r#"{"device":1}"#).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(next_event(&mut events).await, None);
+    let view = next_event(&mut tablets).await.unwrap();
+    assert!(
+        view.contains(r#""devices":[{"id":2,"name":"Tablet""#),
+        "{view}"
+    );
+
+    let response = on_lan(&hub, with_key(lan_get("/"), &phone), "").await;
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    let response = on_lan(&hub, with_key(lan_get("/"), &tablet), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = send(&hub, post("/revoke"), r#"{"device":2}"#).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(next_event(&mut tablets).await, None);
 }
