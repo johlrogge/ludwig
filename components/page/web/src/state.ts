@@ -35,7 +35,23 @@ export interface State {
   readonly handing: ReadonlyMap<string, Handing>;
   /** The cards opened to show their text, by `cardKey`; the page's own, kept across views. */
   readonly opened: ReadonlySet<string>;
+  /**
+   * Text files that were opened to show them on the page, by their url. A file is as it
+   * was when it was sent, so what was loaded stays.
+   */
+  readonly files: ReadonlyMap<string, ShownFile>;
 }
+
+export interface ShownFile {
+  readonly open: boolean;
+  readonly content: FileContent;
+}
+
+/** A text file, as far as it is loaded. */
+export type FileContent =
+  | { readonly state: "loading" }
+  | { readonly state: "loaded"; readonly text: string }
+  | { readonly state: "failed"; readonly error: string };
 
 /** What can be answered: an item for the operator, or a message between repos. */
 export type Answerable = Item | Message;
@@ -159,6 +175,13 @@ export type Action =
     readonly type: "opened";
     readonly card: CardSubject;
     readonly open: boolean;
+  }
+  /** Opens a text file to show it on the page, or closes it. */
+  | { readonly type: "showFile"; readonly url: string; readonly open: boolean }
+  | {
+    readonly type: "fileLoaded";
+    readonly url: string;
+    readonly content: Exclude<FileContent, { state: "loading" }>;
   };
 
 export type Effect =
@@ -170,7 +193,9 @@ export type Effect =
     readonly item: Expected;
     readonly attempt: Pending;
     readonly delayMs: number;
-  };
+  }
+  /** Gives "fileLoaded". */
+  | { readonly type: "load"; readonly url: string };
 
 const RECONNECT_MS = 3000;
 
@@ -188,6 +213,7 @@ export const init: Step<State, Effect> = {
     unfolded: false,
     handing: new Map(),
     opened: new Set(),
+    files: new Map(),
   },
   effects: [{ type: "connect", delayMs: 0 }],
 };
@@ -415,6 +441,27 @@ export function update(state: State, action: Action): Step<State, Effect> {
       else opened.delete(key);
       return still({ ...state, opened });
     }
+    case "showFile": {
+      const { url, open } = action;
+      const shown = state.files.get(url);
+      const load = open &&
+        (shown === undefined || shown.content.state === "failed");
+      const content: FileContent = load || shown === undefined
+        ? { state: "loading" }
+        : shown.content;
+      return {
+        state: withFile(state, url, { open, content }),
+        effects: load ? [{ type: "load", url }] : [],
+      };
+    }
+    case "fileLoaded": {
+      const shown = state.files.get(action.url);
+      return still(
+        shown === undefined
+          ? state
+          : withFile(state, action.url, { ...shown, content: action.content }),
+      );
+    }
     case "askStop": {
       const { repo, asking } = action;
       const canAsk = runOf(state.view, repo)?.state === "running" &&
@@ -497,6 +544,20 @@ export function update(state: State, action: Action): Step<State, Effect> {
 
 function still(state: State): Step<State, Effect> {
   return { state, effects: [] };
+}
+
+/** How a text file is shown; closed and not loaded unless it was opened. */
+export function shownFile(state: State, url: string): ShownFile {
+  return state.files.get(url) ?? NOT_SHOWN_FILE;
+}
+
+const NOT_SHOWN_FILE: ShownFile = {
+  open: false,
+  content: { state: "loading" },
+};
+
+function withFile(state: State, url: string, shown: ShownFile): State {
+  return { ...state, files: new Map(state.files).set(url, shown) };
 }
 
 function withOutgoing(state: State, change: Partial<Outgoing>): State {

@@ -8,7 +8,8 @@ pub struct Asset {
     pub body: &'static str,
 }
 
-/// The file served at `/<name>`; `index.html` is also what `/` serves.
+/// The file served at `/<name>`, `vendor/<file>` included; `index.html` is also what `/`
+/// serves.
 pub fn asset(name: &str) -> Option<Asset> {
     let (_, body) = ASSETS.iter().find(|(asset, _)| *asset == name)?;
     let content_type = match name.rsplit_once('.')?.1 {
@@ -31,6 +32,23 @@ mod tests {
             asset("main.js").unwrap().content_type,
             "text/javascript; charset=utf-8"
         );
+    }
+
+    #[test]
+    fn only_the_vendored_scripts_are_served_from_vendor() {
+        assert_eq!(
+            asset("vendor/marked.esm.js").unwrap().content_type,
+            "text/javascript; charset=utf-8"
+        );
+        assert_eq!(asset("vendor/marked.d.ts"), None);
+        assert_eq!(asset("vendor/README.md"), None);
+        assert_eq!(asset("vendor/LICENSE"), None);
+        let vendored: Vec<_> = ASSETS
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| name.starts_with("vendor/"))
+            .collect();
+        assert_eq!(vendored, ["vendor/marked.esm.js"]);
     }
 
     #[test]

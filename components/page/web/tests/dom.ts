@@ -1,4 +1,4 @@
-// Copied from utsikt v0.1.1. Change it there, not here. To update, read UPDATING.md there.
+// Copied from utsikt v0.3.0. Change it there, not here. To update, read UPDATING.md there.
 // The part of the DOM that the reconciler uses, in memory. Like in a browser, taking a
 // node out of the document drops the focus inside it, even when it is put straight back.
 
@@ -36,16 +36,24 @@ export class FakeElement extends FakeNode implements HostElement {
   valueWrites = 0;
   #value = "";
 
-  constructor(readonly doc: FakeDocument, readonly tag: string) {
+  constructor(
+    readonly doc: FakeDocument,
+    readonly tag: string,
+    readonly namespaceURI: string | null = "http://www.w3.org/1999/xhtml",
+  ) {
     super();
   }
 
+  /** An option keeps its value as an attribute, and without one its text is the value. */
   get value(): string {
-    return this.#value;
+    return this.tag === "option"
+      ? this.getAttribute("value") ?? this.text
+      : this.#value;
   }
 
   set value(value: string) {
-    this.#value = value;
+    if (this.tag === "option") this.setAttribute("value", value);
+    else this.#value = value;
     this.valueWrites++;
   }
 
@@ -125,6 +133,10 @@ export class FakeDocument implements HostDocument {
 
   createElement(tag: string): FakeElement {
     return new FakeElement(this, tag);
+  }
+
+  createElementNS(namespace: string | null, tag: string): FakeElement {
+    return new FakeElement(this, tag, namespace);
   }
 
   createTextNode(data: string): FakeText {

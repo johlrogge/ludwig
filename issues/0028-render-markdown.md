@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Render markdown on the page

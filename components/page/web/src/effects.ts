@@ -35,6 +35,11 @@ export function runner(
       case "send":
         post(browser, effect.request).then(dispatch);
         return;
+      case "load":
+        load(browser, effect.url).then((content) =>
+          dispatch({ type: "fileLoaded", url: effect.url, content })
+        );
+        return;
       case "expect": {
         const { item, attempt, delayMs } = effect;
         browser.later(
@@ -85,6 +90,28 @@ async function post(
     const error =
       "No response from the daemon. This may or may not have been recorded. You can try again.";
     return { type: "failed", item, error };
+  }
+}
+
+/** Always resolves, with the file's text or why there is none. */
+async function load(
+  browser: Browser,
+  url: string,
+): Promise<Extract<Action, { type: "fileLoaded" }>["content"]> {
+  const timeout = new AbortController();
+  browser.later(() => timeout.abort(), RESPONSE_MS);
+  try {
+    const response = await browser.fetch(url, { signal: timeout.signal });
+    if (response.ok) return { state: "loaded", text: await response.text() };
+    return {
+      state: "failed",
+      error: `The file can't be shown: ${await errorIn(response)}`,
+    };
+  } catch {
+    return {
+      state: "failed",
+      error: "The file can't be shown: no response from the daemon.",
+    };
   }
 }
 

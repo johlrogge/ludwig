@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import type { Activity, Deck } from "../src/api.ts";
 import { start } from "../src/app.ts";
-import { page } from "../src/page.ts";
+import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
+import type { View } from "../src/view.ts";
 import { renderer } from "../src/reconcile.ts";
 import { type Action, type Effect, init, update } from "../src/state.ts";
 import { FakeDocument, FakeElement } from "./dom.ts";
@@ -37,6 +38,20 @@ function open(...actions: Action[]) {
 }
 
 const arrived = (view = sample): Action => ({ type: "view", view });
+const showVision: Action = { type: "showFile", url: "/files/3/0", open: true };
+
+/** What an open file shows, from the views of the page, as they are. */
+function fileViewsIn(views: readonly View<Action>[]): View<Action>[] {
+  return views.flatMap((view) => {
+    if (typeof view === "string") return [];
+    if (view.tag === "details" && view.attrs.class === "file") {
+      return view.children.filter((child) =>
+        typeof child !== "string" && child.tag !== "summary"
+      ).slice(0, 1);
+    }
+    return fileViewsIn(view.children);
+  });
+}
 const texts = (nodes: FakeElement[]) => nodes.map((node) => node.text);
 
 /** The paragraphs and the headlines that open cards, in document order. */
@@ -71,13 +86,13 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     "Messages",
     "History",
   ]);
-  assert.deepEqual(root.all("article").map((item) => texts(item.all("p"))), [
+  assert.deepEqual(root.all("article").map((item) => texts(linesIn(item))), [
     ["ludwig 21 Dec 12:03", "Is this the right vision?", "VISION.md"],
     ["ludwig 21 Dec 12:05", "shots/dark.png"],
   ]);
   const cards = section(root, "overview").all("li");
   const outside = root.all("li").filter((li) => !cards.includes(li));
-  assert.deepEqual(outside.map((li) => texts(li.all("p"))), [
+  assert.deepEqual(outside.map((li) => texts(linesIn(li))), [
     [
       "ludwig /projects/ludwig",
       "Running since 21 Dec 12:01, using 1.2 GB of 8 GB, 14 processes",
@@ -150,7 +165,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "view.ts",
     ],
     ["mdma 21 Dec 12:07", "The release notes", "NOTES.md", "Read"],
-    ["ludwig 21 Dec 12:06", "Merge the page branch?", "You: Yes"],
+    ["ludwig 21 Dec 12:06", "Merge the page branch?", "You:", "Yes"],
     ["ludwig 21 Dec 12:02", "Building the page"],
   ]);
 });
@@ -194,7 +209,7 @@ Deno.test("an answer the question offers is a button that answers with its text"
   assert.ok(!isDisabled(button(offering!, "Yes, but\tlater")));
 });
 
-Deno.test("files open in a new tab, and a picture is shown in its link", () => {
+Deno.test("a picture is shown in its link, which opens in a new tab", () => {
   const { root } = open(arrived());
   assert.deepEqual(
     root.all("a").map((a) => [
@@ -207,14 +222,123 @@ Deno.test("files open in a new tab, and a picture is shown in its link", () => {
       ]),
     ]),
     [
-      ["VISION.md", "/files/3/0", "_blank", []],
       ["shots/dark.png", "/files/5/0", "_blank", [
         ["/files/5/0", "shots/dark.png"],
       ]],
-      ["view.ts", "/files/7/0", "_blank", []],
-      ["NOTES.md", "/files/6/0", "_blank", []],
     ],
   );
+});
+
+Deno.test("a text file opens to show it, markdown rendered, loaded once", () => {
+  const { root, effects, dispatch } = open(arrived());
+  const item = () => root.all("article")[0]!;
+  const fold = () => item().all("details")[0]!;
+  assert.deepEqual(texts(item().all("summary")), ["VISION.md"]);
+  assert.equal(item().all("a").length, 0);
+
+  fold().fire("toggle", { currentTarget: { open: true } });
+  assert.deepEqual(effects.slice(-1), [{ type: "load", url: "/files/3/0" }]);
+  assert.match(fold().text, /Loading…/);
+  dispatch({
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: {
+      state: "loaded",
+      text: "# Vision\n\n<script>x</script>\n\n*yes*",
+    },
+  });
+  assert.deepEqual(texts(fold().all("h3")), ["Vision"]);
+  assert.deepEqual(texts(fold().all("em")), ["yes"]);
+  assert.deepEqual(fold().all("script"), []);
+  const [link] = fold().all("a");
+  assert.deepEqual(
+    [link!.text, link!.getAttribute("href"), link!.getAttribute("target")],
+    ["Open it in a new tab", "/files/3/0", "_blank"],
+  );
+
+  // Closed and opened again, and across views, it isn't loaded again.
+  const count = effects.length;
+  fold().fire("toggle", { currentTarget: { open: false } });
+  assert.equal(fold().all("h3").length, 0);
+  fold().fire("toggle", { currentTarget: { open: true } });
+  dispatch(arrived());
+  assert.deepEqual(texts(fold().all("h3")), ["Vision"]);
+  assert.equal(effects.length, count);
+});
+
+Deno.test("an opened file is rendered once, not on every key typed", () => {
+  const states = [arrived(), showVision, {
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: { state: "loaded", text: "# Vision\n\n*yes*" },
+  }, { type: "draft", item: 3, text: "typing" }] satisfies Action[];
+  const state = states.reduce((s, a) => update(s, a).state, init.state);
+  const before = fileViewsIn(page(state).body);
+  const typed = update(state, { type: "draft", item: 3, text: "typing on" });
+  const after = fileViewsIn(page(typed.state).body);
+  assert.equal(before.length, 1);
+  assert.equal(after[0], before[0]);
+});
+
+Deno.test("a file past 256 KiB shows its start as plain text, cut, with a note", () => {
+  const { root, dispatch } = open(arrived(), showVision);
+  const fold = () => root.all("article")[0]!.all("details")[0]!;
+  // Three bytes each in UTF-8, so the cut falls inside one and backs off to its start.
+  const text = "# Heading\n" + "€".repeat(SHOWN_BYTES / 3 + 10);
+  dispatch({
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: { state: "loaded", text },
+  });
+  assert.deepEqual(fold().all("h3"), []);
+  const [pre] = fold().all("pre");
+  const shown = new TextEncoder().encode(pre!.text).length;
+  assert.ok(text.startsWith(pre!.text));
+  assert.ok(shown <= SHOWN_BYTES && shown > SHOWN_BYTES - 3, `${shown}`);
+  assert.match(fold().text, /only its first 256 KiB show here/);
+  assert.deepEqual(texts(fold().all("a")), ["Open it in a new tab"]);
+});
+
+Deno.test("a file of exactly 256 KiB shows whole", () => {
+  assert.equal(startOf("a".repeat(SHOWN_BYTES), SHOWN_BYTES), null);
+  assert.equal(
+    startOf("a".repeat(SHOWN_BYTES + 1), SHOWN_BYTES)?.length,
+    SHOWN_BYTES,
+  );
+});
+
+Deno.test("a text file that isn't markdown is shown as it is", () => {
+  const { root, dispatch } = open(arrived());
+  const fold = section(root, "messages").all("details")[0]!;
+  assert.equal(fold.all("summary")[0]!.text, "view.ts");
+  fold.fire("toggle", { currentTarget: { open: true } });
+  const text = "# not a heading\n<b>x</b>";
+  dispatch({
+    type: "fileLoaded",
+    url: "/files/7/0",
+    content: { state: "loaded", text },
+  });
+  assert.deepEqual(texts(fold.all("pre")), [text]);
+  assert.deepEqual([fold.all("h3"), fold.all("b")], [[], []]);
+});
+
+Deno.test("a file that can't be loaded says why, and is tried again when opened", () => {
+  const { root, effects, dispatch } = open(arrived());
+  const fold = () => root.all("article")[0]!.all("details")[0]!;
+  fold().fire("toggle", { currentTarget: { open: true } });
+  dispatch({
+    type: "fileLoaded",
+    url: "/files/3/0",
+    content: { state: "failed", error: "The file can't be shown: gone" },
+  });
+  assert.match(fold().text, /The file can't be shown: gone/);
+  fold().fire("toggle", { currentTarget: { open: false } });
+  fold().fire("toggle", { currentTarget: { open: true } });
+  assert.deepEqual(effects.slice(-2), [
+    { type: "load", url: "/files/3/0" },
+    { type: "load", url: "/files/3/0" },
+  ]);
+  assert.match(fold().text, /Loading…/);
 });
 
 Deno.test("the boxes are labelled", () => {
@@ -380,6 +504,37 @@ Deno.test("text from sessions stays text", () => {
   assert.deepEqual(root.all("b"), []);
 });
 
+Deno.test("questions, messages and answers render their markdown", () => {
+  const text = "**Merge** it?\n\n- `a`\n- [b](javascript:alert(1))";
+  const markup = (node: FakeElement) =>
+    ["strong", "code", "li", "a"].map((tag) => texts(node.all(tag)));
+  const { root } = open(
+    arrived({
+      ...sample,
+      waiting: [{ ...question(3), text }],
+      messages: sample.messages.map((m) =>
+        m.reply === null ? m : { ...m, text, reply: { ...m.reply, text } }
+      ),
+      history: sample.history.map((entry) =>
+        entry.reply === null ? entry : { ...entry, text, reply: text }
+      ),
+    }),
+  );
+  const rendered = [["Merge"], ["a"], ["a", "b"], []];
+  assert.deepEqual(markup(root.all("article")[0]!), rendered);
+  const [asked] = section(root, "messages").all("li").filter((li) =>
+    li.all("strong").length > 0
+  );
+  assert.deepEqual(markup(asked!), rendered.map((tags) => [...tags, ...tags]));
+  const [answered] = section(root, "history").all("li").filter((li) =>
+    li.all("strong").length > 0
+  );
+  assert.deepEqual(
+    markup(answered!),
+    rendered.map((tags) => [...tags, ...tags]),
+  );
+});
+
 Deno.test("typing survives questions that come and go", () => {
   const { doc, root, dispatch } = open(
     arrived(withItems([question(3), question(4), question(5)])),
@@ -458,8 +613,8 @@ Deno.test("text for an item that closed elsewhere is shown until dismissed", () 
   const { root, dispatch } = open(arrived());
   root.all("textarea")[0]!.type("half an ans");
   dispatch({ type: "view", view: withItems([]) });
-  const texts = root.all("article")[0]!.all("p").map((p) => p.text);
-  assert.deepEqual(texts.slice(1), [
+  const lines = texts(linesIn(root.all("article")[0]!));
+  assert.deepEqual(lines.slice(1), [
     "Is this the right vision?",
     "VISION.md",
     "half an ans",
@@ -571,7 +726,7 @@ Deno.test("text for a message answered elsewhere is shown with the messages", ()
   dispatch(arrived(withItems([])));
   assert.equal(section(root, "waiting").all("article").length, 0);
   const [closed] = section(root, "messages").all("article");
-  assert.deepEqual(texts(closed!.all("p")).slice(1), [
+  assert.deepEqual(texts(linesIn(closed!)).slice(1), [
     "Can you use this view?",
     "view.ts",
     "half an ans",
@@ -950,7 +1105,7 @@ Deno.test("a card worked on where nothing runs, or nobody knows, says so", () =>
   ]);
 });
 
-Deno.test("a card opens to show its text as it is, and stays open", () => {
+Deno.test("a card opens to show its text as markdown, and stays open", () => {
   const { root, dispatch } = open(arrived());
   const overview = section(root, "overview");
   const card = () => overview.all("li")[0]!;
@@ -967,24 +1122,54 @@ Deno.test("a card opens to show its text as it is, and stays open", () => {
   const opened = fold();
   opened.setAttribute("open", "");
   opened.fire("toggle", { currentTarget: { open: true } });
-  const body = () =>
-    card().all("p").find((p) => p.getAttribute("class") === "body");
-  assert.equal(body()?.text, "One deck per repo.\n\nA card <b>per</b> issue.");
-  assert.deepEqual([card().all("b"), body()!.children.length], [[], 1]);
+  const isBody = (div: FakeElement) =>
+    div.getAttribute("class") === "body markdown";
+  const body = () => card().all("div").find(isBody);
+  assert.deepEqual(texts(body()!.all("p")), [
+    "One deck per repo.",
+    "A card <b>per</b> issue.",
+  ]);
+  assert.deepEqual(card().all("b"), []);
 
   dispatch(arrived());
   assert.equal(fold(), opened);
   assert.equal(fold().getAttribute("open"), "");
   assert.ok(body());
   // Only this card: utsikt's and beacon's stay closed.
-  assert.equal(
-    overview.all("p").filter((p) => p.getAttribute("class") === "body").length,
-    1,
-  );
+  assert.equal(overview.all("div").filter(isBody).length, 1);
 
   fold().fire("toggle", { currentTarget: { open: false } });
   assert.equal(fold().getAttribute("open"), null);
   assert.equal(body(), undefined);
+});
+
+Deno.test("an issue's markdown is rendered below the page's own headings", () => {
+  const body = "# Plan\n\n- **one** `two`\n- [docs](https://example.com/)";
+  const { root } = open(
+    arrived(withDeck({
+      issues: {
+        state: "read",
+        cards: [{
+          ...sample.decks[0]!.issues.state === "read"
+            ? sample.decks[0]!.issues.cards[0]!
+            : assert.fail(),
+          body,
+        }],
+      },
+    })),
+  );
+  const card = section(root, "overview").all("li")[0]!;
+  card.all("details")[0]!.fire("toggle", { currentTarget: { open: true } });
+  assert.deepEqual(texts(card.all("h3")), ["Plan"]);
+  assert.deepEqual(texts(card.all("strong")), ["one"]);
+  assert.deepEqual(texts(card.all("code")), ["two"]);
+  const [link] = card.all("a");
+  assert.deepEqual(
+    ["href", "target", "rel", "referrerpolicy"].map((a) =>
+      link!.getAttribute(a)
+    ),
+    ["https://example.com/", "_blank", "noopener noreferrer", "no-referrer"],
+  );
 });
 
 Deno.test("a card with no text below its title says so when opened", () => {

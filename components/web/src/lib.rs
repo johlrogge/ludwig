@@ -45,6 +45,7 @@ pub fn router(hub: Hub, port: u16) -> Router {
     Router::new()
         .route("/", get(|| asset(Path("index.html".to_owned()))))
         .route("/{name}", get(asset))
+        .route("/vendor/{name}", get(vendored))
         .route("/events", get(events))
         .route("/files/{item}/{n}", get(file))
         .route("/replies", post(reply))
@@ -100,6 +101,10 @@ async fn asset(Path(name): Path<String>) -> Response {
         Some(asset) => ([(CONTENT_TYPE, asset.content_type)], asset.body).into_response(),
         None => failure(StatusCode::NOT_FOUND, "no such page"),
     }
+}
+
+async fn vendored(Path(name): Path<String>) -> Response {
+    asset(Path(format!("vendor/{name}"))).await
 }
 
 async fn events(State(hub): State<Hub>) -> Response {
