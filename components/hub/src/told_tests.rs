@@ -1,0 +1,292 @@
+//! What the hooks of a session in a sandbox report: in memory, with a clock that the tests
+//! move.
+
+use super::*;
+use ::sessions::{Doing, Listed, MemorySessions, Session as Listing};
+use fact_log::MemoryLog;
+use file_store::MemoryStorage;
+use issue::MemoryFiles;
+use repos::{Bytes, Repo};
+use runner::MemoryUnits;
+
+fn name(name: &str) -> RepoName {
+    name.parse().unwrap()
+}
+
+/// A hub that manages utsikt, whose session runs in a sandbox and was started at 14:00.
+struct Sandboxed {
+    hub: Hub,
+    sessions: MemorySessions,
+    clock: Arc<Mutex<DateTime<Utc>>>,
+}
+
+impl Sandboxed {
+    fn new() -> Self {
+        let clock = Arc::new(Mutex::new("2026-12-22T14:00:00Z".parse().unwrap()));
+        let read = clock.clone();
+        let now = move || *read.lock().unwrap();
+        let units = MemoryUnits::new(now.clone());
+        let utsikt = Repo {
+            name: name("utsikt"),
+            dir: "/projects/utsikt".into(),
+            read: vec![],
+            memory: Bytes::gb(8),
+            ssh: None,
+            color: None,
+        };
+        let sessions = MemorySessions::default();
+        let watch = Watch::new(sessions.clone(), |dir| {
+            let name = dir.file_name().and_then(|name| name.to_str());
+            Ok(name.map(|name| name.parse().unwrap()))
+        });
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(vec![utsikt], units),
+            watch,
+            MemoryFiles::default(),
+            vec![],
+        )
+        .unwrap();
+        hub.start(&name("utsikt"), Conversation::New).unwrap();
+        let sandboxed = Self {
+            hub,
+            sessions,
+            clock,
+        };
+        sandboxed.tick(1);
+        sandboxed
+    }
+
+    fn tick(&self, seconds: i64) {
+        *self.clock.lock().unwrap() += TimeDelta::seconds(seconds);
+    }
+
+    /// Through utsikt's own door, or the shared socket.
+    fn session(&self, id: &str, door: &Door) -> Speaker {
+        let claim = Sender {
+            id: id.parse().unwrap(),
+            dir: "/projects/utsikt".into(),
+            repo: name("utsikt"),
+        };
+        self.hub.admit(door, claim).unwrap()
+    }
+
+    fn proven(&self, id: &str) -> Speaker {
+        self.session(id, &Door::Of(name("utsikt")))
+    }
+
+    /// Claude Code outside lists these sessions of utsikt, as it would one opened by hand.
+    fn listed(&self, sessions: &[(&str, Doing)]) {
+        let sessions = sessions.iter().map(|(id, doing)| Listing {
+            id: id.parse().unwrap(),
+            dir: "/projects/utsikt".into(),
+            doing: Some(doing.clone()),
+        });
+        let sessions = sessions.collect();
+        self.sessions.now_run(Listed {
+            sessions,
+            unreadable: 0,
+        });
+        self.hub.refresh_sessions();
+    }
+
+    fn view(&self) -> Arc<View> {
+        self.hub.subscribe().unwrap().borrow().clone()
+    }
+
+    fn activity(&self, id: &str) -> Activity {
+        let view = self.view();
+        let session = view
+            .bus
+            .sessions
+            .iter()
+            .find(|s| String::from(s.id.clone()) == id);
+        session.unwrap().activity.clone()
+    }
+
+    fn doing(&self) -> Option<String> {
+        self.view().decks[0]
+            .doing
+            .as_ref()
+            .map(|now| now.text.clone())
+    }
+
+    fn told(&self, speaker: &Speaker, reported: Reported) {
+        self.hub.told(speaker, reported, None).unwrap();
+    }
+}
+
+fn runs(doing: Doing) -> Activity {
+    Activity::Runs(doing)
+}
+
+fn waiting(what: &str) -> Doing {
+    Doing::Waiting {
+        what: Some(what.into()),
+    }
+}
+
+#[test]
+fn a_session_in_a_sandbox_shows_what_its_hooks_report() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.tick(1);
+    utsikt.listed(&[]);
+    assert_eq!(utsikt.activity("a"), Activity::Unknown { ran: true });
+    for (reported, shown) in [
+        (Reported::Started, Activity::Unknown { ran: true }),
+        (Reported::Doing(Doing::Working), runs(Doing::Working)),
+        (
+            Reported::Doing(waiting("Allow Bash?")),
+            runs(waiting("Allow Bash?")),
+        ),
+        (Reported::Doing(Doing::Idle), runs(Doing::Idle)),
+        (Reported::Ended, Activity::Ended),
+    ] {
+        utsikt.tick(1);
+        utsikt.told(&a, reported);
+        assert_eq!(utsikt.activity("a"), shown);
+        utsikt.tick(1);
+        utsikt.listed(&[]);
+        assert_eq!(
+            utsikt.activity("a"),
+            shown,
+            "a look that can't see it tells nothing"
+        );
+    }
+}
+
+#[test]
+fn whichever_is_newer_counts_the_look_or_the_report() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    utsikt.tick(1);
+    utsikt.listed(&[("a", Doing::Idle)]);
+    assert_eq!(utsikt.activity("a"), runs(Doing::Idle));
+    utsikt.tick(1);
+    utsikt.told(&a, Reported::Doing(waiting("Allow?")));
+    assert_eq!(utsikt.activity("a"), runs(waiting("Allow?")));
+}
+
+#[test]
+fn what_a_session_in_a_sandbox_does_clears_once_it_reports_idle() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    utsikt.tick(1);
+    utsikt.hub.doing(&a, "Writing the guide".into()).unwrap();
+    utsikt.tick(1);
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    utsikt.listed(&[]);
+    assert_eq!(utsikt.doing().as_deref(), Some("Writing the guide"));
+    utsikt.tick(1);
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    assert_eq!(utsikt.doing(), None);
+}
+
+#[test]
+fn a_report_counts_only_through_its_repo_s_own_door_and_while_its_run_runs() {
+    let utsikt = Sandboxed::new();
+    let claimed = utsikt.session("a", &Door::Shared);
+    let refused = utsikt
+        .hub
+        .told(&claimed, Reported::Doing(Doing::Working), None);
+    assert!(matches!(
+        refused,
+        Err(HubError::Doing(DoingError::NotOwnDoor))
+    ));
+
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    let unfit = Reported::Doing(waiting("Allow\nBash?"));
+    let refused = utsikt.hub.told(&a, unfit, None);
+    assert!(matches!(
+        refused,
+        Err(HubError::Doing(DoingError::Unprintable(_)))
+    ));
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    utsikt.tick(1);
+    utsikt.listed(&[]);
+    assert_eq!(utsikt.activity("a"), runs(Doing::Working));
+    let run = utsikt.hub.run_of(&name("utsikt")).unwrap();
+    let Run::Running { id, .. } = run else {
+        panic!("{run:?}");
+    };
+    utsikt.hub.stop(&name("utsikt"), &id).unwrap();
+    assert_eq!(utsikt.activity("a"), Activity::Ended);
+    utsikt.tick(1);
+    utsikt
+        .hub
+        .start(&name("utsikt"), Conversation::New)
+        .unwrap();
+    assert_eq!(utsikt.activity("a"), Activity::Ended, "of the run before");
+}
+
+#[test]
+fn missed_reports_are_a_problem_until_the_session_ends() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    let at = |time: &str| format!("2026-12-22T{time}:00Z").parse().unwrap();
+    let missed = |count, since| {
+        Some(Missed {
+            count,
+            since: at(since),
+        })
+    };
+    let working = || Reported::Doing(Doing::Working);
+    utsikt.hub.told(&a, working(), missed(3, "14:02")).unwrap();
+    let problem = |utsikt: &Sandboxed| utsikt.view().problem.clone();
+    let three = "utsikt: 3 reports missed since 14:02";
+    assert_eq!(problem(&utsikt).as_deref(), Some(three));
+    utsikt.told(&a, working());
+    assert_eq!(problem(&utsikt).as_deref(), Some(three), "until it ends");
+    utsikt.hub.told(&a, working(), missed(1, "14:05")).unwrap();
+    let four = "utsikt: 4 reports missed since 14:02";
+    assert_eq!(problem(&utsikt).as_deref(), Some(four));
+
+    let b = utsikt.proven("b");
+    utsikt.hub.arrive(&b).unwrap();
+    utsikt.hub.told(&b, working(), missed(1, "14:07")).unwrap();
+    let both = format!("{four}\nutsikt: 1 report missed since 14:07");
+    assert_eq!(problem(&utsikt), Some(both));
+    utsikt.told(&a, Reported::Ended);
+    let one = "utsikt: 1 report missed since 14:07";
+    assert_eq!(problem(&utsikt).as_deref(), Some(one));
+}
+
+#[test]
+fn a_report_is_never_stored() {
+    let log = MemoryLog::default();
+    let clock = Arc::new(Mutex::new("2026-12-22T14:00:00Z".parse().unwrap()));
+    let read = clock.clone();
+    let hub = Hub::open(
+        log.clone(),
+        FileStore::new(MemoryStorage::default()),
+        move || *read.lock().unwrap(),
+        Utc,
+        Runner::new(vec![], MemoryUnits::new(move || *clock.lock().unwrap())),
+        Watch::new(MemorySessions::default(), |_| Ok(None)),
+        MemoryFiles::default(),
+        vec![],
+    )
+    .unwrap();
+    let claim = Sender {
+        id: "a".parse().unwrap(),
+        dir: "/projects/utsikt".into(),
+        repo: name("utsikt"),
+    };
+    let a = hub.admit(&Door::Of(name("utsikt")), claim).unwrap();
+    hub.arrive(&a).unwrap();
+    let facts = log.read().unwrap().len();
+    hub.told(&a, Reported::Doing(Doing::Working), None).unwrap();
+    hub.told(&a, Reported::Ended, None).unwrap();
+    assert_eq!(log.read().unwrap().len(), facts);
+}

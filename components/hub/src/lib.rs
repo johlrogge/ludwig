@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ::sessions::{Missed, Reported, SessionsError, Watch};
+use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{Answer, Ask, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
@@ -425,8 +425,18 @@ impl Hub {
         if !speaker.is_proven() {
             return Err(DoingError::NotOwnDoor.into());
         }
-        let _ = (reported, missed);
-        Err(DoingError::NotOwnDoor.into())
+        if let Reported::Doing(Doing::Waiting { what: Some(what) }) = &reported
+            && check_doing(what)? != *what
+        {
+            return Err(DoingError::Unprintable(what.clone()).into());
+        }
+        let mut owner = self.owner();
+        let now = (owner.now)();
+        let (repo, session) = (speaker.repo(), speaker.session());
+        owner.activities.tell(repo, session, reported, missed, now);
+        owner.keep_progress();
+        owner.publish();
+        Ok(())
     }
 
     fn done_doing(&self, speaker: &Speaker) {
@@ -705,8 +715,10 @@ impl Owner {
         Ok(())
     }
 
-    /// What a session that ended said it does is gone for good.
+    /// What a session that ended said it does is gone for good, and so are the reports of
+    /// a run that ended.
     fn keep_progress(&mut self) {
+        self.activities.keep_reports(&self.runs);
         let sources = self.sources();
         let gone = self.progress.not(|key, said| sources.goes_on(key, said));
         self.progress.forget(&gone);
@@ -1847,3 +1859,6 @@ mod tests {
 
 #[cfg(test)]
 mod overview_tests;
+
+#[cfg(test)]
+mod told_tests;

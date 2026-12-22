@@ -169,7 +169,7 @@ impl Sources<'_> {
         let activity = self.activities.activity(id, self.bus, self.runs);
         let idle = self
             .activities
-            .idle_since(id)
+            .idle_since(id, self.bus, self.runs)
             .is_some_and(|at| at > said.at);
         let heard = [
             Some(said.at),

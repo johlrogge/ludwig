@@ -1,13 +1,16 @@
-//! What is known of what the sessions do, from the looks so far, and with it the list of
-//! sessions that the page shows.
+//! What is known of what the sessions do, from the looks so far and from what the hooks of
+//! the sessions in a sandbox report, and with it the list of sessions that the page shows.
+
+use std::collections::BTreeMap;
+use std::fmt::Display;
 
 use bus::view::session_name;
 use bus::{Bus, RepoName, SessionId};
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use palette::Color;
 use runner::Run;
 use serde::Serialize;
-use sessions::{Doing, Look, Running, SessionsError};
+use sessions::{Doing, Look, Missed, Reported, Running, SessionsError};
 
 use crate::runs::{Runs, Stale};
 
@@ -48,6 +51,42 @@ pub struct Activities {
     /// What ran at the last look that succeeded.
     running: Vec<Running>,
     latest: Latest,
+    /// What the hooks of each session in a sandbox reported last, by repo and session.
+    told: BTreeMap<(RepoName, SessionId), Told>,
+}
+
+/// What a session's hooks reported last.
+struct Told {
+    reported: Reported,
+    at: DateTime<Utc>,
+    /// All reports that didn't get through, until the session ends.
+    missed: Option<Missed>,
+}
+
+impl Told {
+    fn activity(&self) -> Activity {
+        match &self.reported {
+            Reported::Started => Activity::Unknown { ran: true },
+            Reported::Doing(doing) => Activity::Runs(doing.clone()),
+            Reported::Ended => Activity::Ended,
+        }
+    }
+}
+
+/// Whether a report counts: only while the run that it is of runs.
+fn counts(runs: &Runs, repo: &RepoName, at: DateTime<Utc>) -> bool {
+    matches!(runs.run_of(repo), Ok(Some(Run::Running { since, .. })) if at >= *since)
+}
+
+/// Both, as one: how many, since the first.
+fn add(before: Option<Missed>, now: Option<Missed>) -> Option<Missed> {
+    match (before, now) {
+        (Some(a), Some(b)) => Some(Missed {
+            count: a.count.saturating_add(b.count),
+            since: a.since.min(b.since),
+        }),
+        (one, other) => one.or(other),
+    }
 }
 
 #[derive(Default)]
@@ -84,6 +123,55 @@ impl Activities {
             }
             Err(error) => Latest::Failed(error),
         };
+    }
+
+    /// What a session's hooks report `at` this time, with the reports that didn't get
+    /// through before.
+    pub fn tell(
+        &mut self,
+        repo: &RepoName,
+        id: &SessionId,
+        reported: Reported,
+        missed: Option<Missed>,
+        at: DateTime<Utc>,
+    ) {
+        let key = (repo.clone(), id.clone());
+        let before = self.told.remove(&key).and_then(|told| told.missed);
+        let missed = add(before, missed);
+        let told = Told {
+            reported,
+            at,
+            missed,
+        };
+        self.told.insert(key, told);
+    }
+
+    /// The reports of a run that ended are gone for good.
+    pub fn keep_reports(&mut self, runs: &Runs) {
+        self.told.retain(|(repo, _), told| match runs.run_of(repo) {
+            Ok(Some(_)) => counts(runs, repo, told.at),
+            // Not known yet, or not now.
+            Ok(None) | Err(_) => true,
+        });
+    }
+
+    /// "mdma: 3 reports missed since 14:02", for each session that hasn't ended.
+    pub fn missed<Z: TimeZone>(&self, bus: &Bus, runs: &Runs, zone: &Z) -> Vec<String>
+    where
+        Z::Offset: Display,
+    {
+        let missed = self.told.iter().filter_map(|((repo, id), told)| {
+            let missed = told.missed?;
+            let goes_on =
+                counts(runs, repo, told.at) && self.activity(id, bus, runs) != Activity::Ended;
+            goes_on.then_some((repo, missed))
+        });
+        let line = |(repo, Missed { count, since }): (&RepoName, Missed)| {
+            let reports = if count == 1 { "report" } else { "reports" };
+            let since = since.with_timezone(zone).format("%H:%M");
+            format!("{repo}: {count} {reports} missed since {since}")
+        };
+        missed.map(line).collect()
     }
 
     /// A look from a while ago doesn't tell what a session does now.
@@ -190,10 +278,46 @@ impl Activities {
         ended.then_some(false)
     }
 
+    /// Whichever is newer: what the latest good look found the session doing, or what its
+    /// hooks reported of it while its run runs.
+    pub(crate) fn activity(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> Activity {
+        self.newest(id, bus, runs).1
+    }
+
+    /// When the newest of the look and the report found the session idle.
+    pub(crate) fn idle_since(
+        &self,
+        id: &SessionId,
+        bus: &Bus,
+        runs: &Runs,
+    ) -> Option<DateTime<Utc>> {
+        let (at, activity) = self.newest(id, bus, runs);
+        at.filter(|_| activity == Activity::Runs(Doing::Idle))
+    }
+
+    /// What the session does, and when that was seen: `None` if no look listed it and no
+    /// report of it counts.
+    fn newest(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> (Option<DateTime<Utc>>, Activity) {
+        let looked_at = match self.latest {
+            Latest::Good { at, .. } if self.running(id).is_some() => Some(at),
+            _ => None,
+        };
+        let told = self
+            .told
+            .iter()
+            .filter(|((repo, of), told)| of == id && counts(runs, repo, told.at));
+        match told.map(|(_, told)| told).max_by_key(|told| told.at) {
+            Some(told) if looked_at.is_none_or(|at| told.at > at) => {
+                (Some(told.at), told.activity())
+            }
+            _ => (looked_at, self.looked(id, bus, runs)),
+        }
+    }
+
     /// A session that came through its repo's own door since that repo's run started in a
     /// sandbox may well run: Claude Code can't see into a sandbox. While what runs for the
     /// repo can't be told, neither can whether the session ended.
-    pub(crate) fn activity(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> Activity {
+    fn looked(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> Activity {
         let running = self.running(id);
         let unknown = Activity::Unknown {
             ran: running.is_some(),
@@ -221,15 +345,6 @@ impl Activities {
                 _ => Activity::Ended,
             },
         }
-    }
-
-    /// When the latest good look began, if it found the session idle.
-    pub(crate) fn idle_since(&self, id: &SessionId) -> Option<DateTime<Utc>> {
-        let Latest::Good { at, .. } = self.latest else {
-            return None;
-        };
-        let idle = self.running(id)?.session.doing == Some(Doing::Idle);
-        idle.then_some(at)
     }
 
     fn running(&self, id: &SessionId) -> Option<&Running> {

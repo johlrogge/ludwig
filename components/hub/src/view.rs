@@ -74,7 +74,8 @@ impl View {
             activities,
             ..
         } = sources;
-        let problems: Vec<_> = runs.problems().chain(activities.problems()).collect();
+        let problems = runs.problems().chain(activities.problems());
+        let problems: Vec<_> = problems.chain(activities.missed(bus, runs, zone)).collect();
         Self {
             bus: bus
                 .view(zone, &runs.colors)
