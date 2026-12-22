@@ -268,6 +268,8 @@ export type Issues =
 export interface Card {
   readonly number: number;
   readonly title: string;
+  /** The issue file's text after its title, trimmed: Markdown, shown as plain text. */
+  readonly body: string;
   readonly stage: Stage;
   /** Open questions and documents that name it. */
   readonly forYou: number;

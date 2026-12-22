@@ -543,6 +543,21 @@ li {
   font-size: 0.8125rem;
 }
 
+/* The headline opens the card; it has the card's border already. */
+.card summary {
+  padding: 0;
+  border-top: none;
+  color: inherit;
+}
+
+/* The issue's text as it is written, its line breaks kept. */
+.card .body {
+  margin: 0.25rem 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+}
+
 [data-stage="doing"] .title {
   font-weight: 600;
 }

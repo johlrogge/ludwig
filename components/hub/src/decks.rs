@@ -82,6 +82,8 @@ pub enum Issues {
 pub struct Card {
     pub number: IssueNumber,
     pub title: String,
+    /// The issue file's text after its title, trimmed; Markdown, not rendered.
+    pub body: String,
     pub stage: Stage,
     /// Its open questions and documents, put off or not.
     pub for_you: usize,
@@ -202,6 +204,7 @@ fn card(
     Some(Card {
         number: issue.number,
         title: issue.title.clone(),
+        body: issue.body.clone(),
         stage,
         for_you: thread.for_you,
         waits_for: thread.waits_for.into_iter().collect(),

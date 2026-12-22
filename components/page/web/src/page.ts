@@ -23,6 +23,7 @@ import {
   type ClosedDraft,
   handingOf,
   isBusy,
+  isOpened,
   type Outgoing,
   outgoingRequest,
   type Progress,
@@ -264,11 +265,12 @@ const STAGES: Readonly<Record<Stage["state"], string>> = {
 function cardOf(
   state: State,
   subject: CardSubject,
-  { number, title, stage, forYou, waitsFor, blocked }: Card,
+  { number, title, body, stage, forYou, waitsFor, blocked }: Card,
   deckId: string,
 ): View<Action> {
   const id = `${deckId}-${number}`;
   const attempt = handingOf(state, subject);
+  const opened = isOpened(state, subject);
   return h(
     "li",
     { key: number, class: "card", "data-stage": stage.state },
@@ -277,7 +279,21 @@ function cardOf(
     h(
       "div",
       { class: "about" },
-      h("p", { id, class: "title" }, `#${number} ${title}`),
+      h(
+        "details",
+        {
+          open: opened,
+          on: {
+            toggle: ({ currentTarget }) => ({
+              type: "opened",
+              card: subject,
+              open: currentTarget.open,
+            }),
+          },
+        },
+        h("summary", { id, class: "title" }, `#${number} ${title}`),
+        opened ? bodyOf(body) : null,
+      ),
       stageNote(stage),
       forYou === 0
         ? null
@@ -305,6 +321,13 @@ function cardOf(
       }, isBusy({ attempt }) ? "Handing it over…" : "Work on this")
       : null,
   );
+}
+
+/** The issue's text as it is, line breaks and all; never markup. */
+function bodyOf(body: string): View<Action> {
+  return body === ""
+    ? h("p", { class: "empty" }, "No text below the title.")
+    : h("p", { class: "body" }, body);
 }
 
 function stageNote(stage: Stage): View<Action> | null {

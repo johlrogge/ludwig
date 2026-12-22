@@ -75,6 +75,8 @@ pub struct Issue {
     pub number: IssueNumber,
     pub status: Status,
     pub title: String,
+    /// The text after the title line, trimmed: Markdown, kept as it is.
+    pub body: String,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -130,14 +132,27 @@ fn parse(file_name: &str, text: &str) -> Result<Issue, Problem> {
     let status = first_with_prefix(front_matter, "status:")
         .ok_or(Problem::NoStatus)?
         .parse()?;
-    let title = first_with_prefix(body, "# ")
-        .ok_or(Problem::NoTitle)?
-        .to_owned();
+    let (title, body) = title_and_body(body).ok_or(Problem::NoTitle)?;
     Ok(Issue {
         number,
         status,
-        title,
+        title: title.to_owned(),
+        body: body.to_owned(),
     })
+}
+
+/// The first `# ` line's title, and the text after that line, trimmed.
+fn title_and_body(text: &str) -> Option<(&str, &str)> {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let (line, after) = rest.split_once('\n').unwrap_or((rest, ""));
+        if let Some(title) = line.strip_prefix("# ") {
+            let title = title.trim();
+            return (!title.is_empty()).then_some((title, after.trim()));
+        }
+        rest = after;
+    }
+    None
 }
 
 fn number_in(file_name: &str) -> Option<IssueNumber> {
@@ -177,15 +192,24 @@ mod tests {
                 Issue {
                     number: IssueNumber(1),
                     status: Status::Doing,
-                    title: "Kick bike bus".into()
+                    title: "Kick bike bus".into(),
+                    body: "Text.".into(),
                 },
                 Issue {
                     number: IssueNumber(3),
                     status: Status::Open,
-                    title: "Hooks".into()
+                    title: "Hooks".into(),
+                    body: String::new(),
                 },
             ]
         );
+    }
+
+    #[test]
+    fn the_body_is_the_text_after_the_title_trimmed() {
+        let text = "---\nstatus: open\n---\n\n# Bus\n\n  First line.\n\n<script>x</script>\n\n";
+        let issues = parse_all([("0001-bus.md", text)]).unwrap();
+        assert_eq!(issues[0].body, "First line.\n\n<script>x</script>");
     }
 
     #[test]
