@@ -531,8 +531,9 @@ fn errands(checks: &mut Checks, daemon: &Daemon, secret: &Secret) -> Result<(), 
 }
 
 /// A program that a session could change is refused when the list is read: one in a repo,
-/// one in what the list gives a repo to read, and one in a session's home. One of the
-/// operator's own, in the store or /usr, is taken.
+/// one in what the list gives a repo to read, and one in a session's home. So is one that
+/// a command's box can't see, outside the store and /usr. One of the operator's own, in
+/// the store or /usr, is taken.
 fn programs_on_the_list(places: &Temporary, home: &Path, path: &OsStr) -> Result<usize, Failure> {
     println!("\nPrograms of commands, as the list is read");
     let tool = |dir: &Path, name: &str| -> Result<PathBuf, Failure> {
@@ -547,8 +548,9 @@ fn programs_on_the_list(places: &Temporary, home: &Path, path: &OsStr) -> Result
         tool(&places.repo("local").join("bin"), "local-tool")?,
         tool(&places.repo("given").join("bin"), "given-tool")?,
         tool(&data.join("homes/homed/bin"), "home-tool")?,
+        tool(&places.tools(), "outside-tool")?,
     ];
-    for repo in ["local", "homed", "fine"] {
+    for repo in ["local", "homed", "fine", "outside"] {
         fs::create_dir_all(places.repo(repo))?;
     }
     let path = std::env::join_paths(dirs.iter().cloned().chain(std::env::split_paths(path)))?;
@@ -561,11 +563,12 @@ fn programs_on_the_list(places: &Temporary, home: &Path, path: &OsStr) -> Result
     };
     let given = format!(r#""read": ["{}"],"#, places.repo("given").display());
     let list = format!(
-        r#"{{ "repos": [{}, {}, {}, {}] }}"#,
+        r#"{{ "repos": [{}, {}, {}, {}, {}] }}"#,
         entry("local", "local-tool", ""),
         entry("homed", "given-tool", &given),
         entry("homed", "home-tool", ""),
         entry("fine", "echo", ""),
+        entry("outside", "outside-tool", ""),
     );
     let file = places.root.join("list.json");
     fs::write(&file, list)?;
@@ -577,29 +580,37 @@ fn programs_on_the_list(places: &Temporary, home: &Path, path: &OsStr) -> Result
     let private = Private::new(Some(home), own);
     let read = repos::read(&file, Some(home), &private, &path, &data)?;
     let problems: Vec<String> = read.problems.iter().map(ToString::to_string).collect();
-    let refused = |n: usize, program: &str| {
+    let refused = |n: usize, program: &str, why: &str| {
         problems.iter().any(|p| {
-            p.starts_with(&format!("entry {n}: commands: c: {program} is "))
-                && p.ends_with("where a session can change it")
+            p.starts_with(&format!("entry {n}: commands: c: {program} is ")) && p.ends_with(why)
         })
     };
+    let changed = "where a session can change it";
+    let unseen = "outside /nix/store or /usr, which is all that a command's box sees";
     let taken = read
         .repos
         .iter()
         .any(|repo| repo.name.to_string() == "fine");
     let mut wrong = 0;
-    for (n, what, program) in [
-        (1, "a program in the repo", "local-tool"),
+    for (n, what, program, why) in [
+        (1, "a program in the repo", "local-tool", changed),
         (
             2,
             "a program in what the list gives a repo to read",
             "given-tool",
+            changed,
         ),
-        (3, "a program in a session's home", "home-tool"),
+        (3, "a program in a session's home", "home-tool", changed),
+        (
+            5,
+            "a program outside the store and /usr",
+            "outside-tool",
+            unseen,
+        ),
     ] {
-        let ok = refused(n, program) && taken;
+        let ok = refused(n, program, why) && taken;
         wrong += usize::from(!ok);
-        let verdict = match (refused(n, program), taken) {
+        let verdict = match (refused(n, program, why), taken) {
             (true, true) => "ok     refused",
             (false, _) => "WRONG  NOT refused",
             (true, false) => "WRONG  the operator's own is refused too, so it shows nothing",
