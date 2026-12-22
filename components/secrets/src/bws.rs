@@ -20,7 +20,10 @@ use crate::{Secret, SecretError, SecretId, Secrets, json};
 const LIMIT: Duration = Duration::from_secs(30);
 
 /// So that bws keeps nothing on disk.
-const CONFIG: &str = "[profiles.default]\nstate_opt_out = \"true\"\n";
+/// bws refuses a profile that names no server (`Profile has no server_base`), so it names the
+/// US one, where Bitwarden's accounts are unless made in its EU region.
+const CONFIG: &str =
+    "[profiles.default]\nserver_base = \"https://vault.bitwarden.com\"\nstate_opt_out = \"true\"\n";
 
 pub struct Bws {
     program: Program,
@@ -163,6 +166,7 @@ mod tests {
     const STUB: &str = r#"#!/bin/sh
 case "$*" in *"$BWS_ACCESS_TOKEN"*) echo "token in the arguments" >&2; exit 9;; esac
 grep -q 'state_opt_out = "true"' "$BWS_CONFIG_FILE" || { echo "state" >&2; exit 9; }
+grep -q '^server_base = "https://' "$BWS_CONFIG_FILE" || { echo "server" >&2; exit 9; }
 if [ "$BWS_ACCESS_TOKEN" != "0.token:key" ]; then
   printf 'Error: \n   0: Secret %s not found for %s\n\nLocation:\n' "$3" "$BWS_ACCESS_TOKEN" >&2
   exit 1

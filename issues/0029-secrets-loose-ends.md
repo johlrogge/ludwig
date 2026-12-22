@@ -14,3 +14,4 @@ From the second review of slice 1 (2026-12-22); none reachable from a session, a
 - `CallError::Failed.why` keeps a program's stderr in memory unwiped.
 
 - 2026-12-22: MDMA's stage2 access reuses the existing key `mdma_pi` (Joakim, question 191: "we will update the nodes with other keys later"). Until stage2 has a key of its own, with `restrict`, a session that reaches stage2 may reach every host that accepts `mdma_pi`, production too.
+- 2026-12-22: bws 1.0.0 refused Ludwig's config: a profile must name `server_base`. Ludwig names the US server; an account in Bitwarden's EU region needs it per repo.
