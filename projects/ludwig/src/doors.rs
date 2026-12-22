@@ -233,7 +233,7 @@ mod tests {
             [
                 client.say(who(), None, "Hi".into(), None).map(drop),
                 client.blocked(who(), "Stuck".into(), None),
-                client.unblocked(who(), None),
+                client.unblocked(who(), None).map(drop),
                 client.ask(who(), None, "?".into(), vec![], None).map(drop),
                 client.arrive(who()),
                 client.next_message(who()).map(drop),

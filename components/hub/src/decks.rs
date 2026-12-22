@@ -112,6 +112,14 @@ pub struct Sources<'a> {
     pub now: DateTime<Utc>,
 }
 
+impl Sources<'_> {
+    /// The repo's block, which ends with the run whose session said it.
+    pub fn block_of(&self, repo: &RepoName) -> Option<&bus::Block> {
+        let block = self.bus.block_of(repo);
+        block.filter(|block| !self.runs.ended_after(repo, block.at))
+    }
+}
+
 /// The listed repos in the operator's order, then the others heard from.
 pub fn decks<Z: TimeZone>(sources: &Sources, zone: &Z) -> Vec<Deck>
 where
@@ -131,19 +139,12 @@ where
     Z::Offset: Display,
 {
     let Sources {
-        bus,
-        runs,
-        calls,
-        now,
-        ..
+        bus, calls, now, ..
     } = sources;
     let session = presence(sources, repo);
     let threads = bus.threads(repo);
     let asking = calls.asking(repo, *now).into_iter();
-    // A block ends with the run whose session said it.
-    let block = bus
-        .block_of(repo)
-        .filter(|block| !runs.ended_after(repo, block.at));
+    let block = sources.block_of(repo);
     let issues = match sources.shelves.of(repo) {
         None => Issues::None {
             why: "not on the list".into(),

@@ -534,7 +534,7 @@ fn a_block_shows_on_the_deck_and_on_the_card_of_its_issue_until_it_ends() {
     assert_eq!(overview.blocked_cards(), cards);
     assert_eq!(hub.next_message(&ludwig), None, "the coordinator's own");
 
-    hub.unblocked(&ludwig, None).unwrap();
+    assert!(hub.unblocked(&ludwig, None).unwrap());
     assert_eq!(overview.deck().blocked, None);
     assert_eq!(overview.blocked_cards()[1], (number("11"), None));
 
@@ -613,4 +613,35 @@ fn a_block_ends_with_the_run_of_the_session_that_said_it() {
     overview.tick(60);
     hub.start(&ludwig, Conversation::New).unwrap();
     assert_eq!(overview.deck().blocked, None, "a later run");
+}
+
+#[test]
+fn going_on_says_whether_a_block_ended() {
+    let overview = Overview::new();
+    let hub = &overview.hub;
+    let a = overview.door("a");
+    let wrong = Some(number("12"));
+    assert!(!hub.unblocked(&a, wrong).unwrap(), "nothing to refuse");
+    assert_eq!(overview.log.read().unwrap(), [], "nothing to record");
+
+    hub.blocked(&a, "Stuck".into(), Some(number("11"))).unwrap();
+    let refused = hub.unblocked(&a, wrong).unwrap_err();
+    assert!(matches!(
+        refused,
+        HubError::Refused(Refusal::NotBlockedOn { .. })
+    ));
+    assert!(hub.unblocked(&a, Some(number("11"))).unwrap());
+    assert!(!hub.unblocked(&a, None).unwrap());
+
+    // A block whose run ended is none.
+    let ludwig = name("ludwig");
+    hub.start(&ludwig, Conversation::New).unwrap();
+    overview.tick(60);
+    hub.blocked(&a, "Stuck".into(), Some(number("11"))).unwrap();
+    overview.tick(1);
+    let Run::Running { id, .. } = hub.run_of(&ludwig).unwrap() else {
+        panic!("it doesn't run");
+    };
+    hub.stop(&ludwig, &id).unwrap();
+    assert!(!hub.unblocked(&a, wrong).unwrap(), "its run ended");
 }

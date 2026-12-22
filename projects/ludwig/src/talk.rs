@@ -103,10 +103,22 @@ pub fn blocked(session: Session, about: About, why: Why, ctx: &Ctx) -> Result<()
 
 /// Say that this repo goes on after `ludwig blocked`
 ///
-/// With `--issue`, only a block about that issue ends.
+/// With `--issue`, only a block about that issue ends. Prints "unblocked", or "nothing was
+/// blocked"; either way it is so now.
 #[command]
 pub fn unblocked(session: Session, about: About, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    Ok(client(ctx)?.unblocked(sender(session)?, about.0)?)
+    let ended = client(ctx)?.unblocked(sender(session)?, about.0)?;
+    println!("{}", went_on(ended));
+    Ok(())
+}
+
+/// What `ludwig unblocked` says happened.
+fn went_on(ended: bool) -> &'static str {
+    if ended {
+        "unblocked"
+    } else {
+        "nothing was blocked"
+    }
 }
 
 /// Ask the operator or a repo a question and print the answer
@@ -399,6 +411,12 @@ mod tests {
         }
         let parsed = app().parse(cli! { say --session a --issue x hello });
         assert!(matches!(parsed, Err(Stop::Usage(_))));
+    }
+
+    #[test]
+    fn going_on_says_whether_anything_was_blocked() {
+        assert_eq!(went_on(true), "unblocked");
+        assert_eq!(went_on(false), "nothing was blocked");
     }
 
     #[test]

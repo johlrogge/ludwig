@@ -451,8 +451,20 @@ impl Hub {
     }
 
     /// The speaker's repo goes on; with an issue, only a block about that issue ends.
-    pub fn unblocked(&self, speaker: &Speaker, issue: Option<IssueNumber>) -> Result<(), HubError> {
-        self.settle(|bus, now| bus.unblocked(speaker, issue, now))
+    /// Whether it was blocked, so that the block ended: a block whose run ended is none.
+    pub fn unblocked(
+        &self,
+        speaker: &Speaker,
+        issue: Option<IssueNumber>,
+    ) -> Result<bool, HubError> {
+        let mut owner = self.owner();
+        if owner.sources().block_of(speaker.repo()).is_none() {
+            return Ok(false);
+        }
+        let facts = owner.bus.unblocked(speaker, issue, (owner.now)())?;
+        let ended = !facts.is_empty();
+        owner.record(facts)?;
+        Ok(ended)
     }
 
     /// A session is there, though it has nothing to say yet.
