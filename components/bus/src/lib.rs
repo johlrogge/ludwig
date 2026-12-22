@@ -338,7 +338,7 @@ impl Bus {
                 files,
                 to: Some(to),
                 issue,
-                // A repo answers as it likes; only the page offers them.
+                // `Bus::ask` refuses them; the log is read as written.
                 options: _,
             } => {
                 if let Some(from) = author(session, repo, proven, true) {
@@ -468,6 +468,7 @@ impl Bus {
         files: Vec<Attachment>,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
+        ask.check()?;
         let Ask {
             to,
             text,
@@ -914,6 +915,15 @@ mod tests {
         assert_eq!(
             bus.ask(&a, Ask::new(None, "\t"), vec![], at(1)),
             Err(Refusal::EmptyText)
+        );
+        let utsikt: RepoName = "utsikt".parse().unwrap();
+        let offering = Ask {
+            options: Options::new(vec!["Yes".into()]).unwrap(),
+            ..Ask::new(Some(utsikt.clone()), "Port?")
+        };
+        assert_eq!(
+            bus.ask(&a, offering, vec![], at(1)),
+            Err(Refusal::BadOptions(BadOptions::ToARepo(utsikt)))
         );
         assert_eq!(
             bus.show(&a, "Look".into(), vec![], None, at(1)),

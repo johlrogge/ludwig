@@ -32,6 +32,8 @@ pub enum BadOptions {
     Unprintable(String),
     #[error("the option {0:?} is longer than {LONGEST_OPTION} characters")]
     TooLong(String),
+    #[error("options are for questions to the operator: the repo {0} sees no buttons")]
+    ToARepo(RepoName),
 }
 
 impl Options {
@@ -93,6 +95,14 @@ impl Ask {
             ..Self::default()
         }
     }
+
+    /// Refuses options on a question to a repo: only the page offers them as buttons.
+    pub fn check(&self) -> Result<(), BadOptions> {
+        match &self.to {
+            Some(repo) if !self.options.is_empty() => Err(BadOptions::ToARepo(repo.clone())),
+            _ => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -132,5 +142,22 @@ mod tests {
         assert_eq!(options(&[&long]), Err(BadOptions::TooLong(long.clone())));
         let error = options(&seven).unwrap_err().to_string();
         assert_eq!(error, "7 options are too many: a question offers at most 6");
+    }
+
+    #[test]
+    fn only_a_question_to_the_operator_offers_options() {
+        let utsikt: RepoName = "utsikt".parse().unwrap();
+        let offering = |to: Option<RepoName>| Ask {
+            options: options(&["Yes"]).unwrap(),
+            ..Ask::new(to, "Merge?")
+        };
+        assert_eq!(offering(None).check(), Ok(()));
+        assert_eq!(Ask::new(Some(utsikt.clone()), "Port?").check(), Ok(()));
+        let refused = offering(Some(utsikt.clone())).check();
+        assert_eq!(refused, Err(BadOptions::ToARepo(utsikt)));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            "options are for questions to the operator: the repo utsikt sees no buttons"
+        );
     }
 }

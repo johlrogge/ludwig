@@ -56,8 +56,8 @@ pub struct About(Option<IssueNumber>);
 #[arg(long = "file", metavar = "PATH")]
 pub struct Attached(Vec<PathBuf>);
 
-/// An answer to offer, which the page shows as a button: one line, at most 80
-/// characters; repeat for more, at most 6
+/// An answer to offer on a question to the operator, which the page shows as a
+/// button: one line, at most 80 characters; repeat for more, at most 6
 #[derive(Debug, Clone, Arg)]
 #[arg(long = "option", metavar = "TEXT")]
 pub struct Offered(Vec<String>);
@@ -134,7 +134,8 @@ fn went_on(ended: bool) -> &'static str {
 /// together. The operator may answer a question to a repo too. His answer is printed
 /// as it is, and stderr says it is his; one from a repo starts with a line that says so,
 /// and is indented. Each `--option` is a button beside the answer box on the page, which
-/// answers with its text; he may still write something else. A repo sees no buttons.
+/// answers with its text; he may still write something else. Options are for questions to
+/// the operator: a question to a repo with them is refused.
 #[command]
 #[expect(
     clippy::too_many_arguments,
@@ -151,15 +152,16 @@ pub fn ask(
     ctx: &Ctx,
 ) -> Result<Success, Box<dyn Error>> {
     let options = Options::new(offered.0)?;
-    let files = read_files(&attached.0)?;
-    let client = client(ctx)?;
-    let sender = sender(session)?;
     let ask = Ask {
         to: to.0.clone(),
         text: text.0,
         issue: about.0,
         options,
     };
+    ask.check()?;
+    let files = read_files(&attached.0)?;
+    let client = client(ctx)?;
+    let sender = sender(session)?;
     let sent = client.ask(sender.clone(), ask, files)?;
     let question = sent.id;
     // Stderr is unbuffered: this is out before the wait starts.
@@ -447,16 +449,18 @@ mod tests {
             issues_dir: PathBuf::new(),
             paths: crate::paths::Paths::from_env(|_| None),
         };
-        let asking = |options: &[&str]| {
+        let asking_to = |to: Option<&str>, options: &[&str]| {
             let offered = Offered(options.iter().map(|&o| o.to_owned()).collect());
             let session = Session("a".parse().unwrap());
             let text = Text("?".into());
-            let args = (To(None), About(None), NoWait(true), Attached(vec![]));
+            let to = To(to.map(|to| to.parse().unwrap()));
+            let args = (to, About(None), NoWait(true), Attached(vec![]));
             let (to, about, no_wait, attached) = args;
             ask(session, to, about, no_wait, attached, offered, text, &ctx)
                 .err()
                 .map(|e| e.to_string())
         };
+        let asking = |options: &[&str]| asking_to(None, options);
         let seven = ["1", "2", "3", "4", "5", "6", "7"];
         let too_many = "7 options are too many: a question offers at most 6";
         assert_eq!(asking(&seven).as_deref(), Some(too_many));
@@ -466,6 +470,14 @@ mod tests {
         let one_line = "the option \"Yes\\nNo\" is more than one line";
         assert_eq!(asking(&["Yes\nNo"]).as_deref(), Some(one_line));
         let unsent = asking(&["Yes"]).unwrap();
+        assert!(!unsent.contains("option"), "{unsent}");
+        let to_a_repo =
+            "options are for questions to the operator: the repo utsikt sees no buttons";
+        assert_eq!(
+            asking_to(Some("utsikt"), &["8080"]).as_deref(),
+            Some(to_a_repo)
+        );
+        let unsent = asking_to(Some("utsikt"), &[]).unwrap();
         assert!(!unsent.contains("option"), "{unsent}");
     }
 

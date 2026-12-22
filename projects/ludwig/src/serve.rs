@@ -284,6 +284,7 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
                 issue,
                 options,
             };
+            ask.check().map_err(Refusal::from)?;
             sent(hub, to_repo, hub.ask(speaker, ask, files)?)
         }
         Request::Show { text, files, issue } => {
@@ -447,6 +448,17 @@ mod tests {
         assert_eq!(
             send(offering(&["1", "2", "3", "4", "5", "6", "7"])),
             refused("7 options are too many: a question offers at most 6")
+        );
+        let to_a_repo = Request::Ask {
+            to: Some("utsikt".parse().unwrap()),
+            text: "Port?".into(),
+            files: vec![],
+            issue: None,
+            options: vec!["8080".into()],
+        };
+        assert_eq!(
+            send(to_a_repo),
+            refused("options are for questions to the operator: the repo utsikt sees no buttons")
         );
         assert_eq!(hub.subscribe().unwrap().borrow().bus.waiting.len(), 1);
 
