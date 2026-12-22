@@ -23,16 +23,22 @@ pub struct Missing(&'static str);
 impl Program {
     /// `path` is the daemon's `PATH`.
     pub fn find(name: &'static str, path: &OsStr) -> Self {
-        let path = std::env::split_paths(path)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join(name))
-            .find(|file| is_program(file));
+        let path = on_path(name, path);
         Self { name, path }
     }
 
     pub fn path(&self) -> Result<&Path, Missing> {
         self.path.as_deref().ok_or(Missing(self.name))
     }
+}
+
+/// Where `name` is in the first directory of `path` that has it, as `PATH` is searched.
+/// Directories that aren't absolute are skipped: they depend on where one stands.
+pub fn on_path(name: &str, path: &OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(name))
+        .find(|file| is_program(file))
 }
 
 fn is_program(file: &Path) -> bool {

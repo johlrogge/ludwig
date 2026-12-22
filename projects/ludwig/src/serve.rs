@@ -193,7 +193,7 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
         ctx.paths.runtime_dir()?,
     ];
     let private = Private::new(home, own);
-    let (repos, mut problems) = match repos::read(&file, home, &private) {
+    let (repos, mut problems) = match repos::read(&file, home, &private, path) {
         Ok(list) => {
             let problems = list.problems.iter().map(|bad| in_file(bad.to_string()));
             (list.repos, problems.collect())
@@ -687,6 +687,7 @@ mod tests {
             memory: Bytes::gb(8),
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         };
         let hub = Hub::open(
             MemoryLog::default(),
@@ -910,6 +911,7 @@ mod tests {
             memory: Bytes::gb(8),
             ssh: vec![],
             color: None,
+            commands: Default::default(),
         };
         let (go_on, wait) = channel();
         let units = SlowStart(MemoryUnits::new(now), Mutex::new(wait));

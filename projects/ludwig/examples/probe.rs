@@ -71,6 +71,7 @@ fn probe() -> Result<usize, Failure> {
         name,
         ssh: vec![],
         color: None,
+        commands: Default::default(),
     };
     let mut checks = Checks {
         sandbox: sandboxes.prepare(&repo, instance.places(&repo.name), vec![])?,
@@ -418,6 +419,7 @@ fn ssh(
         ],
         color: None,
         name,
+        commands: Default::default(),
     };
     fs::create_dir_all(&repo.dir)?;
     make_repo(&repo.dir)?;

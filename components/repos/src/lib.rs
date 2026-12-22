@@ -2,11 +2,13 @@
 //! operator lists those in `repos.json`.
 
 mod bytes;
+mod command;
 mod name;
 mod private;
 mod ssh;
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -15,7 +17,13 @@ use palette::Color;
 use serde::Deserialize;
 use serde_json::Value;
 
+use command::{CommandEntry, Lookup, OnPath};
+
 pub use bytes::{BadBytes, Bytes};
+pub use command::{
+    Arg, Argv, BadArgs, BadCommandName, BadEnvName, BadValue, Command, CommandName, EnvName,
+    SlotKind,
+};
 pub use name::{NameError, repo_of};
 pub use private::{Private, PrivateError};
 pub use ssh::{BadHost, Ssh, SshHost};
@@ -36,6 +44,8 @@ pub struct Repo {
     pub ssh: Vec<Ssh>,
     /// The color that the operator wishes for it; another repo may have it first.
     pub color: Option<Color>,
+    /// What its session may ask Ludwig to run with a secret; nothing if none.
+    pub commands: BTreeMap<CommandName, Command>,
 }
 
 /// The operator's list, without the entries that are of no use.
@@ -73,6 +83,8 @@ pub enum EntryError {
     Name(#[from] NameError),
     #[error("{0}")]
     Ssh(String),
+    #[error("{0}")]
+    Command(String),
     #[error("{} leads to {}: list that directory itself", .dir.display(), .real.display())]
     OtherName { dir: PathBuf, real: PathBuf },
     #[error("{} is the repo {name}, and so is {}", .dir.display(), .first.display())]
@@ -111,13 +123,21 @@ struct Entry {
     memory: Option<Bytes>,
     ssh: Option<ssh::SshEntries>,
     color: Option<Color>,
+    #[serde(default)]
+    commands: BTreeMap<CommandName, CommandEntry>,
 }
 
-/// The operator's list; an empty one if there is no file.
-pub fn read(file: &Path, home: Option<&Path>, private: &Private) -> Result<List, ReposError> {
+/// The operator's list; an empty one if there is no file. `path` is the daemon's `PATH`,
+/// where the commands' programs are found.
+pub fn read(
+    file: &Path,
+    home: Option<&Path>,
+    private: &Private,
+    path: &OsStr,
+) -> Result<List, ReposError> {
     let allowed = |dir: &Path| Ok(private.resolve(dir).map(drop)?);
     match std::fs::read_to_string(file) {
-        Ok(text) => parse(&text, home, name_at, allowed),
+        Ok(text) => parse(&text, home, name_at, allowed, &OnPath(path)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(List::default()),
         Err(e) => Err(ReposError::Read(e)),
     }
@@ -142,20 +162,27 @@ fn name_at(dir: &Path) -> Result<RepoName, EntryError> {
         .map_err(|_| NameError::NoName(dir.to_owned()))?)
 }
 
-/// `name_of` tells which repo a directory is in, and `allowed` whether a session may have it.
+/// `name_of` tells which repo a directory is in, `allowed` whether a session may have it,
+/// and `lookup` where programs and directories really are.
 fn parse(
     text: &str,
     home: Option<&Path>,
     name_of: impl Fn(&Path) -> Result<RepoName, EntryError>,
     allowed: impl Fn(&Path) -> Result<(), EntryError>,
+    lookup: &impl Lookup,
 ) -> Result<List, ReposError> {
     let File { repos, unknown } = serde_json::from_str(text)?;
     let mut list = List {
         repos: Vec::new(),
         problems: unknown.into_keys().map(BadEntry::Setting).collect(),
     };
+    let guarded = guarded(&repos, home);
+    let places = Places {
+        lookup,
+        guarded: &guarded,
+    };
     for (entry, number) in repos.into_iter().zip(1..) {
-        match repo(entry, home, &name_of, &allowed, &list.repos) {
+        match repo(entry, home, &name_of, &allowed, &places, &list.repos) {
             Ok(repo) => list.repos.push(repo),
             Err(why) => list.problems.push(BadEntry::Repo { number, why }),
         }
@@ -163,11 +190,31 @@ fn parse(
     Ok(list)
 }
 
+/// Every directory that the list gives a session, from bad entries too: no program may run
+/// from where one can write.
+fn guarded(entries: &[Value], home: Option<&Path>) -> Vec<PathBuf> {
+    let dirs = entries.iter().flat_map(|entry| {
+        let read = entry.get("read").and_then(Value::as_array);
+        let read = read.into_iter().flatten();
+        entry.get("dir").into_iter().chain(read)
+    });
+    let dirs = dirs.filter_map(Value::as_str);
+    dirs.filter_map(|dir| absolute(dir.to_owned(), home).ok())
+        .collect()
+}
+
+/// Where the commands' programs are found, and where they may not be.
+struct Places<'a, L> {
+    lookup: &'a L,
+    guarded: &'a [PathBuf],
+}
+
 fn repo(
     entry: Value,
     home: Option<&Path>,
     name_of: impl Fn(&Path) -> Result<RepoName, EntryError>,
     allowed: impl Fn(&Path) -> Result<(), EntryError>,
+    places: &Places<impl Lookup>,
     others: &[Repo],
 ) -> Result<Repo, EntryError> {
     let named = entry.get("dir").and_then(Value::as_str);
@@ -180,6 +227,7 @@ fn repo(
         memory,
         ssh,
         color,
+        commands,
     } = entry;
     let dir = absolute(dir, home)?;
     let name = name_of(&dir)?;
@@ -208,6 +256,8 @@ fn repo(
             keys.collect::<Result<_, EntryError>>()?
         }
     };
+    let commands = command::resolve(commands, places.lookup, places.guarded);
+    let commands = commands.map_err(EntryError::Command)?;
     Ok(Repo {
         name,
         dir,
@@ -215,6 +265,7 @@ fn repo(
         memory,
         ssh,
         color,
+        commands,
     })
 }
 
@@ -235,9 +286,15 @@ fn absolute(dir: String, home: Option<&Path>) -> Result<PathBuf, EntryError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use command::tests::Twin;
 
     /// Every directory is the repo that its last part names.
     fn parse_plain(text: &str) -> Result<List, ReposError> {
+        let twin = Twin::default().with("gh", "/nix/store/x-gh/bin/gh");
+        parse_with(text, &twin)
+    }
+
+    fn parse_with(text: &str, twin: &Twin) -> Result<List, ReposError> {
         let name_of = |dir: &Path| {
             let name = dir.file_name().unwrap().to_str().unwrap();
             Ok(name.parse().unwrap())
@@ -246,7 +303,8 @@ mod tests {
             true => Err(PrivateError::Home(dir.to_owned()).into()),
             false => Ok(()),
         };
-        parse(text, Some(Path::new("/home/nannette")), name_of, allowed)
+        let home = Some(Path::new("/home/nannette"));
+        parse(text, home, name_of, allowed, twin)
     }
 
     fn repo(name: &str, dir: &str, memory: Bytes) -> Repo {
@@ -257,6 +315,7 @@ mod tests {
             memory,
             ssh: Vec::new(),
             color: None,
+            commands: BTreeMap::new(),
         }
     }
 
@@ -481,6 +540,142 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_may_run_commands_with_a_secret() {
+        let list = r#"{ "repos": [{ "dir": "/a", "commands": {
+            "ci-runs": { "program": "gh",
+                "args": ["run", "list", {"number": "run"}, {"choice": ["a", "b"]}],
+                "secret": "be8e0ad8-d545", "env": "GH_TOKEN" }
+        } }, { "dir": "/b" }] }"#;
+        let list = parse_plain(list).unwrap();
+        assert!(list.problems.is_empty(), "{:?}", problems(&list));
+        let [(name, runs)] = &list.repos[0].commands.iter().collect::<Vec<_>>()[..] else {
+            panic!("{:?}", list.repos[0].commands);
+        };
+        assert_eq!(name.to_string(), "ci-runs");
+        assert_eq!(runs.program(), Path::new("/nix/store/x-gh/bin/gh"));
+        assert_eq!(
+            runs.args()[2..],
+            [
+                Arg::Slot {
+                    label: "run".into(),
+                    kind: SlotKind::Number
+                },
+                Arg::Slot {
+                    label: "a|b".into(),
+                    kind: SlotKind::Choice(vec!["a".into(), "b".into()])
+                },
+            ]
+        );
+        assert!(!runs.standing());
+        assert_eq!(runs.timeout(), std::time::Duration::from_secs(60));
+        assert!(list.repos[1].commands.is_empty());
+    }
+
+    #[test]
+    fn a_command_that_is_refused_takes_its_entry_and_no_other() {
+        let command = |fields: &str| {
+            format!(
+                r#"{{ "repos": [{{ "dir": "/x/one", "commands": {{ "c": {{ {fields} }} }} }},
+                    {{ "dir": "/x/two", "read": ["/srv/given"] }}] }}"#
+            )
+        };
+        let ok = r#""program": "gh", "secret": "s", "env": "T""#;
+        for (fields, why) in [
+            (
+                format!("{ok}, \"cwd\": \"/\""),
+                "entry 1: /x/one: unknown field `cwd`",
+            ),
+            (
+                r#""program": "gh", "env": "T""#.into(),
+                "entry 1: /x/one: missing field `secret`",
+            ),
+            (
+                r#""program": "gh", "secret": "s""#.into(),
+                "entry 1: /x/one: missing field `env`",
+            ),
+            (
+                r#""program": "gh", "secret": "a b", "env": "T""#.into(),
+                "entry 1: /x/one: a secret's id is",
+            ),
+            (
+                r#""program": "gh", "secret": "s", "env": "LD_PRELOAD""#.into(),
+                "entry 1: /x/one: LD_PRELOAD is not for a secret",
+            ),
+            (
+                r#""program": "gh", "secret": "s", "env": "t""#.into(),
+                "entry 1: /x/one: \"t\" is no variable",
+            ),
+            (
+                format!("{ok}, \"args\": [{{\"text\": \"x\"}}]"),
+                "entry 1: /x/one: unknown variant `text`",
+            ),
+            (
+                format!("{ok}, \"args\": [1]"),
+                "entry 1: /x/one: invalid type: integer",
+            ),
+            (
+                format!("{ok}, \"timeout\": -1"),
+                "entry 1: /x/one: invalid value: integer `-1`",
+            ),
+            (
+                format!("{ok}, \"standing\": \"yes\""),
+                "entry 1: /x/one: invalid type: string",
+            ),
+            (
+                format!("{ok}, \"timeout\": 0"),
+                "entry 1: commands: c: timeout is 1 to 600 seconds",
+            ),
+            (
+                r#""program": "rm", "secret": "s", "env": "T""#.into(),
+                "entry 1: commands: c: rm is not on the PATH",
+            ),
+            (
+                r#""program": "two", "secret": "s", "env": "T""#.into(),
+                "entry 1: commands: c: two is /x/two/bin/two, in /x/two, where",
+            ),
+            (
+                r#""program": "given", "secret": "s", "env": "T""#.into(),
+                "entry 1: commands: c: given is /srv/given/given, in /srv/given,",
+            ),
+        ] {
+            let twin = Twin::default()
+                .with("gh", "/nix/store/x-gh/bin/gh")
+                .with("two", "/x/two/bin/two")
+                .with("given", "/srv/given/given");
+            let list = parse_with(&command(&fields), &twin).unwrap();
+            let names: Vec<_> = list.repos.iter().map(|r| r.name.to_string()).collect();
+            assert_eq!(names, ["two"], "{fields}");
+            let [problem] = &problems(&list)[..] else {
+                panic!("{list:?}");
+            };
+            assert!(problem.starts_with(why), "{problem}");
+        }
+        let list = parse_plain(&command(r#""program": "gh", "secret": "s", "env": "T""#));
+        assert_eq!(list.unwrap().repos.len(), 2);
+    }
+
+    #[test]
+    fn a_program_in_a_bad_entry_s_directory_is_refused_too() {
+        let twin = Twin::default().with("gh", "/x/bad/gh");
+        let list = r#"{ "repos": [
+            { "dir": "/x/bad", "color": "mauve" },
+            { "dir": "/x/one", "commands": { "c": { "program": "gh", "secret": "s", "env": "T" } } }
+        ] }"#;
+        let list = parse_with(list, &twin).unwrap();
+        assert!(list.repos.is_empty());
+        assert!(problems(&list)[1].starts_with("entry 2: commands: c: gh is /x/bad/gh"));
+    }
+
+    #[test]
+    fn a_command_name_is_plain_or_the_entry_is_refused() {
+        let list = r#"{ "repos": [{ "dir": "/a", "commands": {
+            "CI": { "program": "gh", "secret": "s", "env": "T" } } }] }"#;
+        let list = parse_plain(list).unwrap();
+        assert!(list.repos.is_empty());
+        assert!(problems(&list)[0].starts_with("entry 1: /a: \"CI\" is no command name"));
+    }
+
+    #[test]
     fn an_unknown_setting_is_named_and_the_entries_stay() {
         let list = parse_plain(r#"{ "repo": [], "repos": [{ "dir": "/a" }] }"#).unwrap();
         assert_eq!(list.repos.len(), 1);
@@ -503,7 +698,14 @@ mod tests {
     #[test]
     fn a_home_that_is_unknown_is_only_missed_when_it_is_needed() {
         let list = r#"{ "repos": [{ "dir": "/a" }, { "dir": "~/b" }] }"#;
-        let list = parse(list, None, |_| Ok("a".parse().unwrap()), |_| Ok(())).unwrap();
+        let list = parse(
+            list,
+            None,
+            |_| Ok("a".parse().unwrap()),
+            |_| Ok(()),
+            &Twin::default(),
+        )
+        .unwrap();
         assert_eq!(list.repos.len(), 1);
         assert!(problems(&list)[0].contains("HOME isn't set"));
     }
@@ -513,20 +715,20 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("repos.json");
         let private = Private::new(Some(root.path()), []);
-        let none = read(&file, None, &private).unwrap();
+        let none = read(&file, None, &private, OsStr::new("")).unwrap();
         assert!(none.repos.is_empty() && none.problems.is_empty());
 
         let entries = r#"{ "repos": [{ "dir": "~/gone" }, { "dir": "~/notes" }] }"#;
         std::fs::write(&file, entries).unwrap();
         let dir = root.path().join("notes");
         std::fs::create_dir(&dir).unwrap();
-        let list = read(&file, Some(root.path()), &private).unwrap();
+        let list = read(&file, Some(root.path()), &private, OsStr::new("")).unwrap();
         assert_eq!(list.repos[0].name.to_string(), "notes");
         assert_eq!(list.repos[0].dir, dir);
         assert!(problems(&list)[0].starts_with("entry 1: there is no directory"));
 
         assert!(matches!(
-            read(&dir, None, &private),
+            read(&dir, None, &private, OsStr::new("")),
             Err(ReposError::Read(_))
         ));
     }
