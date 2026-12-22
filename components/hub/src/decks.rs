@@ -30,7 +30,8 @@ pub struct Deck {
     pub for_you: usize,
     /// Messages to it that no session has taken.
     pub untaken: usize,
-    /// What a session of it said it can't go on with, until one goes on or says a status.
+    /// What a session of it said it can't go on with, until one goes on or says a status,
+    /// or the run that the session was of ends.
     pub blocked: Option<Blocked>,
     pub issues: Issues,
 }
@@ -127,12 +128,19 @@ where
     Z::Offset: Display,
 {
     let Sources {
-        bus, calls, now, ..
+        bus,
+        runs,
+        calls,
+        now,
+        ..
     } = sources;
     let session = presence(sources, repo);
     let threads = bus.threads(repo);
     let asking = calls.asking(repo, *now).into_iter();
-    let block = bus.block_of(repo);
+    // A block ends with the run whose session said it.
+    let block = bus
+        .block_of(repo)
+        .filter(|block| !runs.ended_after(repo, block.at));
     let issues = match sources.shelves.of(repo) {
         None => Issues::None {
             why: "not on the list".into(),

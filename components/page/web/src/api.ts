@@ -226,7 +226,7 @@ export interface Deck {
   readonly untaken: number;
   /**
    * What a session of it said it can't go on with, until one says it goes on or says a
-   * status; null if none did.
+   * status, or the run that the session was of ends; null if none did.
    */
   readonly blocked: Blocked | null;
   readonly issues: Issues;

@@ -67,7 +67,7 @@ CLI: `--issue <N>` (`13` or `#13`) on `say`, `ask` and `show`, with or without `
 
 Settled while writing the contract: `forYou`, on decks and cards, counts open items in `waiting` and in `later`. `asking` lists every question that a session of the repo waits on, to the operator or to a repo. The sample has message 10, "work on #2 (Read the sensors)" from the operator to beacon, behind the handed card; the server must produce it.
 
-Extended for #25 (a blocked status): `Deck` gets `blocked: { reason, at, issue } | null`, the latest block of the repo, ended by `ludwig unblocked` or by a status to the operator from the same repo; `Card` gets `blocked: string | null`, the reason when the block names its issue. A block is a fact (`Blocked`, `Unblocked`); one from a repo other than `ludwig` also sends a message from it to `ludwig`, so the coordinator hears of it at once.
+Extended for #25 (a blocked status): `Deck` gets `blocked: { reason, at, issue } | null`, the latest block of the repo, ended by `ludwig unblocked`, by a status to the operator from the same repo, or when the run of that repo which ran when it was said ends (stopped, failed, gone, or another run started; derived in the hub from what it saw run, not a fact); `Card` gets `blocked: string | null`, the reason when the block names its issue. A block is a fact (`Blocked`, `Unblocked`); one from a repo other than `ludwig` also sends a message from it to `ludwig`, so the coordinator hears of it at once.
 
 ## Where each part lives
 

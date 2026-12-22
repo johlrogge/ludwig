@@ -194,11 +194,14 @@ impl Hub {
     /// wait for systemd, and for each other. Nothing else waits for them.
     pub fn refresh(&self) {
         let _looking = self.0.looking.lock().expect("a look at what runs panicked");
-        let turn = self.owner().runs_turn;
+        let (turn, began) = {
+            let owner = self.owner();
+            (owner.runs_turn, (owner.now)())
+        };
         let look = self.0.runner.list();
         let mut owner = self.owner();
         if owner.runs_turn == turn {
-            owner.runs.take_in(look);
+            owner.runs.take_in(look, began);
             owner.publish();
         }
     }
@@ -209,7 +212,8 @@ impl Hub {
         let mut owner = self.owner();
         owner.runs_turn.give_up();
         let error = format!("cannot tell what Ludwig runs: {OVERDUE}");
-        owner.runs.take_in(Err(UnitsError(error)));
+        let now = (owner.now)();
+        owner.runs.take_in(Err(UnitsError(error)), now);
         owner.publish();
     }
 

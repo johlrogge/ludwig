@@ -7,7 +7,7 @@ use fact_log::MemoryLog;
 use file_store::MemoryStorage;
 use issue::MemoryFiles;
 use repos::{Bytes, Repo};
-use runner::MemoryUnits;
+use runner::{MemoryUnits, Why};
 
 fn start() -> DateTime<Utc> {
     "2026-12-21T11:03:00Z".parse().unwrap()
@@ -567,4 +567,48 @@ fn the_coordinator_hears_of_a_block_at_once() {
     let told = hub.next_message(&overview.door("session-a")).unwrap();
     assert_eq!(told.from, Some(name("mdma")));
     assert_eq!(told.text, "blocked on #4: Stuck on a prompt");
+}
+
+#[test]
+fn a_block_ends_with_the_run_of_the_session_that_said_it() {
+    let overview = Overview::new();
+    let hub = &overview.hub;
+    let ludwig = name("ludwig");
+    let runs = || match hub.run_of(&ludwig).unwrap() {
+        Run::Running { id, .. } => id,
+        other => panic!("{other:?}"),
+    };
+    hub.start(&ludwig, Conversation::New).unwrap();
+    overview.tick(60);
+    hub.blocked(&overview.door("a"), "Stuck".into(), None)
+        .unwrap();
+    hub.refresh();
+    assert!(overview.deck().blocked.is_some());
+    overview.tick(1);
+    hub.stop(&ludwig, &runs()).unwrap();
+    assert_eq!(overview.deck().blocked, None, "stopped");
+
+    overview.tick(60);
+    hub.start(&ludwig, Conversation::New).unwrap();
+    overview.tick(60);
+    hub.blocked(&overview.door("b"), "Stuck".into(), None)
+        .unwrap();
+    let failed = Run::Failed {
+        at: None,
+        why: Why::Lost,
+    };
+    overview.units.becomes(&ludwig, failed);
+    overview.tick(1);
+    hub.refresh();
+    assert_eq!(overview.deck().blocked, None, "failed");
+
+    // A session that Ludwig didn't start, after the run ended.
+    overview.tick(60);
+    hub.blocked(&overview.door("c"), "Stuck".into(), None)
+        .unwrap();
+    hub.refresh();
+    assert!(overview.deck().blocked.is_some(), "opened by hand");
+    overview.tick(60);
+    hub.start(&ludwig, Conversation::New).unwrap();
+    assert_eq!(overview.deck().blocked, None, "a later run");
 }
