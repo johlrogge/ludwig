@@ -1,9 +1,10 @@
 //! HTTPS for a server on the local network, from a certificate authority of its own.
 //!
-//! [`load_or_make`] makes the authority on first use, constrained to the names it is given,
-//! so that a device that trusts it trusts it for those names only. The server's certificate
-//! is made from it, and made again before it expires or when the names change. Nothing here
-//! knows what the server is for.
+//! [`load_or_make`] makes the authority on first use, constrained to the names it is given
+//! and to no IP address, so that a device that trusts it trusts it for those names only.
+//! The server's certificate is made from it, and made again when the names change, and
+//! before it expires: at the next start, or when [`Certificate::renew_at`] is called, which
+//! the server's configuration picks up at once. Nothing here knows what the server is for.
 //!
 //! The files, in the directory given: `ca.crt` (to install on each device), `ca.key`,
 //! `server.crt` and `server.key`. The keys are only for the owner to read.
@@ -13,14 +14,17 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rcgen::{
-    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose,
-    GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose, NameConstraints, PublicKeyData,
+    BasicConstraints, CertificateParams, CidrSubnet, DistinguishedName, DnType,
+    ExtendedKeyUsagePurpose, GeneralSubtree, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+    NameConstraints, PublicKeyData,
 };
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::sign::CertifiedKey;
 use sha2::{Digest, Sha256};
 use time::{Duration, OffsetDateTime};
 use x509_parser::certificate::X509Certificate;
@@ -48,6 +52,61 @@ pub struct Tls {
     pub fingerprint: Fingerprint,
     /// The authority's certificate, to install on each device.
     pub ca_pem: String,
+    /// What `config` serves, and renews it.
+    pub certificate: Certificate,
+}
+
+/// The server certificate that a configuration from [`load_or_make`] serves. Clones are
+/// the same.
+#[derive(Clone)]
+pub struct Certificate(Arc<Serving>);
+
+struct Serving {
+    dir: PathBuf,
+    names: Vec<String>,
+    ca: Ca,
+    current: Mutex<Current>,
+}
+
+struct Current {
+    key: Arc<CertifiedKey>,
+    not_after: OffsetDateTime,
+}
+
+impl Certificate {
+    /// Make a new server certificate if the one served has less than [`RENEW_BEFORE`] left at
+    /// `now`; from then on it is served. When the one served expires, either way.
+    pub fn renew_at(&self, now: OffsetDateTime) -> Result<OffsetDateTime, TlsError> {
+        let Serving { dir, names, ca, .. } = &*self.0;
+        let mut current = self.current();
+        if current.not_after - now > RENEW_BEFORE {
+            return Ok(current.not_after);
+        }
+        let server = Server::make(dir, ca, names, now)?;
+        *current = server.current()?;
+        Ok(current.not_after)
+    }
+
+    /// When the one served expires.
+    pub fn not_after(&self) -> OffsetDateTime {
+        self.current().not_after
+    }
+
+    fn current(&self) -> MutexGuard<'_, Current> {
+        self.0.current.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl fmt::Debug for Certificate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Certificate({:?})", self.0.names)
+    }
+}
+
+impl ResolvesServerCert for Certificate {
+    fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.current().key.clone())
+    }
 }
 
 /// The SHA-256 of a certificate, as uppercase hex pairs with colons between them, the way
@@ -106,23 +165,43 @@ pub fn load_or_make_at(dir: &Path, names: &[String], now: OffsetDateTime) -> Res
         .create(dir)
         .map_err(|cause| io_error(dir, cause))?;
     let ca = match Ca::load(dir)? {
-        Some(ca) if names.iter().all(|name| ca.covers(name)) => ca,
+        Some(ca) if ca.fits(names) => ca,
         _ => Ca::make(dir, names, now)?,
     };
     let server = match Server::load(dir, &ca)? {
         Some(server) if server.fits(names, now) => server,
         _ => Server::make(dir, &ca, names, now)?,
     };
-    let provider = Arc::new(provider());
-    let config = ServerConfig::builder_with_provider(provider)
+    let (fingerprint, ca_pem) = (Fingerprint::of(&ca.der), ca.pem.clone());
+    let certificate = Certificate(Arc::new(Serving {
+        dir: dir.to_owned(),
+        names: names.to_vec(),
+        current: Mutex::new(server.current()?),
+        ca,
+    }));
+    let config = ServerConfig::builder_with_provider(Arc::new(provider()))
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
-        .with_single_cert(vec![server.der], server.key)?;
+        .with_cert_resolver(Arc::new(certificate.clone()));
     Ok(Tls {
         config,
-        fingerprint: Fingerprint::of(&ca.der),
-        ca_pem: ca.pem,
+        fingerprint,
+        ca_pem,
+        certificate,
     })
+}
+
+/// Only these names and their subdomains, and no IP address at all: a certificate for one
+/// would be as good as one for a name.
+fn constraints(names: &[String]) -> NameConstraints {
+    let nowhere = [
+        CidrSubnet::from_v4_prefix([0; 4], 0),
+        CidrSubnet::from_v6_prefix([0; 16], 0),
+    ];
+    NameConstraints {
+        permitted_subtrees: names.iter().cloned().map(GeneralSubtree::DnsName).collect(),
+        excluded_subtrees: nowhere.map(GeneralSubtree::IpAddress).into(),
+    }
 }
 
 struct Ca {
@@ -131,6 +210,8 @@ struct Ca {
     key: KeyPair,
     /// The names it may vouch for, and their subdomains.
     permitted: Vec<String>,
+    /// Whether it may vouch for no IP address.
+    excludes_addresses: bool,
 }
 
 impl Ca {
@@ -149,15 +230,26 @@ impl Ca {
             return Err(bad(&key_path, "not the key of ca.crt"));
         }
         let permitted = permitted(&cert).map_err(|why| bad(&path, why))?;
+        let excludes_addresses = excludes_addresses(&cert).map_err(|why| bad(&path, why))?;
         Ok(Some(Self {
             pem,
             der,
             key,
             permitted,
+            excludes_addresses,
         }))
     }
 
     fn make(dir: &Path, names: &[String], now: OffsetDateTime) -> Result<Self, TlsError> {
+        Self::make_with(dir, names, now, Some(constraints(names)))
+    }
+
+    fn make_with(
+        dir: &Path,
+        names: &[String],
+        now: OffsetDateTime,
+        constraints: Option<NameConstraints>,
+    ) -> Result<Self, TlsError> {
         let key = KeyPair::generate()?;
         let mut params = CertificateParams::default();
         params.distinguished_name = DistinguishedName::new();
@@ -167,10 +259,10 @@ impl Ca {
             .push(DnType::CommonName, common_name);
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
-        params.name_constraints = Some(NameConstraints {
-            permitted_subtrees: names.iter().cloned().map(GeneralSubtree::DnsName).collect(),
-            excluded_subtrees: Vec::new(),
-        });
+        let excludes_addresses = constraints
+            .as_ref()
+            .is_some_and(|c| !c.excluded_subtrees.is_empty());
+        params.name_constraints = constraints;
         params.not_before = now - Duration::hours(1);
         params.not_after = now + CA_LIFETIME;
         let cert = params.self_signed(&key)?;
@@ -182,7 +274,13 @@ impl Ca {
             der: cert.der().to_vec(),
             key,
             permitted: names.to_vec(),
+            excludes_addresses,
         })
+    }
+
+    /// Whether it vouches for all of `names`, and for no IP address.
+    fn fits(&self, names: &[String]) -> bool {
+        self.excludes_addresses && names.iter().all(|name| self.covers(name))
     }
 
     fn covers(&self, name: &str) -> bool {
@@ -211,6 +309,20 @@ fn permitted(cert: &X509Certificate) -> Result<Vec<String>, String> {
             _ => None,
         })
         .collect())
+}
+
+/// Whether an authority's name constraints exclude every IPv4 and IPv6 address.
+fn excludes_addresses(cert: &X509Certificate) -> Result<bool, String> {
+    let constraints = cert.name_constraints().map_err(|e| e.to_string())?;
+    let subtrees = constraints.and_then(|c| c.value.excluded_subtrees.as_ref());
+    let excluded = |all: &[u8]| {
+        subtrees.is_some_and(|subtrees| {
+            subtrees
+                .iter()
+                .any(|subtree| matches!(subtree.base, GeneralName::IPAddress(a) if a == all))
+        })
+    };
+    Ok(excluded(&[0; 8]) && excluded(&[0; 32]))
 }
 
 struct Server {
@@ -255,6 +367,14 @@ impl Server {
             names,
             not_after,
         }))
+    }
+
+    fn current(self) -> Result<Current, TlsError> {
+        let key = provider().key_provider.load_private_key(self.key)?;
+        Ok(Current {
+            key: Arc::new(CertifiedKey::new(vec![self.der], key)),
+            not_after: self.not_after,
+        })
     }
 
     fn fits(&self, names: &[String], now: OffsetDateTime) -> bool {
