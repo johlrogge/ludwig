@@ -144,6 +144,7 @@ mod tests {
             runner(listed, units),
             Watch::new(MemorySessions::default(), |_| Ok(None)),
             issue::MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap()

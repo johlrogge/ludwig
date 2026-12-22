@@ -77,10 +77,10 @@ impl Overview {
             Runner::new(repos.collect(), units.clone()),
             watch,
             issues.clone(),
+            goals.clone(),
             vec![],
         )
-        .unwrap()
-        .with_goals(goals.clone());
+        .unwrap();
         hub.refresh_issues();
         Self {
             hub,
@@ -482,34 +482,6 @@ fn goals_are_shown_only_from_a_recent_look() {
     overview.hub.give_up_refresh_issues();
     let problem = "goals: the look takes too long".into();
     assert_eq!(overview.deck().goals, Goals::Bad { problem });
-}
-
-#[test]
-fn a_hub_not_given_its_goals_says_so() {
-    let repo = Repo {
-        name: name("ludwig"),
-        dir: "/projects/ludwig".into(),
-        read: vec![],
-        memory: Bytes::gb(8),
-        ssh: vec![],
-        color: None,
-        commands: Default::default(),
-    };
-    let hub = Hub::open(
-        MemoryLog::default(),
-        FileStore::new(MemoryStorage::default()),
-        start,
-        Utc,
-        Runner::new(vec![repo], MemoryUnits::new(start)),
-        Watch::new(MemorySessions::default(), |_| Ok(None)),
-        MemoryFiles::default(),
-        vec![],
-    )
-    .unwrap();
-    hub.refresh_issues();
-    let view = hub.subscribe().unwrap().borrow().clone();
-    let problem = "this Ludwig reads no goals".into();
-    assert_eq!(view.decks[0].goals, Goals::Bad { problem });
 }
 
 #[test]

@@ -91,9 +91,9 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         runner,
         watch,
         DirFiles,
+        goals::DirFiles,
         problems,
-    )?
-    .with_goals(goals::DirFiles);
+    )?;
     // The commands that sessions ask for run in a box of their own, never in theirs.
     let errands = BoxedErrands::new(Tools::find(&path));
     let hub = hub.with_errands(errands, secrets(ctx, &path)?, hub::on_a_thread);
@@ -505,6 +505,7 @@ mod tests {
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -665,6 +666,7 @@ mod tests {
             Runner::new(vec![repo], MemoryUnits::new(now)),
             no_sessions(),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap()
@@ -732,6 +734,7 @@ mod tests {
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -819,6 +822,7 @@ mod tests {
             Runner::new(vec![repo], units.clone()),
             no_sessions(),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -890,6 +894,7 @@ mod tests {
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             Watch::new(slow, |_| Ok(None)),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -924,6 +929,7 @@ mod tests {
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -959,6 +965,7 @@ mod tests {
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -984,6 +991,7 @@ mod tests {
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -1045,6 +1053,7 @@ mod tests {
             Runner::new(vec![repo], units),
             no_sessions(),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();

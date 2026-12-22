@@ -138,6 +138,7 @@ impl Fixture {
             Runner::new(repos(), units),
             Watch::new(MemorySessions::default(), |_| Ok(None)),
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap()

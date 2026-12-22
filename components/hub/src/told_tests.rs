@@ -50,6 +50,7 @@ impl Sandboxed {
             Runner::new(vec![utsikt], units),
             watch,
             MemoryFiles::default(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap();
@@ -433,6 +434,7 @@ fn a_report_is_never_stored() {
         Runner::new(vec![], MemoryUnits::new(move || *clock.lock().unwrap())),
         Watch::new(MemorySessions::default(), |_| Ok(None)),
         MemoryFiles::default(),
+        goals::MemoryFiles::default(),
         vec![],
     )
     .unwrap();

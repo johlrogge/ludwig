@@ -1664,6 +1664,7 @@ dependencies = [
  "errand",
  "fact-log",
  "file-store",
+ "goals",
  "hub",
  "issue",
  "page",

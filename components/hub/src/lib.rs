@@ -138,15 +138,6 @@ struct Shared {
     doers: Doers,
 }
 
-/// Until the hub is given where goals come from, none are read.
-struct NoGoals;
-
-impl GoalFiles for NoGoals {
-    fn files(&self, _repo: &std::path::Path) -> std::io::Result<Option<Vec<goals::Named>>> {
-        Err(std::io::Error::other("this Ludwig reads no goals"))
-    }
-}
-
 /// Which looks count: those that began since the last time that one was given up.
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Turn(u64);
@@ -193,7 +184,8 @@ impl Hub {
     /// the clock; the view shows times in `zone`. It shows what `runner` runs from the
     /// first [look](Self::refresh), what `watch` sees from the first look
     /// [there](Self::refresh_sessions), the issues of the listed repos in `issues` from the
-    /// first look [there](Self::refresh_issues), and `problems` always.
+    /// first look [there](Self::refresh_issues), their goals in `goals` in the same look,
+    /// and `problems` always.
     #[expect(clippy::too_many_arguments, reason = "each is a source of its own")]
     pub fn open<Z>(
         log: impl Log + 'static,
@@ -203,6 +195,7 @@ impl Hub {
         runner: Runner,
         watch: Watch,
         issues: impl IssueFiles + 'static,
+        goals: impl GoalFiles + 'static,
         problems: Vec<String>,
     ) -> Result<Self, LogError>
     where
@@ -247,20 +240,11 @@ impl Hub {
             watch,
             looking_at_sessions: Mutex::new(()),
             issue_files: Box::new(issues),
-            goal_files: Box::new(NoGoals),
+            goal_files: Box::new(goals),
             looking_at_issues: Mutex::new(()),
             visits: Notify::new(),
             doers: Doers::default(),
         })))
-    }
-
-    /// Read the goals of the listed repos from `goals`, in each look at their issues. Only
-    /// before the hub is cloned; until then, no goals are read, and the decks say so.
-    pub fn with_goals(mut self, goals: impl GoalFiles + 'static) -> Self {
-        let shared = Arc::get_mut(&mut self.0);
-        let shared = shared.expect("the hub is given its goals before it is shared");
-        shared.goal_files = Box::new(goals);
-        self
     }
 
     /// Look at what runs, and show it if that is something new. This and the methods below
@@ -938,6 +922,7 @@ mod tests {
             no_repos(),
             no_sessions(),
             no_issues(),
+            goals::MemoryFiles::default(),
             vec![],
         )
         .unwrap()
@@ -1134,6 +1119,7 @@ mod tests {
             no_repos(),
             no_sessions(),
             no_issues(),
+            goals::MemoryFiles::default(),
             vec![],
         );
         let sessions = ["a", "b"].map(session);
@@ -1333,7 +1319,18 @@ mod tests {
         let runner = Runner::new(repos.into(), units);
         let files = FileStore::new(MemoryStorage::default());
         let issues = no_issues();
-        Hub::open(log, files, now, Utc, runner, no_sessions(), issues, vec![]).unwrap()
+        Hub::open(
+            log,
+            files,
+            now,
+            Utc,
+            runner,
+            no_sessions(),
+            issues,
+            goals::MemoryFiles::default(),
+            vec![],
+        )
+        .unwrap()
     }
 
     fn view(hub: &Hub) -> Arc<View> {
@@ -1494,10 +1491,10 @@ mod tests {
             Runner::new(repos.into(), units.clone()),
             watching(sessions.clone()),
             issues,
+            goals,
             vec!["line 9: there is no directory /projects/gone".into()],
         )
         .unwrap()
-        .with_goals(goals)
         .with_errands(
             errand::MemoryErrands::default().then(Ok((0, b"Logged in".to_vec()))),
             secrets::MemorySecrets::default().with(
@@ -1777,7 +1774,18 @@ mod tests {
         let now = move || *read.lock().unwrap();
         let log = MemoryLog::default();
         let issues = no_issues();
-        let hub = Hub::open(log, files, now, Utc, no_repos(), watch, issues, vec![]).unwrap();
+        let hub = Hub::open(
+            log,
+            files,
+            now,
+            Utc,
+            no_repos(),
+            watch,
+            issues,
+            goals::MemoryFiles::default(),
+            vec![],
+        )
+        .unwrap();
         let senders = ["a", "b", "c"].map(session);
         for sender in &senders {
             hub.arrive(sender).unwrap();
@@ -2051,7 +2059,17 @@ mod tests {
         let files = FileStore::new(MemoryStorage::default());
         let watch = watching(sessions.clone());
         let (repos, issues) = (no_repos(), no_issues());
-        let hub = Hub::open(log.clone(), files, now, Utc, repos, watch, issues, vec![]);
+        let hub = Hub::open(
+            log.clone(),
+            files,
+            now,
+            Utc,
+            repos,
+            watch,
+            issues,
+            goals::MemoryFiles::default(),
+            vec![],
+        );
         let hub = hub.unwrap();
         let mut views = hub.subscribe().unwrap();
         let mut looked = || {
