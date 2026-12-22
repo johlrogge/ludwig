@@ -139,7 +139,10 @@ pub fn parse_goals(text: &str) -> Result<Goals, String> {
     }
     match header.get("version").and_then(Value::as_u64) {
         Some(VERSION) => {}
-        Some(other) => return Err(format!("unknown version {other}: Ludwig reads {VERSION}")),
+        Some(other) => {
+            let error = format!("line 1: unknown version {other}: Ludwig reads {VERSION}");
+            return Err(error);
+        }
         None => return Err("line 1: the header has no version".into()),
     }
     let source = match header.get("source") {
@@ -251,7 +254,7 @@ mod tests {
         let v2 = HEADER.replace(":1}", ":2}");
         assert_eq!(
             parse_goals(&v2),
-            Err("unknown version 2: Ludwig reads 1".into())
+            Err("line 1: unknown version 2: Ludwig reads 1".into())
         );
         let other = HEADER.replace("mikado-test goals", "other");
         assert_eq!(

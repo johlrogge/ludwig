@@ -68,10 +68,19 @@ fn read_small(dir: &OwnedFd, name: &std::ffi::OsStr, most: u64) -> io::Result<St
     let mut bytes = Vec::new();
     file.take(most + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > most {
-        let error = format!("larger than {} KiB", most / 1024);
+        let error = format!("larger than {}", size(most));
         return Err(io::Error::new(io::ErrorKind::InvalidData, error));
     }
     String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+}
+
+/// "64 KiB" for a whole number of KiB, else "1000 bytes": never rounded.
+fn size(bytes: u64) -> String {
+    if bytes.is_multiple_of(1024) {
+        format!("{} KiB", bytes / 1024)
+    } else {
+        format!("{bytes} bytes")
+    }
 }
 
 /// An error about what isn't read at all.
@@ -114,6 +123,8 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "x".repeat(2048)).unwrap();
         assert!(read_dir(&dir, text, 2048).is_ok());
         let error = read_dir(&dir, text, 2047).unwrap_err();
+        assert_eq!(error.to_string(), "notes/a.txt: larger than 2047 bytes");
+        let error = read_dir(&dir, text, 1024).unwrap_err();
         assert_eq!(error.to_string(), "notes/a.txt: larger than 1 KiB");
     }
 }
