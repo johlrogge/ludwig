@@ -103,7 +103,9 @@ impl Seen {
                 let hosts = keyed.hosts.iter().map(|reached| reached.host.to_string());
                 format!(
                     " You can `ssh` to {} through an ssh agent, which has the key: you never \
-                     get the key itself, and port 22 is closed to other hosts.",
+                     get the key itself. Port 22 is closed to other hosts, but that is only a \
+                     speed bump: the limit is where the key is authorised, and you use it only \
+                     for what you were asked to do there.",
                     hosts.collect::<Vec<_>>().join(", ")
                 )
             }
@@ -383,6 +385,10 @@ mod tests {
         let told = seen.told();
         assert!(
             told.contains("`ssh` to admin@stage.local through an ssh agent"),
+            "{told}"
+        );
+        assert!(
+            told.contains("only a speed bump: the limit is where the key is authorised"),
             "{told}"
         );
 

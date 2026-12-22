@@ -24,8 +24,9 @@ Slice 1, SSH for MDMA's stage Pi:
 - `repos.json` says what a repo may use, so Joakim decides each hole:
   `"ssh": {"key": "<secret id>", "hosts": ["admin@mdma-stage2.local"]}`
 - When Ludwig starts that repo's session, the daemon fetches the key with the token, starts an ssh-agent of that session's own, loads the key into it from memory (never written to disk), and passes only the agent's socket into the sandbox (`SSH_AUTH_SOCK`). The agent ends with the session.
-- The network filter lets that session open SSH only to the listed hosts. Ludwig resolves their `.local` names (the sandbox has no multicast) and writes them, with their host keys, into the session's `~/.ssh/config` and `known_hosts`.
-- The Pi's `authorized_keys` limits the key to Joakim's network (`from=`). That is MDMA's work, on Joakim's OK.
+- The agent runs as Joakim, outside the sandbox, so it loads no library that the session asks for (`ssh-add -s` or `-S`, the kind of hole of CVE-2023-38408): it starts with `-P` set to a pattern that matches no path.
+- The network filter lets that session open port 22 only to the listed hosts. Ludwig resolves their `.local` names (the sandbox has no multicast) and writes them, with their host keys, into the session's `~/.ssh/config` and `known_hosts`.
+- Port 22 is a speed bump, not the limit. From a listed host the session can go on wherever the key is accepted: `ssh -J`, `-W`, `-L` or `-A` through that host, or SSH on another port. What the key opens is the limit. So each repo's key is a key pair of its own, made for that repo and nothing else, and authorised only on the hosts that `repos.json` lists for it, with `restrict` in their `authorized_keys` (no forwarding of ports, agents or X, and no terminal unless `pty` is added back) and `from=` for Joakim's network. That is the repo's work (MDMA's for its Pis), on Joakim's OK.
 - The page shows, on the repo's deck, which keys and hosts the session can use.
 
 Not in slice 1:
