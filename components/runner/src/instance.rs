@@ -106,7 +106,13 @@ impl Instance {
             home: self.homes.join(dir_name(repo)),
             door: self.door(repo),
             guard: self.terminals.join("guards").join(dir_name(repo)),
+            agent: self.terminals.join("agents").join(dir_name(repo)),
         }
+    }
+
+    /// Where `bws` gets its settings, which keep it from writing anything else.
+    pub fn bws(&self) -> PathBuf {
+        self.terminals.join("bws")
     }
 
     /// A link to the `dtach` that holds the terminals, for joining one from a shell that
@@ -248,10 +254,16 @@ mod tests {
         ] {
             let doors = instance.terminals().join("doors");
             assert_eq!(instance.door(&name(of)), doors.join(dir));
-            let Places { home, door, guard } = instance.places(&name(of));
+            let Places {
+                home,
+                door,
+                guard,
+                agent,
+            } = instance.places(&name(of));
             assert_eq!(home, Path::new("/data/homes").join(dir));
             assert_eq!(door, doors.join(dir));
             assert_eq!(guard, instance.terminals().join("guards").join(dir));
+            assert_eq!(agent, instance.terminals().join("agents").join(dir));
         }
     }
 }

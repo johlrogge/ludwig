@@ -7,7 +7,7 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-pub use call::{CallError, call};
+pub use call::{CallError, call, call_with};
 
 /// A program by its full path, if it was found.
 #[derive(Debug, Clone, PartialEq, Eq)]

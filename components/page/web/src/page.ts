@@ -157,7 +157,7 @@ function overview(state: State, { decks }: Data): View<Action>[] {
 
 /** Ids come from the position: a repo's name may have spaces, which split a reference. */
 function deckOf(state: State, deck: Deck, position: number): View<Action> {
-  const { repo, forYou, untaken, blocked } = deck;
+  const { repo, forYou, untaken, blocked, ssh } = deck;
   const id = `deck-${position}`;
   return h(
     "section",
@@ -175,6 +175,9 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
       ),
       h("p", { id, class: "repo" }, repo),
       h("p", { class: "heard" }, headline(deck)),
+      ssh.length === 0
+        ? null
+        : h("p", { class: "ssh" }, `Reaches by SSH: ${ssh.join(", ")}`),
       forYou === 0
         ? null
         : h("p", { class: "count" }, `Waiting for you: ${forYou}`),

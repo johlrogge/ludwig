@@ -17,6 +17,7 @@ What a repo gets, and from where. Copied by hand for now; #4 (bootstrap a repo) 
 - `dir`: the repo's main checkout. The repo is called what that directory is called. Its devenv shell must have `claude` and `ludwig`.
 - `read`: other directories that its session may read, such as `["~/projects/modular-digital-music-array"]`. Nothing if it isn't given. Refused, also through a symbolic link: your home itself, anything hidden in it (keys, logins and settings are there), Ludwig's own files, and directories with sockets, such as `/run` and `/nix`.
 - `memory`: the most its session may use, in G or M; 8G if it isn't given.
+- `ssh`: `{"key": "<Secrets Manager secret id>", "hosts": ["admin@mdma-stage2.local"], "known_hosts": "~/.ssh/known_hosts"}` gives its session an ssh agent with that key for those hosts, and port 22 to them alone; the session never gets the key. Ludwig fetches it with the token in `~/.config/ludwig/tokens/<repo>` (yours, mode 600), and each host needs its key in `known_hosts`.
 
 The list is read when the daemon starts, so restart that after a change. An entry that Ludwig can't use is named on the page, and the others work. A session of a repo that is no longer listed goes on, and can be stopped on the page.
 

@@ -1,0 +1,13 @@
+---
+status: open
+---
+
+# Secrets: loose ends after slice 1
+
+From the second review of slice 1 (2026-12-22); none reachable from a session, all need a misbehaving bws, ssh-add or systemd.
+
+- `components/secrets/src/json.rs` `skip` recurses without a depth limit, and `program::call_with` reads without a size cap: output like `[[[[…` from bws could overflow the daemon's stack. Add a depth limit and a byte cap.
+- `json.rs` `field` returns at the first match: truncated output and duplicate keys are accepted. Read to the end and refuse both.
+- `systemd.rs`: if ssh-add times out after the agent got the key, the session starts until the queued stop lands; "stopped" is said when the stop is only queued; that path skips `trace.ask()`.
+- The probe's agent-directory check counts an empty `SSH_AUTH_SOCK` as refused.
+- `CallError::Failed.why` keeps a program's stderr in memory unwiped.

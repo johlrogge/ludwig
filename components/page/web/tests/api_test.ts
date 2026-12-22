@@ -69,6 +69,10 @@ Deno.test("the sample view has the shape the page expects", () => {
     ],
   );
   assert.deepEqual(
+    decks.map(({ ssh }) => ssh),
+    [[], [], ["admin@mdma-stage2.local"], [], []],
+  );
+  assert.deepEqual(
     decks.map(({ blocked }) => blocked?.issue ?? blocked),
     [13, null, null, null, null],
   );

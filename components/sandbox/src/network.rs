@@ -50,8 +50,9 @@ impl Addresses {
     }
 
     /// The filter, for `nft`. It is in the sandbox's network, where the session can't
-    /// change it. Broadcast and multicast come back to the host that sends them.
-    pub fn filter(&self) -> String {
+    /// change it. Broadcast and multicast come back to the host that sends them. A session
+    /// with an ssh agent reaches port 22 only at the addresses of its hosts.
+    pub fn filter(&self, ssh: Option<&[Ipv4Addr]>) -> String {
         const REFUSE: &str = "reject with icmpx admin-prohibited";
         let mut rules = String::new();
         let v4 = self.v4.iter().map(String::as_str);
@@ -61,6 +62,12 @@ impl Addresses {
         let v6 = self.v6.iter().map(ToString::to_string);
         for address in v6.chain(["::1".into(), "ff00::/8".into()]) {
             let _ = writeln!(rules, "  ip6 daddr {address} {REFUSE}");
+        }
+        if let Some(hosts) = ssh {
+            let hosts: Vec<_> = hosts.iter().map(ToString::to_string).collect();
+            let hosts = hosts.join(", ");
+            let _ = writeln!(rules, "  ip daddr != {{ {hosts} }} tcp dport 22 {REFUSE}");
+            let _ = writeln!(rules, "  meta nfproto ipv6 tcp dport 22 {REFUSE}");
         }
         format!(
             "table inet ludwig {{\n chain output {{\n  \
@@ -103,7 +110,7 @@ fe80000000000000331ea5712b9c1f6a 02 40 20 80   wlp4s0
 
     #[test]
     fn every_address_of_the_host_is_refused_and_no_network_is() {
-        let filter = Addresses::parse(FIB_TRIE, IF_INET6).unwrap().filter();
+        let filter = Addresses::parse(FIB_TRIE, IF_INET6).unwrap().filter(None);
         let refused: Vec<_> = filter
             .lines()
             .filter_map(|line| {
@@ -125,6 +132,28 @@ fe80000000000000331ea5712b9c1f6a 02 40 20 80   wlp4s0
             "ip6 daddr ff00::/8",
         ];
         assert_eq!(refused, expected);
+    }
+
+    #[test]
+    fn with_an_ssh_agent_port_22_leads_only_to_its_hosts() {
+        let addresses = Addresses::parse(FIB_TRIE, IF_INET6).unwrap();
+        let hosts = [Ipv4Addr::new(192, 168, 1, 5), Ipv4Addr::new(10, 0, 0, 9)];
+        let filter = addresses.filter(Some(&hosts));
+        let without = addresses.filter(None);
+        let added: Vec<_> = filter.lines().filter(|l| !without.contains(l)).collect();
+        let refuse = "reject with icmpx admin-prohibited";
+        assert_eq!(
+            added,
+            [
+                format!("  ip daddr != {{ 192.168.1.5, 10.0.0.9 }} tcp dport 22 {refuse}"),
+                format!("  meta nfproto ipv6 tcp dport 22 {refuse}"),
+            ]
+        );
+        let last_host_rule = filter.rfind("ff00::/8").unwrap();
+        assert!(
+            filter.find("dport 22").unwrap() > last_host_rule,
+            "the host stays closed"
+        );
     }
 
     #[test]

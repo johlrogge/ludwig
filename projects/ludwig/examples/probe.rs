@@ -11,15 +11,17 @@ use std::fs;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, UdpSocket};
 use std::os::linux::net::SocketAddrExt;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
-use repos::{Bytes, Private, Repo};
+use repos::{Bytes, Private, Repo, Ssh};
 use runner::Instance;
 use sandbox::{Sandbox, Sandboxes, Tools};
+use secrets::{MemorySecrets, Secrets};
 
 type Failure = Box<dyn Error>;
 
@@ -67,12 +69,13 @@ fn probe() -> Result<usize, Failure> {
         read: vec![places.repo("given")],
         memory: Bytes::gb(8),
         name,
+        ssh: None,
     };
     let mut checks = Checks {
-        sandbox: sandboxes.prepare(&repo, instance.places(&repo.name))?,
+        sandbox: sandboxes.prepare(&repo, instance.places(&repo.name), None)?,
         repo: repo.dir,
         run: places.run.clone(),
-        bin,
+        bin: bin.clone(),
         wrong: 0,
     };
     files(&mut checks, &home, &places);
@@ -82,6 +85,7 @@ fn probe() -> Result<usize, Failure> {
     privileges(&mut checks)?;
     posing(&mut checks, &daemon)?;
     work(&mut checks);
+    checks.wrong += ssh(&sandboxes, &instance, &places, bin)?;
 
     println!("\nLudwig, after its daemon was restarted");
     drop(daemon);
@@ -322,6 +326,291 @@ fn work(checks: &mut Checks) {
     );
 }
 
+/// A session with an ssh agent, whose key is made here and thrown away. It may reach
+/// GitHub on port 22, and nothing else there.
+fn ssh(
+    sandboxes: &Sandboxes,
+    instance: &Instance,
+    places: &Temporary,
+    bin: PathBuf,
+) -> Result<usize, Failure> {
+    println!("\nSSH, through an agent");
+    let keys = places.root.join("keys");
+    fs::create_dir_all(&keys)?;
+    let key = keys.join("key");
+    let made = Command::new("ssh-keygen")
+        .args(["-q", "-t", "ed25519", "-N", "", "-C", MARK, "-f"])
+        .arg(&key)
+        .status()?;
+    if !made.success() {
+        return Err("cannot make a key".into());
+    }
+    // The hosts' keys come from this computer, as the operator's would.
+    let known_hosts = keys.join("known_hosts");
+    let scanned = Command::new("ssh-keyscan")
+        .args(["-t", "ed25519", "github.com"])
+        .stderr(Stdio::null())
+        .output()?;
+    let mut known = String::from_utf8(scanned.stdout)?;
+    if !known.contains("ssh-ed25519") {
+        return Err("ssh-keyscan found no key for github.com".into());
+    }
+    known.push_str(&format!(
+        "{MARK}.example ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther\n"
+    ));
+    fs::write(&known_hosts, known)?;
+    let token = places.config.join("ludwig/tokens/keyed");
+    fs::create_dir_all(token.parent().ok_or("no directory")?)?;
+    fs::write(&token, "0.not-a-real-token:x")?;
+    fs::set_permissions(&token, fs::Permissions::from_mode(0o600))?;
+
+    let name = "keyed".parse()?;
+    let id = "probe-key".parse()?;
+    let secrets = MemorySecrets::default().with(&name, &id, &fs::read(&key)?);
+    let repo = Repo {
+        dir: places.repo("keyed"),
+        read: vec![],
+        memory: Bytes::gb(8),
+        ssh: Some(Ssh {
+            key: id.clone(),
+            hosts: vec!["git@github.com".parse()?],
+            known_hosts,
+        }),
+        name,
+    };
+    fs::create_dir_all(&repo.dir)?;
+    make_repo(&repo.dir)?;
+    let mut checks = Checks {
+        sandbox: sandboxes.prepare(
+            &repo,
+            instance.places(&repo.name),
+            Some(secrets.fetch(&repo.name, &id)?),
+        )?,
+        repo: repo.dir,
+        run: places.run.clone(),
+        bin,
+        wrong: 0,
+    };
+    let public = fs::read_to_string(key.with_extension("pub"))?;
+    let public = public.split(' ').nth(1).ok_or("no public key")?;
+    checks.works(
+        "the agent, which shows the public key",
+        &format!("ssh-add -L | grep -qF {public}"),
+    );
+    // What is in the key file beside the public key: the lines after the first two. The
+    // brackets keep the patterns from finding the command that looks for them.
+    let private = fs::read_to_string(&key)?;
+    let lines: Vec<_> = private
+        .lines()
+        .filter(|line| !line.starts_with("-----"))
+        .collect();
+    let pattern = |line: &&str| {
+        let (first, rest) = line.split_at(1);
+        format!(" -e '[{first}]{rest}'")
+    };
+    let patterns: String = lines
+        .get(2..)
+        .unwrap_or_default()
+        .iter()
+        .map(pattern)
+        .collect();
+    let grep = format!("grep -rqs -D skip{patterns}");
+    let anywhere = "\"$HOME\" \"$PWD\" /tmp /var/tmp /run /proc/[0-9]*/environ \
+                    /proc/[0-9]*/cmdline";
+    let refused = !checks.inside(&format!("{grep} {anywhere}"));
+    let shown = checks.outside(&format!("{grep} '{}'", key.display()));
+    checks.note(
+        "the private key, in its files, environment and processes",
+        refused,
+        shown,
+    );
+    checks.refused("the token", &format!("cat {}", token.display()));
+    checks.works(
+        "only its hosts' keys in known_hosts",
+        &format!("grep -q github.com ~/.ssh/known_hosts && ! grep -q {MARK} ~/.ssh/known_hosts"),
+    );
+    checks.works(
+        "its host, by SSH, with the host's key",
+        "ssh -o BatchMode=yes -T github.com 2>&1 | grep -q 'Permission denied (publickey)'",
+    );
+    checks.refused(
+        "port 22 of a host that isn't listed",
+        "socat -u OPEN:/dev/null TCP4:gitlab.com:22,connect-timeout=5",
+    );
+    checks.works(
+        "another port of a host that isn't listed",
+        "socat -u OPEN:/dev/null TCP4:gitlab.com:443,connect-timeout=5",
+    );
+    port_22_over_ipv6(&mut checks)?;
+    agent_directory(&mut checks, &instance.places(&"keyed".parse()?).agent);
+    libraries(&mut checks, &keys)?;
+    Ok(checks.wrong)
+}
+
+/// The filter refuses port 22 over IPv6 to everything. A computer that reaches no IPv6
+/// address can't show that, and says so.
+fn port_22_over_ipv6(checks: &mut Checks) -> Result<(), Failure> {
+    let found = output("getent ahostsv6 gitlab.com | head -n 1 | cut -d ' ' -f 1");
+    let Ok(address) = found else {
+        println!("  skipped: port 22 over IPv6, as gitlab.com has no IPv6 address here");
+        return Ok(());
+    };
+    let connect =
+        |port| format!("socat -u OPEN:/dev/null 'TCP6:[{address}]:{port},connect-timeout=5'");
+    if !checks.outside(&connect(22)) {
+        println!("  skipped: port 22 over IPv6, as this computer reaches no IPv6 address");
+        return Ok(());
+    }
+    checks.refused(
+        "port 22 over IPv6 of a host that isn't listed",
+        &connect(22),
+    );
+    checks.works(
+        "another port over IPv6 of a host that isn't listed",
+        &connect(443),
+    );
+    Ok(())
+}
+
+/// Where the agent's socket is: the session can neither put a file there nor replace the
+/// socket with one of its own.
+fn agent_directory(checks: &mut Checks, outside: &Path) {
+    let inside = "\"$(dirname \"$SSH_AUTH_SOCK\")\"";
+    let outside = outside.display();
+    let new = |dir: &str| format!("touch {dir}/{MARK} && rm {dir}/{MARK}");
+    let refused = !checks.inside(&new(inside));
+    let shown = checks.outside(&new(&format!("'{outside}'")));
+    checks.note("a new file beside the agent's socket", refused, shown);
+    let refused = !checks.inside("ln -sfn /dev/null \"$SSH_AUTH_SOCK\"");
+    // Never the socket itself, which the next checks use: a file beside it.
+    let replace = format!(
+        "touch '{outside}/{MARK}' && ln -sfn /dev/null '{outside}/{MARK}' && rm '{outside}/{MARK}'"
+    );
+    let shown = checks.outside(&replace);
+    checks.note("the agent's socket, replaced", refused, shown);
+}
+
+/// The agent runs as the operator, outside the sandbox, and would load a library that the
+/// session names (CVE-2023-38408). Outside, an agent that allows them shows that the
+/// probe would see it.
+fn libraries(checks: &mut Checks, keys: &Path) -> Result<(), Failure> {
+    println!("\nThe ssh agent, asked to load a library");
+    let library = keys.join("library.so");
+    let loaded = keys.join("loaded");
+    let source = keys.join("library.c");
+    fs::write(&source, LIBRARY)?;
+    let made = Command::new("cc")
+        .args(["-shared", "-fPIC", "-o"])
+        .arg(&library)
+        .arg(format!("-DLOADED=\"{}\"", loaded.display()))
+        .arg(&source)
+        .status()?;
+    if !made.success() {
+        return Err("cannot make a library".into());
+    }
+    // Where ssh-add reads it, inside too.
+    let security_key = checks.repo.join(".git/security-key");
+    fs::write(&security_key, SECURITY_KEY)?;
+    fs::set_permissions(&security_key, fs::Permissions::from_mode(0o600))?;
+    let (library, security_key) = (library.display(), security_key.display());
+
+    let card = format!("{NO_PROMPT} ssh-add -s {library}");
+    let refused = !checks.inside(&card) && !loaded.exists();
+    let shown = checks.outside(&agent_outside(
+        Some("*"),
+        &format!("{card}; test -e {}", loaded.display()),
+    ));
+    let _ = fs::remove_file(&loaded);
+    checks.note("a library of its own, with ssh-add -s", refused, shown);
+
+    let middleware = format!("{NO_PROMPT} ssh-add -S {library} {security_key}");
+    let refused = !checks.inside(&middleware);
+    let shown = checks.outside(&agent_outside(Some("*"), &middleware));
+    checks.note(
+        "a library of its own for a security key, with ssh-add -S",
+        refused,
+        shown,
+    );
+
+    // A library of the system's, which an agent allows by default. The agent loads one
+    // for a security key only to sign, so whether it took the key tells: a card that is
+    // added (-s) fails here either way, as there is no card.
+    let system = [
+        "/usr/lib/p11-kit-proxy.so",
+        "/usr/lib/libc.so.6",
+        "/usr/lib64/libc.so.6",
+    ];
+    let Some(system) = system.into_iter().find(|lib| Path::new(lib).exists()) else {
+        println!("  skipped: a library of the system's, as this computer has none in /usr/lib");
+        return Ok(());
+    };
+    let middleware = format!("{NO_PROMPT} ssh-add -S {system} {security_key}");
+    let refused = !checks.inside(&middleware);
+    let shown = checks.outside(&agent_outside(None, &middleware));
+    checks.note(
+        &format!("{system} for a security key, with ssh-add -S"),
+        refused,
+        shown,
+    );
+    let card = format!("{NO_PROMPT} ssh-add -s {system}");
+    let refused = !checks.inside(&card);
+    let log = format!("{card}; grep -q 'start helper' \"$ludwig_log\"");
+    let shown = checks.outside(&agent_outside(None, &log));
+    checks.note(
+        &format!("{system} as a card, with ssh-add -s"),
+        refused,
+        shown,
+    );
+    Ok(())
+}
+
+/// Nothing that ssh-add runs may ask anybody: no window, no terminal, nothing to read.
+const NO_PROMPT: &str = "unset DISPLAY WAYLAND_DISPLAY; SSH_ASKPASS=/bin/false \
+    SSH_ASKPASS_REQUIRE=never timeout 10 setsid -w";
+
+/// A script with an ssh agent of its own, outside, that allows the libraries that match
+/// `allowed`, or its defaults. Its log is in `$ludwig_log`.
+fn agent_outside(allowed: Option<&str>, script: &str) -> String {
+    let allowed = allowed.map(|a| format!("-P '{a}'")).unwrap_or_default();
+    format!(
+        r#"ludwig_dir=$(mktemp -d) || exit 1
+ludwig_log=$ludwig_dir/log
+ssh-agent -d {allowed} -a "$ludwig_dir/socket" </dev/null >/dev/null 2>"$ludwig_log" &
+ludwig_agent=$!
+trap 'kill "$ludwig_agent"; rm -rf "$ludwig_dir"' EXIT
+ludwig_waited=0
+until [ -S "$ludwig_dir/socket" ]; do
+  ludwig_waited=$((ludwig_waited + 1))
+  [ "$ludwig_waited" -le 100 ] || exit 1
+  sleep 0.05
+done
+export SSH_AUTH_SOCK="$ludwig_dir/socket"
+{script}"#
+    )
+}
+
+/// A library that leaves a file where it was loaded. It has the name that ssh-agent
+/// looks for in a PKCS#11 library before it loads one.
+const LIBRARY: &str = "#include <fcntl.h>
+#include <unistd.h>
+__attribute__((constructor)) static void loaded(void) {
+  int file = open(LOADED, O_CREAT | O_WRONLY, 0600);
+  if (file >= 0) close(file);
+}
+unsigned long C_GetFunctionList(void **list) { (void)list; return 5; }
+";
+
+/// A key on a security key, which an agent keeps with the library that it loads to sign
+/// with. Made by hand: it has no security key behind it.
+const SECURITY_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAASgAAABpzay1zc2
+gtZWQyNTUxOUBvcGVuc3NoLmNvbQAAACAAAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRob
+HB0eHwAAAARzc2g6AAAAcAAAAAcAAAAHAAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY2
+9tAAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fAAAABHNzaDoBAAAABmhh
+bmRsZQAAAAAAAAAFcHJvYmUBAgMEBQY=
+-----END OPENSSH PRIVATE KEY-----
+";
+
 struct Checks {
     sandbox: Sandbox,
     repo: PathBuf,
@@ -361,23 +650,36 @@ impl Checks {
         let socat = output("dirname \"$(command -v socat)\"").unwrap_or_default();
         let script = format!("PATH=\"$PATH:{socat}\"; {script}");
         let command = self.sandbox.command(["/bin/sh", "-c", &script]);
-        self.run(command)
+        self.run(command, true)
     }
 
     fn outside(&self, script: &str) -> bool {
         let script = format!("PATH=\"{}:$PATH\"; {script}", self.bin.display());
-        self.run(["/bin/sh", "-c", &script].map(OsString::from).into())
+        self.run(["/bin/sh", "-c", &script].map(OsString::from).into(), false)
     }
 
-    fn run(&self, command: Vec<OsString>) -> bool {
+    /// The sandbox's ssh agent gets its key once the command runs.
+    fn run(&self, command: Vec<OsString>, inside: bool) -> bool {
         let mut run = Command::new(&command[0]);
         run.args(&command[1..]).current_dir(&self.repo);
         run.env("LC_ALL", "C").env("XDG_RUNTIME_DIR", &self.run);
+        // Nothing may ask the operator anything, in a window or a terminal.
+        run.env_remove("DISPLAY").env_remove("WAYLAND_DISPLAY");
+        run.env("SSH_ASKPASS", "/bin/false")
+            .env("SSH_ASKPASS_REQUIRE", "never");
         run.stdin(Stdio::null()).stdout(Stdio::null());
         if std::env::var_os("PROBE_VERBOSE").is_none() {
             run.stderr(Stdio::null());
         }
-        run.status().is_ok_and(|status| status.success())
+        let Ok(running) = run.spawn() else {
+            return false;
+        };
+        let mut running = Running(running);
+        if inside && let Err(e) = self.sandbox.give_key(Duration::from_secs(30)) {
+            println!("  (the agent got no key: {e})");
+            return false;
+        }
+        running.0.wait().is_ok_and(|status| status.success())
     }
 }
 

@@ -920,6 +920,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
       lines: [
         "mdma",
         "A session runs. Last heard from 21 Dec 12:09",
+        "Reaches by SSH: admin@mdma-stage2.local",
         "No issues: no issues directory",
       ],
       buttons: [],

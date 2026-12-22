@@ -9,7 +9,9 @@ description = "What a session that Ludwig starts can see and reach"
 [dependencies]
 program.workspace = true
 repos.workspace = true
+secrets.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

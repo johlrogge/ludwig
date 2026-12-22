@@ -10,6 +10,7 @@ mod bubble;
 mod guard;
 mod network;
 mod place;
+mod ssh;
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -21,8 +22,9 @@ use std::time::Duration;
 
 use program::{CallError, Missing, Program, call};
 use repos::{Private, PrivateError, Repo};
+use secrets::Secret;
 
-use bubble::{Host, Seen};
+use bubble::{Host, Keyed, Seen};
 use network::Addresses;
 use place::{private_dir, real_dir, real_dirs, unless_missing};
 
@@ -46,6 +48,10 @@ pub struct Tools {
     socat: Program,
     nix: Program,
     devenv: Program,
+    /// Only for a session with an ssh agent.
+    ssh_agent: Program,
+    ssh_add: Program,
+    ssh_keygen: Program,
 }
 
 impl Tools {
@@ -59,9 +65,13 @@ impl Tools {
             socat: find("socat"),
             nix: find("nix"),
             devenv: find("devenv"),
+            ssh_agent: find("ssh-agent"),
+            ssh_add: find("ssh-add"),
+            ssh_keygen: find("ssh-keygen"),
         }
     }
 
+    /// What every session needs.
     pub fn missing(&self) -> Option<Missing> {
         let Self {
             pasta,
@@ -70,8 +80,15 @@ impl Tools {
             socat,
             nix,
             devenv,
+            ..
         } = self;
         let all = [pasta, nft, bwrap, socat, nix, devenv];
+        all.into_iter().find_map(|program| program.path().err())
+    }
+
+    /// What a session with an ssh agent needs as well.
+    fn missing_for_ssh(&self) -> Option<Missing> {
+        let all = [&self.ssh_agent, &self.ssh_add, &self.ssh_keygen];
         all.into_iter().find_map(|program| program.path().err())
     }
 }
@@ -92,6 +109,22 @@ pub enum SandboxError {
     Hidden { name: &'static str, path: PathBuf },
     #[error("the sandbox does not start: {0}")]
     Broken(CallError),
+    #[error("cannot resolve {name}, which the session may reach by SSH: {why}")]
+    Unresolved { name: String, why: String },
+    #[error(
+        "{} has no key for {name}, and Ludwig never trusts a host on first sight: add its \
+         key there",
+        .file.display()
+    )]
+    UnknownHost { name: String, file: PathBuf },
+    #[error("cannot read the hosts' keys: {0}")]
+    KnownHosts(String),
+    #[error("cannot give the key to the ssh agent: {0}")]
+    Agent(String),
+    #[error("the session may use SSH, but its key wasn't given")]
+    NoKey,
+    #[error("a key was given for a session that may not use SSH")]
+    KeyWithoutSsh,
 }
 
 /// The places of one repo, which nothing else uses.
@@ -103,6 +136,8 @@ pub struct Places {
     pub door: PathBuf,
     /// For the guard in front of the Nix daemon.
     pub guard: PathBuf,
+    /// For the session's ssh agent, if it gets one.
+    pub agent: PathBuf,
 }
 
 /// Makes the sandboxes of one Ludwig.
@@ -130,8 +165,20 @@ impl Sandboxes {
     }
 
     /// Everything that a sandbox for the repo needs, tried out. An error means that no
-    /// session may start.
-    pub fn prepare(&self, repo: &Repo, places: Places) -> Result<Sandbox, SandboxError> {
+    /// session may start. A repo that may use SSH comes with its key, which the sandbox's
+    /// agent gets once the session runs; any other without.
+    pub fn prepare(
+        &self,
+        repo: &Repo,
+        places: Places,
+        key: Option<Secret>,
+    ) -> Result<Sandbox, SandboxError> {
+        let ssh = match (&repo.ssh, key) {
+            (Some(ssh), Some(key)) => Some((ssh, key)),
+            (None, None) => None,
+            (Some(_), None) => return Err(SandboxError::NoKey),
+            (None, Some(_)) => return Err(SandboxError::KeyWithoutSsh),
+        };
         if let Some(missing) = self.tools.missing() {
             return Err(missing.into());
         }
@@ -139,12 +186,15 @@ impl Sandboxes {
         let dir = self.private.resolve(&repo.dir)?;
         let read = repo.read.iter().map(|dir| self.private.resolve(dir));
         let read = read.collect::<Result<Vec<_>, _>>()?;
+        let keyed = ssh.map(|(ssh, key)| self.keyed(ssh, &places, key));
+        let keyed = keyed.transpose()?;
         let seen = Seen {
             hooks: hooks(&dir)?,
             dir,
             read,
             ludwig: self.ludwig.canonicalize()?,
             places,
+            keyed,
         };
         private_dir(&seen.places.home)?;
         private_dir(&seen.places.door)?;
@@ -155,18 +205,57 @@ impl Sandboxes {
             }
         }
         introduce(&seen.places.home, git_identity)?;
+        if let Some(keyed) = &seen.keyed {
+            let known = &keyed.known_hosts;
+            ssh::write(&seen.places.home, &ssh::config(&keyed.hosts), known)?;
+        }
 
+        let agent = self.agent(&seen)?;
+        let around = self.around(&seen, &host(home)?)?;
+        let told = seen.told();
         let sandbox = Sandbox {
-            around: self.around(&seen, &host(home)?)?,
+            agent: seen.keyed.map(|keyed| keyed.agent).zip(agent),
+            around,
             devenv: visible("devenv", self.tools.devenv.path()?)?,
-            told: seen.told(),
+            told,
         };
+        // Without the agent, which would wait for a key.
         let version = [sandbox.devenv(), OsStr::new("version")];
-        let [first, rest @ ..] = &sandbox.command(version)[..] else {
+        let tried = sandbox.without_agent(version);
+        let [first, rest @ ..] = &tried[..] else {
             unreachable!("a command has a program");
         };
         call(Command::new(first).args(rest), TRY_LIMIT).map_err(SandboxError::Broken)?;
         Ok(sandbox)
+    }
+
+    /// The hosts and their keys, found before anything is written.
+    fn keyed(&self, ssh: &repos::Ssh, places: &Places, key: Secret) -> Result<Keyed, SandboxError> {
+        if let Some(missing) = self.tools.missing_for_ssh() {
+            return Err(missing.into());
+        }
+        let hosts = ssh::reach(&ssh.hosts, ssh::resolve)?;
+        let keygen = self.tools.ssh_keygen.path()?;
+        let known_hosts = ssh::known_hosts(&hosts, &ssh.known_hosts, keygen)?;
+        let agent = ssh::Agent::prepare(&places.agent, self.tools.ssh_add.path()?, key)?;
+        Ok(Keyed {
+            hosts,
+            known_hosts,
+            agent,
+        })
+    }
+
+    /// What goes before the rest when the session has an ssh agent: it runs inside the
+    /// session's unit, out of the session's sight, and ends with it.
+    fn agent(&self, seen: &Seen) -> Result<Option<Vec<OsString>>, SandboxError> {
+        let Some(keyed) = &seen.keyed else {
+            return Ok(None);
+        };
+        let mut args: Vec<OsString> = ["/bin/sh", "-c", ssh::AGENT].map(Into::into).into();
+        args.push(keyed.agent.dir().into());
+        args.push(self.tools.ssh_agent.path()?.into());
+        args.push(self.tools.ssh_add.path()?.into());
+        Ok(Some(args))
     }
 
     /// What goes before a command that is to run in the sandbox.
@@ -185,7 +274,11 @@ impl Sandboxes {
         args.extend(["-t", "none", "-u", "none", "-T", "none", "-U", "none"].map(Into::into));
         args.extend(["--", "/bin/sh", "-c", CLOSED, "closed"].map(Into::into));
         args.push(tools.nft.path()?.into());
-        args.push(host.addresses.filter().into());
+        args.push(
+            host.addresses
+                .filter(seen.ssh_addresses().as_deref())
+                .into(),
+        );
         args.push(tools.bwrap.path()?.into());
         args.extend(bubble::arguments(seen, host, &devenv));
         Ok(args)
@@ -195,16 +288,37 @@ impl Sandboxes {
 /// A sandbox that works, for one session.
 #[derive(Debug)]
 pub struct Sandbox {
+    /// The session's ssh agent, and what runs it.
+    agent: Option<(ssh::Agent, Vec<OsString>)>,
     around: Vec<OsString>,
     devenv: PathBuf,
     told: String,
 }
 
 impl Sandbox {
-    /// A command line that runs this one in the sandbox.
+    /// A command line that runs this one in the sandbox. If the sandbox has an ssh agent,
+    /// that waits for its key, which [`give_key`](Self::give_key) gives it once the
+    /// command runs.
     pub fn command<S: Into<OsString>>(&self, inside: impl IntoIterator<Item = S>) -> Vec<OsString> {
+        let agent = self.agent.iter().flat_map(|(_, args)| args.iter().cloned());
+        agent.chain(self.without_agent(inside)).collect()
+    }
+
+    fn without_agent<S: Into<OsString>>(
+        &self,
+        inside: impl IntoIterator<Item = S>,
+    ) -> Vec<OsString> {
         let inside = inside.into_iter().map(Into::into);
         self.around.iter().cloned().chain(inside).collect()
+    }
+
+    /// Once the command runs, give its ssh agent, if it has one, the key. Without it the
+    /// command waits, and then fails.
+    pub fn give_key(&self, limit: Duration) -> Result<(), SandboxError> {
+        match &self.agent {
+            Some((agent, _)) => agent.load(limit),
+            None => Ok(()),
+        }
     }
 
     /// The program that enters the repo's tools.
@@ -329,7 +443,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_program_is_named_before_anything_is_made() {
+    fn a_missing_program_or_key_is_named_before_anything_is_made() {
         let root = tempfile::tempdir().unwrap();
         let tools = Tools::find(OsStr::new("/no/such/directory"));
         let home = root.path().to_owned();
@@ -340,15 +454,39 @@ mod tests {
             dir: home.clone(),
             read: vec![],
             memory: repos::Bytes::gb(8),
+            ssh: None,
         };
         let places = Places {
             home: home.join("home"),
             door: home.join("door"),
             guard: home.join("guard"),
+            agent: home.join("agent"),
         };
-        let error = sandboxes.prepare(&repo, places).unwrap_err();
+        let error = sandboxes.prepare(&repo, places.clone(), None).unwrap_err();
         let expected = "pasta is not on the PATH of the ludwig daemon";
         assert_eq!(error.to_string(), expected);
+        assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
+
+        let key = || Some(Secret::new(zeroize::Zeroizing::new(b"key".to_vec())));
+        let error = sandboxes.prepare(&repo, places.clone(), key()).unwrap_err();
+        let expected = "a key was given for a session that may not use SSH";
+        assert_eq!(error.to_string(), expected);
+        let keyed = Repo {
+            ssh: Some(repos::Ssh {
+                key: "be8e0ad8".parse().unwrap(),
+                hosts: vec!["admin@stage.local".parse().unwrap()],
+                known_hosts: "/k".into(),
+            }),
+            ..repo
+        };
+        let error = sandboxes.prepare(&keyed, places.clone(), None).unwrap_err();
+        let expected = "the session may use SSH, but its key wasn't given";
+        assert_eq!(error.to_string(), expected);
+        let error = sandboxes.prepare(&keyed, places, key()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "pasta is not on the PATH of the ludwig daemon"
+        );
         assert_eq!(fs::read_dir(home).unwrap().count(), 0);
     }
 
