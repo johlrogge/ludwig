@@ -44,6 +44,7 @@ import {
   workOn,
   workRequest,
 } from "./state.js";
+import { onKey } from "./keys.js";
 import { markdown } from "./markdown.js";
 import { type EventOn, type View, viewsOf } from "./view.js";
 
@@ -446,7 +447,7 @@ function answerBox(
       rows: 2,
       value: work.text,
       readonly: isBusy(work),
-      on: { input: draft, keydown: replyOnCtrlEnter },
+      on: { input: draft, keydown: replyOnModEnter },
     }),
     ...(options.length === 0 ? [] : [optionButtons(id, options, work)]),
     h(
@@ -507,7 +508,7 @@ function write(outgoing: Outgoing, { repos }: Data): View<Action> {
           readonly,
           on: {
             input: ({ currentTarget }) => typed({ to: currentTarget.value }),
-            keydown: sendOnCtrlEnter,
+            keydown: sendOnModEnter,
           },
         }),
         h(
@@ -528,7 +529,7 @@ function write(outgoing: Outgoing, { repos }: Data): View<Action> {
           readonly,
           on: {
             input: ({ currentTarget }) => typed({ text: currentTarget.value }),
-            keydown: sendOnCtrlEnter,
+            keydown: sendOnModEnter,
           },
         }),
       ),
@@ -827,13 +828,7 @@ function typed(change: Partial<Pick<Outgoing, "to" | "text">>): Action {
   return { type: "write", change };
 }
 
-function sendOnCtrlEnter(event: KeyboardEvent): Action | null {
-  return isCtrlEnter(event) ? { type: "sendOutgoing" } : null;
-}
-
-function isCtrlEnter({ key, ctrlKey }: KeyboardEvent): boolean {
-  return ctrlKey && key === "Enter";
-}
+const sendOnModEnter = onKey<Action>({ "Mod+Enter": { type: "sendOutgoing" } });
 
 function draft({ currentTarget }: EventOn<"textarea", "input">): Action {
   return {
@@ -843,12 +838,13 @@ function draft({ currentTarget }: EventOn<"textarea", "input">): Action {
   };
 }
 
-function replyOnCtrlEnter(
+function replyOnModEnter(
   event: EventOn<"textarea", "keydown">,
 ): Action | null {
-  return isCtrlEnter(event)
-    ? { type: "act", item: Number(event.currentTarget.name), act: "reply" }
-    : null;
+  const item = Number(event.currentTarget.name);
+  return onKey<Action>({ "Mod+Enter": { type: "act", item, act: "reply" } })(
+    event,
+  );
 }
 
 /** What a session sent: its words, if any, and its files. */
