@@ -43,6 +43,12 @@ mod tests {
         assert_eq!(asset("vendor/marked.d.ts"), None);
         assert_eq!(asset("vendor/README.md"), None);
         assert_eq!(asset("vendor/LICENSE"), None);
+        let vendored: Vec<_> = ASSETS
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| name.starts_with("vendor/"))
+            .collect();
+        assert_eq!(vendored, ["vendor/marked.esm.js"]);
     }
 
     #[test]

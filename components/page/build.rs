@@ -1,11 +1,15 @@
 //! Compiles `web/src/*.ts` with esbuild, one `.js` per file and no bundling, and
 //! generates the asset table that `lib.rs` includes. Every file in `web/src` is served,
-//! and the scripts in `web/src/vendor`, as `vendor/<name>`, as they are.
+//! and the scripts in `web/src/vendor` that `VENDORED` names, as `vendor/<name>`, as they
+//! are: only those are pinned by `just vendored`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
+
+/// The vendored scripts that are served; each is pinned in the justfile's `marked_sha256`.
+const VENDORED: &[&str] = &["marked.esm.js"];
 
 fn main() {
     let src = Path::new(&env::var("CARGO_MANIFEST_DIR").unwrap()).join("web/src");
@@ -15,9 +19,7 @@ fn main() {
     let (scripts, others): (Vec<_>, Vec<_>) = files_in(&src)
         .into_iter()
         .partition(|f| has_extension(f, "ts"));
-    let vendored = files_in(&src.join("vendor"))
-        .into_iter()
-        .filter(|f| has_extension(f, "js"));
+    let vendored = VENDORED.iter().map(|name| src.join("vendor").join(name));
 
     let status = Command::new("esbuild")
         .args(&scripts)
