@@ -184,29 +184,33 @@ pub struct Record {
 /// blank one. A record of another target is refused, as mikado-test refuses it (its
 /// ADR-026): it was copied or renamed, and doesn't tell of this target's run.
 pub fn parse_record(text: &str, target: &str) -> Result<Record, String> {
-    let header: Vec<_> = text
-        .lines()
-        .take_while(|line| !line.trim().is_empty())
-        .collect();
-    let first = header.first().copied().unwrap_or_default();
-    match first.strip_prefix("mikado-test findings ") {
+    let mut header = text.lines().take_while(|line| !line.trim().is_empty());
+    match header
+        .next()
+        .and_then(|first| first.strip_prefix("mikado-test findings "))
+    {
         Some("1") => {}
         Some(other) => return Err(format!("line 1: unknown version {other}: Ludwig reads 1")),
         None => return Err("not a record of mikado-test findings".into()),
     }
-    let value = |key: &str| {
-        let value = header.iter().find_map(|line| line.strip_prefix(key));
-        let value = value.map(str::trim).filter(|value| !value.is_empty());
-        value.map(str::to_owned)
-    };
-    let of = value("target ").ok_or("the record names no target")?;
+    let (mut of, mut source) = (None, None);
+    for line in header {
+        let value = |key| {
+            line.strip_prefix(key)
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        of = of.or_else(|| value("target "));
+        source = source.or_else(|| value("source "));
+    }
+    let of = of.ok_or("the record names no target")?;
     if of != target {
         let error = format!("the record is of target `{of}`, not `{target}`");
         return Err(error);
     }
     Ok(Record {
-        target: of,
-        source: value("source "),
+        target: of.to_owned(),
+        source: source.map(str::to_owned),
     })
 }
 
