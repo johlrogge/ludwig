@@ -2,12 +2,9 @@
 //! and parsed the same way, by [`read`].
 
 use std::collections::BTreeMap;
-use std::io::{self, Read};
-use std::os::fd::OwnedFd;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-
-use rustix::fs::{self, Mode, OFlags};
 
 use crate::{Issue, parse_all};
 
@@ -18,8 +15,7 @@ pub trait IssueFiles: Send + Sync {
     fn files(&self, dir: &Path) -> io::Result<Option<Vec<Named>>>;
 }
 
-/// A file's name and its text.
-pub type Named = (String, String);
+pub use small_files::Named;
 
 /// What is known of a directory of issues.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,19 +37,13 @@ pub fn read(files: &dyn IssueFiles, dir: &Path) -> Shelf {
     let files = files.into_iter().filter(|(name, _)| is_issue(name));
     match parse_all(files) {
         Ok(issues) => Shelf::Read(issues),
-        Err(error) => Shelf::Bad(format!("{}/{error}", short(dir))),
+        Err(error) => Shelf::Bad(format!("{}/{error}", small_files::short(dir))),
     }
 }
 
 /// Every Markdown file but the README.
 fn is_issue(name: &str) -> bool {
     name.ends_with(".md") && name != "README.md"
-}
-
-/// The directory's own name, as the operator knows it within the repo.
-fn short(dir: &Path) -> String {
-    let name = dir.file_name().unwrap_or(dir.as_os_str());
-    name.to_string_lossy().into_owned()
 }
 
 /// The files on disk. A session controls its repo, so nothing is followed: `issues` must
@@ -67,64 +57,8 @@ pub const MOST: u64 = 64 * 1024;
 
 impl IssueFiles for DirFiles {
     fn files(&self, dir: &Path) -> io::Result<Option<Vec<Named>>> {
-        let dir_name = short(dir);
-        match std::fs::symlink_metadata(dir) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(at(&dir_name)(e)),
-            Ok(meta) if !meta.is_dir() => return Err(refused(&dir_name, "not a directory")),
-            Ok(_) => {}
-        }
-        // Each file is opened in this directory, even if `dir` is replaced meanwhile.
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let opened = fs::openat(fs::CWD, dir, flags, Mode::empty());
-        let held = opened.map_err(|e| at(&dir_name)(e.into()))?;
-        let entries = std::fs::read_dir(dir).map_err(at(&dir_name))?;
-        let mut files = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(at(&dir_name))?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if is_issue(&name) {
-                let path = format!("{dir_name}/{name}");
-                let kind = entry.file_type().map_err(at(&path))?;
-                if !kind.is_file() {
-                    return Err(refused(&path, "not a regular file"));
-                }
-                let text = read_small(&held, &entry.file_name()).map_err(at(&path))?;
-                files.push((name, text));
-            }
-        }
-        Ok(Some(files))
+        small_files::read_dir(dir, is_issue, MOST)
     }
-}
-
-/// A regular file in the directory, never through a link, and never waiting for a writer.
-fn read_small(dir: &OwnedFd, name: &std::ffi::OsStr) -> io::Result<String> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = std::fs::File::from(fs::openat(dir, name, flags, Mode::empty())?);
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "not a regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    file.take(MOST + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MOST {
-        let most = MOST / 1024;
-        let error = format!("larger than {most} KiB");
-        return Err(io::Error::new(io::ErrorKind::InvalidData, error));
-    }
-    String::from_utf8(bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
-}
-
-/// An error about what isn't read at all.
-fn refused(name: &str, why: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {why}"))
-}
-
-/// An error that names what it is about.
-fn at(name: &str) -> impl Fn(io::Error) -> io::Error + '_ {
-    move |e| io::Error::new(e.kind(), format!("{name}: {e}"))
 }
 
 /// Directories of files in memory, for tests. Clones share the same files.
@@ -151,6 +85,8 @@ impl IssueFiles for MemoryFiles {
 
 #[cfg(test)]
 mod tests {
+    use rustix::fs::{self, Mode};
+
     use super::*;
     use crate::{IssueNumber, Status};
 
