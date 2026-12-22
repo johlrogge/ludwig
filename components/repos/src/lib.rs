@@ -673,6 +673,26 @@ mod tests {
         assert_eq!(list.unwrap().repos.len(), 2);
     }
 
+    /// The daemon's PATH, from its devenv shell, has store paths, and no repo's
+    /// `.devenv/profile`. One that went through a repo's profile stays refused though it
+    /// leads to the store: a session can point its profile at a store path of its own
+    /// making, so only a link outside every repo may be followed.
+    #[test]
+    fn a_program_found_through_a_repos_profile_is_refused() {
+        let twin = Twin::default().with_at(
+            "gh",
+            "/x/one/.devenv/profile/bin/gh",
+            "/nix/store/x-gh/bin/gh",
+        );
+        let list = r#"{ "repos": [
+            { "dir": "/x/one", "commands": { "c": { "program": "gh", "secret": "s", "env": "T" } } }
+        ] }"#;
+        let list = parse_with(list, &twin).unwrap();
+        assert!(list.repos.is_empty());
+        let why = "entry 1: commands: c: gh is /x/one/.devenv/profile/bin/gh, in /x/one,";
+        assert!(problems(&list)[0].starts_with(why), "{:?}", problems(&list));
+    }
+
     #[test]
     fn a_program_in_ludwig_s_data_is_refused() {
         let twin = Twin::default().with_at("gh", "/data/ludwig/homes/one/gh", "/nix/gh");
