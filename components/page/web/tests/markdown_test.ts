@@ -127,6 +127,20 @@ Deno.test("an image is its description, and nothing is fetched", () => {
   );
 });
 
+Deno.test("text shows as written, with numeric references decoded", () => {
+  assert.equal(md("AT&T &#169;"), "<p>AT&amp;T ©</p>");
+  assert.equal(md("AT&T"), "<p>AT&amp;T</p>");
+  assert.equal(
+    md("# A&B &#x41;\n\n- a &amp; b &#38; &#0; c"),
+    "<h3>A&amp;B A</h3><ul><li>a &amp;amp; b &amp; \uFFFD c</li></ul>",
+  );
+  assert.equal(
+    md("[&#169; & x](https://e.example/) **&#169; &**"),
+    `<p><a href="https://e.example/" ${LINK}>© &amp; x</a> ` +
+      "<strong>© &amp;</strong></p>",
+  );
+});
+
 Deno.test("raw HTML is shown as written", () => {
   assert.equal(
     md("<script>alert(1)</script>"),

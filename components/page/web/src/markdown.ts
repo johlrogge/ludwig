@@ -100,7 +100,7 @@ function span(token: Token, context: Context): Markup[] {
   const t = token as Tokens.Generic;
   switch (token.type) {
     case "text":
-      return t.tokens ? inline(t.tokens, context) : [t.text];
+      return t.tokens ? inline(t.tokens, context) : [asWritten(t)];
     case "escape":
       return [t.text];
     case "strong":
@@ -144,6 +144,29 @@ function webUrl(href: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * The text of an inline text token as it was written. Where text has a numeric character
+ * reference, marked decodes it and also turns each other `&` into `&amp;`, for HTML; here
+ * text is never HTML, so only the references are decoded, from what was written.
+ */
+function asWritten(token: Tokens.Generic): string {
+  return token.escaped === false
+    ? token.raw.replace(NUMERIC_REFERENCE, character)
+    : token.text;
+}
+
+const NUMERIC_REFERENCE = /&#(?:(\d{1,7})|[Xx]([A-Fa-f0-9]{1,6}));/g;
+
+/** As marked decodes a reference: what isn't a character is U+FFFD. */
+function character(_: string, decimal?: string, hex?: string): string {
+  const code = decimal === undefined
+    ? Number.parseInt(hex!, 16)
+    : Number.parseInt(decimal, 10);
+  const isCharacter = code > 0 && code <= 0x10ffff &&
+    !(code >= 0xd800 && code <= 0xdfff);
+  return isCharacter ? String.fromCodePoint(code) : "\uFFFD";
 }
 
 function heading(top: Level, depth: number): (typeof HEADINGS)[number] {
