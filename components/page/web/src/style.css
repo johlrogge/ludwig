@@ -476,8 +476,13 @@ li {
   overflow-wrap: anywhere;
 }
 
-.heard {
+.heard,
+.ssh {
   font-size: 0.8125rem;
+}
+
+.ssh {
+  overflow-wrap: anywhere;
 }
 
 /* A session that waits for an answer waits for someone: it stands out, calmly. */

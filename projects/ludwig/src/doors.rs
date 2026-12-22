@@ -128,6 +128,7 @@ mod tests {
             dir: format!("/projects/{listed}").into(),
             read: vec![],
             memory: Bytes::gb(8),
+            ssh: None,
         });
         Runner::new(repos.collect(), units.clone())
     }

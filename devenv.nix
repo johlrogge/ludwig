@@ -17,6 +17,8 @@
     pkgs.bubblewrap # the sandbox of such a session
     pkgs.passt # its network
     pkgs.nftables # what closes that network to this computer's own services
+    pkgs.openssh # the ssh agent of such a session, which holds a key it never reads
+    pkgs.bws # Bitwarden Secrets Manager, where the secrets that sessions use come from
   ];
 
   # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.

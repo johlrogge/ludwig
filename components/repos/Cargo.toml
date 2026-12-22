@@ -9,6 +9,7 @@ description = "Which repo a directory is in, and the repos the operator lets Lud
 [dependencies]
 bus.workspace = true
 program.workspace = true
+secrets.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

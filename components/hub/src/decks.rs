@@ -33,6 +33,8 @@ pub struct Deck {
     /// What a session of it said it can't go on with, until one goes on or says a status,
     /// or the run that the session was of ends.
     pub blocked: Option<Blocked>,
+    /// The hosts that its session may reach by SSH, as `user@name`. Never the key.
+    pub ssh: Vec<String>,
     pub issues: Issues,
 }
 
@@ -186,6 +188,7 @@ where
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),
         for_you: threads.for_you,
         untaken: threads.untaken,
+        ssh: ssh_hosts(sources, repo),
         blocked: block.map(|block| Blocked {
             reason: block.reason.clone(),
             at: show_time(block.at, zone),
@@ -194,6 +197,14 @@ where
         }),
         issues,
     }
+}
+
+/// As the operator's list has them now.
+fn ssh_hosts(sources: &Sources, repo: &RepoName) -> Vec<String> {
+    let known = sources.runs.known.iter().find(|known| known.name == *repo);
+    let ssh = known.and_then(|known| known.listed.as_ref()?.ssh.as_ref());
+    let hosts = ssh.map(|ssh| ssh.hosts.iter().map(ToString::to_string));
+    hosts.into_iter().flatten().collect()
 }
 
 /// `None` for one that is done.

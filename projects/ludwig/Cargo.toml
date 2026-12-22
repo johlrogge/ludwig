@@ -19,6 +19,7 @@ issue.workspace = true
 repos.workspace = true
 runner.workspace = true
 sandbox.workspace = true
+secrets.workspace = true
 sessions.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true

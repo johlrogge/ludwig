@@ -9,6 +9,7 @@ description = "Finding another program and asking it something, within a time li
 [dependencies]
 rustix.workspace = true
 thiserror.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
