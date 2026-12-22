@@ -750,6 +750,14 @@ async fn the_network_door_keeps_other_hosts_and_sites_out() {
     }
     let other = with_key(Request::get("/").header(HOST, "ludwig.local:5840"), &cookie);
     assert_eq!(on_lan(&hub, other, "").await.status(), StatusCode::OK);
+    // Over HTTP/2 the host is the URI's authority.
+    let http2 = |uri: &str| with_key(Request::get(uri), &cookie);
+    let response = on_lan(&hub, http2("https://host.local:5840/"), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = on_lan(&hub, http2("https://evil.example:5840/"), "").await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let both = http2("https://host.local:5840/").header(HOST, "evil.example:5840");
+    assert_eq!(on_lan(&hub, both, "").await.status(), StatusCode::FORBIDDEN);
     for origin in [
         "http://host.local:5840",
         "https://evil.example",

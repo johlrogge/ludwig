@@ -177,8 +177,13 @@ impl Guard {
 /// No site may put the page in a frame, where it could trick the operator into clicking.
 async fn only_this_page(State(guard): State<Guard>, request: Request, next: Next) -> Response {
     let headers = request.headers();
-    let Some(host) = text(headers, HOST).filter(|host| guard.hosts.iter().any(|h| h == host))
-    else {
+    // HTTP/2 has no Host, but the authority in the request's URI.
+    let authority = request
+        .uri()
+        .authority()
+        .map(|authority| authority.as_str());
+    let host = text(headers, HOST).or(authority);
+    let Some(host) = host.filter(|host| guard.hosts.iter().any(|h| h == host)) else {
         return failure(StatusCode::FORBIDDEN, "wrong Host");
     };
     if !matches!(*request.method(), Method::GET | Method::HEAD) {
