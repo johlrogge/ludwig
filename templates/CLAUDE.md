@@ -4,7 +4,7 @@
 
 - `VISION.md`: where the project is going, and what it is not.
 - `KICKOFF.md`: how it started, and the first slices.
-- `issues/`: local issues; the format is in `issues/README.md`.
+- `issues/`: local issues; the format is in `issues/README.md`. An issue lists what it waits for in `needs`; a prerequisite you find is filed as an issue of its own in the repo that owns it (in another repo: ask it with `ludwig ask --to <repo>`) and listed there.
 
 The operator is <name>.
 

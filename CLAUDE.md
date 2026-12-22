@@ -6,7 +6,7 @@ Joakim's tool for coordinating Claude Code work across his repos: a bus (agents 
 - `BRAINSTORM.md`: working notes and decisions. Don't re-open a decision unless you find a blocker; then say so.
 - `KICKOFF.md`: the plan for slices 0–3.
 - `docs/metadev.md`: what metadev does, and what Ludwig keeps or drops.
-- `issues/`: local issues; the format is in `issues/README.md`.
+- `issues/`: local issues; the format is in `issues/README.md`, `needs` included.
 
 ## Decided
 
