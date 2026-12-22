@@ -170,9 +170,15 @@ impl Client {
         &self,
         sender: Sender,
         reported: Reported,
+        sequence: u64,
         missed: Option<Missed>,
     ) -> Result<(), ClientError> {
-        done(self.request(sender, Request::Told { reported, missed })?)
+        let told = Request::Told {
+            reported,
+            sequence,
+            missed,
+        };
+        done(self.request(sender, told)?)
     }
 
     /// The next message to the sender's repo, if there is one. The session that got it

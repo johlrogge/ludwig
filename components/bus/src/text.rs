@@ -45,3 +45,52 @@ pub fn is_format(c: char) -> bool {
             | '\u{e0020}'..='\u{e007f}'
     )
 }
+
+/// The most characters of a line that a session says of itself, such as what it does or
+/// what it waits for.
+pub const LONGEST_LINE: usize = 200;
+
+/// Whether a character in such a line shows itself and nothing else.
+pub fn shows(c: char) -> bool {
+    !is_unprintable(c) && !is_format(c)
+}
+
+/// The text made into such a line: every character that doesn't [show](shows) itself
+/// becomes a space, spaces become one, and it is cut to [`LONGEST_LINE`] characters with
+/// "…"; `None` if nothing is left.
+pub fn one_line(text: &str) -> Option<String> {
+    let shown: String = text
+        .chars()
+        .map(|c| if shows(c) { c } else { ' ' })
+        .collect();
+    let line = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.is_empty() {
+        return None;
+    }
+    if line.chars().count() <= LONGEST_LINE {
+        return Some(line);
+    }
+    let cut: String = line.chars().take(LONGEST_LINE - 1).collect();
+    Some(format!("{}…", cut.trim_end()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_text_becomes_one_line_that_shows_itself() {
+        assert_eq!(
+            one_line("  Allow\n  Bash?\t").as_deref(),
+            Some("Allow Bash?")
+        );
+        assert_eq!(one_line("a\u{1b}[2Jb").as_deref(), Some("a [2Jb"));
+        assert_eq!(one_line("a\u{202e}b\u{200b}c").as_deref(), Some("a b c"));
+        assert_eq!(one_line(" \n\u{200b}"), None);
+        let long = one_line(&"ä".repeat(LONGEST_LINE + 1)).unwrap();
+        assert_eq!(long.chars().count(), LONGEST_LINE);
+        assert!(long.ends_with('…') && long.chars().all(shows));
+        let exact = "a".repeat(LONGEST_LINE);
+        assert_eq!(one_line(&exact), Some(exact));
+    }
+}

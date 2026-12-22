@@ -1,12 +1,13 @@
 //! What Claude Code's hooks tell Ludwig of a session that it started in a sandbox. A hook
 //! never holds up or breaks the session: one try, a short deadline, and exit 0 whatever
-//! happens. A report that didn't get through is counted, and the next one that does
-//! carries the count.
+//! happens. Each report has the next number of the session's sequence, and the reports
+//! that didn't get through are counted, so that the daemon tells what it missed.
 
 use std::error::Error;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use attachment::ContentHash;
@@ -14,7 +15,6 @@ use bus::{RepoName, Sender, SessionId};
 use chrono::{DateTime, Utc};
 use hicli::{Success, command};
 use ipc::{Client, ClientError};
-use repos::repo_of;
 use sessions::hook::Heard;
 use sessions::{Missed, Reported};
 
@@ -36,10 +36,10 @@ pub const READ_THE_GUIDE: &str =
 ///
 /// For the hooks that Ludwig gives the sessions it starts: SessionStart, UserPromptSubmit,
 /// PostToolUse, Notification, Stop and SessionEnd. It tries once, for at most 2 seconds,
-/// and always exits 0. A report that didn't get through is counted in
-/// `$XDG_STATE_HOME/ludwig/hooks/` and said on stderr; the next one that does carries the
-/// count, and the page shows it until the session ends. On SessionStart it prints one line,
-/// to run `ludwig guide`, if this session never read the guide.
+/// and always exits 0. The repo is the name of `$CLAUDE_PROJECT_DIR`, which its own door
+/// proves. A report that didn't get through is counted in `$XDG_STATE_HOME/ludwig/hooks/`
+/// and said on stderr; the page shows what Ludwig missed until the session ends. On
+/// SessionStart it prints one line, to run `ludwig guide`, if this session never read it.
 #[command]
 pub fn hook(ctx: &Ctx) -> Result<Success, Box<dyn Error>> {
     let mut input = String::new();
@@ -53,17 +53,16 @@ pub fn hook(ctx: &Ctx) -> Result<Success, Box<dyn Error>> {
     };
     let daemon = ctx.paths.socket_address();
     let store = ctx.paths.state_dir();
-    let store = store.map(|dir| MissedFiles(dir.join("hooks")));
-    let store = store.as_ref().map(|s| s as &dyn MissedReports);
-    let store = store.map_err(ToString::to_string);
+    let store = store.map(|dir| TriedFiles(dir.join("hooks")));
+    let store = store.as_ref().map(|s| s as &dyn Reports);
     let reporter = Reporter {
         daemon: daemon.map_err(|e| e.to_string()),
-        missed: store,
+        tried: store.map_err(ToString::to_string),
+        project: std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from),
         now: Utc::now,
         deadline: Instant::now() + DEADLINE,
     };
-    let seen = seen_files(ctx);
-    let said = reporter.report(heard, |dir| repo_of(dir).map_err(|e| e.to_string()), &seen);
+    let said = reporter.report(heard, &seen_files(ctx));
     for line in said.stderr {
         eprintln!("ludwig hook: {line}");
     }
@@ -73,51 +72,63 @@ pub fn hook(ctx: &Ctx) -> Result<Success, Box<dyn Error>> {
     Ok(Success::code(0))
 }
 
-/// How many reports of each session didn't get through, and since when.
-pub trait MissedReports {
-    /// `None` if none were missed since the last one that got through.
-    fn get(&self, session: &SessionId) -> io::Result<Option<Missed>>;
-    fn set(&self, session: &SessionId, missed: Option<Missed>) -> io::Result<()>;
+/// What a session's hooks tried: its last report's number, and what didn't get through
+/// since it started.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tried {
+    pub sequence: u64,
+    pub missed: Option<Missed>,
 }
 
-/// One small file per session that missed reports, in a directory of the session's own
-/// home, named by the hash of the session's id.
-pub struct MissedFiles(pub PathBuf);
+pub trait Reports {
+    /// The default for a session that never tried.
+    fn get(&self, session: &SessionId) -> io::Result<Tried>;
+    fn set(&self, session: &SessionId, tried: Tried) -> io::Result<()>;
+}
 
-impl MissedFiles {
+/// One small file per session, in a directory of the session's own home, named by the hash
+/// of the session's id: "sequence", or "sequence count since".
+pub struct TriedFiles(pub PathBuf);
+
+impl TriedFiles {
     fn file(&self, session: &SessionId) -> PathBuf {
         let id = String::from(session.clone());
         self.0.join(ContentHash::of(id.as_bytes()).to_string())
     }
 }
 
-impl MissedReports for MissedFiles {
-    fn get(&self, session: &SessionId) -> io::Result<Option<Missed>> {
+impl Reports for TriedFiles {
+    fn get(&self, session: &SessionId) -> io::Result<Tried> {
         let text = match fs::read_to_string(self.file(session)) {
             Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Tried::default()),
             Err(error) => return Err(error),
         };
         let bad = || io::Error::new(io::ErrorKind::InvalidData, format!("{text:?}"));
-        let (count, since) = text.trim().split_once(' ').ok_or_else(bad)?;
-        Ok(Some(Missed {
-            count: count.parse().map_err(|_| bad())?,
-            since: since.parse().map_err(|_| bad())?,
-        }))
+        let parts: Vec<_> = text.split_whitespace().collect();
+        let sequence = parts.first().ok_or_else(bad)?.parse().map_err(|_| bad())?;
+        let missed = match parts[1..] {
+            [] => None,
+            [count, since] => Some(Missed {
+                count: count.parse().map_err(|_| bad())?,
+                since: since.parse().map_err(|_| bad())?,
+            }),
+            _ => return Err(bad()),
+        };
+        Ok(Tried { sequence, missed })
     }
 
-    fn set(&self, session: &SessionId, missed: Option<Missed>) -> io::Result<()> {
-        let file = self.file(session);
-        let Some(Missed { count, since }) = missed else {
-            return match fs::remove_file(file) {
-                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                removed => removed,
-            };
+    fn set(&self, session: &SessionId, tried: Tried) -> io::Result<()> {
+        let Tried { sequence, missed } = tried;
+        let text = match missed {
+            None => format!("{sequence}\n"),
+            Some(Missed { count, since }) => format!("{sequence} {count} {}\n", since.to_rfc3339()),
         };
         fs::create_dir_all(&self.0)?;
         // Written whole, then put in place: a reader never sees half of it.
+        let file = self.file(session);
         let new = file.with_extension("new");
-        fs::write(&new, format!("{count} {}\n", since.to_rfc3339()))?;
+        fs::write(&new, text)?;
         fs::rename(new, file)
     }
 }
@@ -132,20 +143,17 @@ struct Said {
 struct Reporter<'a> {
     /// The daemon's address, or why it isn't known.
     daemon: Result<String, String>,
-    /// Where missed reports are counted, or why there is no such place.
-    missed: Result<&'a dyn MissedReports, String>,
+    /// Where the reports are counted, or why there is no such place.
+    tried: Result<&'a dyn Reports, String>,
+    /// Where Claude Code was started, which Ludwig starts in the repo's main checkout.
+    project: Option<PathBuf>,
     now: fn() -> DateTime<Utc>,
     deadline: Instant,
 }
 
 impl Reporter<'_> {
-    /// Report what was heard, once; `repo_in` tells the repo of the session's directory.
-    fn report(
-        &self,
-        heard: Heard,
-        repo_in: impl FnOnce(&Path) -> Result<RepoName, String>,
-        seen: &Kept,
-    ) -> Said {
+    /// Report what was heard, once.
+    fn report(&self, heard: Heard, seen: &Kept) -> Said {
         let Heard {
             session,
             dir,
@@ -153,51 +161,64 @@ impl Reporter<'_> {
         } = heard;
         let started = reported == Reported::Started;
         let mut said = Said::default();
-        let before = match &self.missed {
+        let before = match &self.tried {
             Ok(store) => store.get(&session).unwrap_or_else(|error| {
                 said.stderr
-                    .push(format!("cannot read the missed reports: {error}"));
-                None
+                    .push(format!("cannot read the reports tried: {error}"));
+                Tried::default()
             }),
-            Err(_) => None,
+            Err(_) => Tried::default(),
         };
-        let dir = dir.map_or_else(std::env::current_dir, Ok);
-        let sent = dir
-            .map_err(|e| format!("cannot tell the session's directory: {e}"))
-            .and_then(|dir| {
-                Ok(Sender {
-                    id: session.clone(),
-                    repo: repo_in(&dir)?,
-                    dir: dir.to_string_lossy().into_owned(),
-                })
-            })
-            .and_then(|sender| self.send(sender, started, reported, before));
-        let after = match sent {
-            Ok(()) => None,
+        // Without a sequence that is kept, every report is the first: none is a gap.
+        let sequence = match (&self.tried, before.sequence) {
+            (Ok(_), last) => last.saturating_add(1),
+            (Err(_), _) => 0,
+        };
+        let sent = self
+            .sender(session.clone(), dir)
+            .and_then(|sender| self.send(sender, started, reported, sequence, before.missed));
+        let missed = match sent {
+            Ok(()) => before.missed,
             Err(error) => {
                 let missed = Missed {
-                    count: before.map_or(0, |before| before.count).saturating_add(1),
-                    since: before.map_or_else(self.now, |before| before.since),
+                    count: before.missed.map_or(0, |m| m.count).saturating_add(1),
+                    since: before.missed.map_or_else(self.now, |m| m.since),
                 };
                 let count = missed.count;
                 said.stderr.push(format!(
-                    "Ludwig didn't get this report ({error}); {count} missed so far"
+                    "Ludwig didn't get this report ({error}); {count} missed since the session started"
                 ));
                 Some(missed)
             }
         };
-        if after != before {
-            let kept = self.missed.as_ref().map_err(Clone::clone);
-            let kept = kept.and_then(|store| store.set(&session, after).map_err(|e| e.to_string()));
-            if let Err(error) = kept {
-                said.stderr
-                    .push(format!("cannot count the missed reports: {error}"));
-            }
+        let tried = self.tried.as_ref().map_err(Clone::clone);
+        let kept = tried.and_then(|store| {
+            let tried = Tried { sequence, missed };
+            store.set(&session, tried).map_err(|e| e.to_string())
+        });
+        if let Err(error) = kept {
+            said.stderr
+                .push(format!("cannot count the reports tried: {error}"));
         }
         if started && seen.get(&session).is_none() {
             said.stdout = Some(READ_THE_GUIDE.to_owned());
         }
         said
+    }
+
+    /// The session in its project's repo, which is called what that directory is called:
+    /// no git, and the door proves it.
+    fn sender(&self, id: SessionId, dir: Option<PathBuf>) -> Result<Sender, String> {
+        let project = self.project.clone().filter(|dir| dir.is_absolute());
+        let dir = project.or(dir).map_or_else(std::env::current_dir, Ok);
+        let dir = dir.map_err(|e| format!("cannot tell the session's directory: {e}"))?;
+        let name = dir.file_name().map(OsString::from).unwrap_or_default();
+        let repo: RepoName = name
+            .to_str()
+            .and_then(|name| name.parse().ok())
+            .ok_or_else(|| format!("{} has no name that a repo can have", dir.display()))?;
+        let dir = dir.to_string_lossy().into_owned();
+        Ok(Sender { id, repo, dir })
     }
 
     /// One try, within what is left of the deadline.
@@ -206,6 +227,7 @@ impl Reporter<'_> {
         sender: Sender,
         started: bool,
         reported: Reported,
+        sequence: u64,
         missed: Option<Missed>,
     ) -> Result<(), String> {
         let address = self.daemon.as_ref().map_err(Clone::clone)?;
@@ -221,7 +243,7 @@ impl Reporter<'_> {
         if started {
             within(&|client| client.arrive(sender.clone()))?;
         }
-        within(&|client| client.told(sender.clone(), reported.clone(), missed))
+        within(&|client| client.told(sender.clone(), reported.clone(), sequence, missed))
     }
 }
 
@@ -235,19 +257,21 @@ mod tests {
     use std::thread;
 
     #[derive(Default)]
-    struct MemoryMissed(Mutex<BTreeMap<SessionId, Missed>>);
+    struct MemoryTried(Mutex<BTreeMap<SessionId, Tried>>);
 
-    impl MissedReports for MemoryMissed {
-        fn get(&self, session: &SessionId) -> io::Result<Option<Missed>> {
-            Ok(self.0.lock().unwrap().get(session).copied())
+    impl Reports for MemoryTried {
+        fn get(&self, session: &SessionId) -> io::Result<Tried> {
+            Ok(self
+                .0
+                .lock()
+                .unwrap()
+                .get(session)
+                .copied()
+                .unwrap_or_default())
         }
 
-        fn set(&self, session: &SessionId, missed: Option<Missed>) -> io::Result<()> {
-            let mut all = self.0.lock().unwrap();
-            match missed {
-                Some(missed) => all.insert(session.clone(), missed),
-                None => all.remove(session),
-            };
+        fn set(&self, session: &SessionId, tried: Tried) -> io::Result<()> {
+            self.0.lock().unwrap().insert(session.clone(), tried);
             Ok(())
         }
     }
@@ -255,12 +279,12 @@ mod tests {
     /// Fails to read and to write.
     struct Broken;
 
-    impl MissedReports for Broken {
-        fn get(&self, _: &SessionId) -> io::Result<Option<Missed>> {
+    impl Reports for Broken {
+        fn get(&self, _: &SessionId) -> io::Result<Tried> {
             Err(io::ErrorKind::PermissionDenied.into())
         }
 
-        fn set(&self, _: &SessionId, _: Option<Missed>) -> io::Result<()> {
+        fn set(&self, _: &SessionId, _: Tried) -> io::Result<()> {
             Err(io::ErrorKind::ReadOnlyFilesystem.into())
         }
     }
@@ -280,14 +304,13 @@ mod tests {
     fn heard(reported: Reported) -> Heard {
         Heard {
             session: session(),
-            dir: Some("/projects/utsikt".into()),
+            dir: Some("/projects/utsikt/.claude/worktrees/x".into()),
             reported,
         }
     }
 
-    fn utsikt(dir: &Path) -> Result<RepoName, String> {
-        assert_eq!(dir, Path::new("/projects/utsikt"));
-        Ok("utsikt".parse().unwrap())
+    fn working() -> Reported {
+        Reported::Doing(sessions::Doing::Working)
     }
 
     /// A daemon that takes every report and keeps what it got, or refuses them all.
@@ -303,6 +326,7 @@ mod tests {
                 };
                 assert_eq!(String::from(from.id), "a");
                 assert_eq!(from.repo.to_string(), "utsikt");
+                assert_eq!(from.dir, "/projects/utsikt");
                 kept.lock().unwrap().push(what);
                 let reply = if refuse {
                     Reply::Refused("no".into())
@@ -319,10 +343,11 @@ mod tests {
         (got, stop)
     }
 
-    fn reporter<'a>(address: &str, missed: &'a dyn MissedReports) -> Reporter<'a> {
+    fn reporter<'a>(address: &str, tried: &'a dyn Reports) -> Reporter<'a> {
         Reporter {
             daemon: Ok(address.to_owned()),
-            missed: Ok(missed),
+            tried: Ok(tried),
+            project: Some("/projects/utsikt".into()),
             now: two,
             deadline: Instant::now() + DEADLINE,
         }
@@ -332,171 +357,188 @@ mod tests {
         Kept::new(Ok(Box::new(seen)), "memory".into(), |line| panic!("{line}"))
     }
 
+    fn told(reported: Reported, sequence: u64, missed: Option<Missed>) -> Request {
+        Request::Told {
+            reported,
+            sequence,
+            missed,
+        }
+    }
+
     #[test]
-    fn a_report_that_gets_through_carries_those_that_did_not() {
-        let missed = MemoryMissed::default();
+    fn every_report_has_the_next_number_and_what_was_missed_since_the_start() {
+        let tried = MemoryTried::default();
         let seen = MemorySeen::default();
-        let working = || Reported::Doing(sessions::Doing::Working);
-        let down = reporter("inproc://hook-nobody", &missed);
+        let down = reporter("inproc://hook-nobody", &tried);
         for count in 1..=2 {
-            let said = down.report(heard(working()), utsikt, &quiet(&seen));
+            let said = down.report(heard(working()), &quiet(&seen));
             assert_eq!(said.stdout, None);
             let [line] = &said.stderr[..] else {
                 panic!("{said:?}");
             };
-            assert!(
-                line.starts_with("Ludwig didn't get this report (the ludwig daemon isn't running")
-            );
-            assert!(
-                line.ends_with(&format!("; {count} missed so far")),
-                "{line}"
-            );
+            let start = "Ludwig didn't get this report (the ludwig daemon isn't running";
+            assert!(line.starts_with(start), "{line}");
+            let end = format!("; {count} missed since the session started");
+            assert!(line.ends_with(&end), "{line}");
         }
         let since = two();
-        assert_eq!(
-            missed.get(&session()).unwrap(),
-            Some(Missed { count: 2, since })
-        );
+        let two_missed = Some(Missed { count: 2, since });
+        let expected = Tried {
+            sequence: 2,
+            missed: two_missed,
+        };
+        assert_eq!(tried.get(&session()).unwrap(), expected);
 
         let address = "inproc://hook-up";
         let (got, stop) = daemon(address, false);
         let up = Reporter {
             now: || at("14:09"),
-            ..reporter(address, &missed)
+            ..reporter(address, &tried)
         };
-        assert_eq!(
-            up.report(heard(working()), utsikt, &quiet(&seen)),
-            Said::default()
-        );
-        assert_eq!(
-            up.report(heard(Reported::Ended), utsikt, &quiet(&seen)),
-            Said::default()
-        );
+        let report = |reported| up.report(heard(reported), &quiet(&seen));
+        assert_eq!(report(working()), Said::default());
+        assert_eq!(report(Reported::Ended), Said::default());
         stop();
-        let reported = |reported, missed| Request::Told { reported, missed };
-        let carried = Some(Missed { count: 2, since });
-        assert_eq!(
-            *got.lock().unwrap(),
-            [
-                reported(working(), carried),
-                reported(Reported::Ended, None)
-            ]
-        );
-        assert_eq!(missed.get(&session()).unwrap(), None);
+        let expected = [
+            told(working(), 3, two_missed),
+            told(Reported::Ended, 4, two_missed),
+        ];
+        assert_eq!(*got.lock().unwrap(), expected, "the daemon tells gaps");
+        assert_eq!(tried.get(&session()).unwrap().sequence, 4);
     }
 
     #[test]
     fn a_refused_report_is_missed_too() {
-        let missed = MemoryMissed::default();
+        let tried = MemoryTried::default();
         let address = "inproc://hook-refusing";
         let (_, stop) = daemon(address, true);
         let seen = MemorySeen::default();
-        let reported = heard(Reported::Doing(sessions::Doing::Idle));
-        let said = reporter(address, &missed).report(reported, utsikt, &quiet(&seen));
+        let idle = heard(Reported::Doing(sessions::Doing::Idle));
+        let said = reporter(address, &tried).report(idle, &quiet(&seen));
         stop();
-        assert_eq!(
-            said.stderr,
-            ["Ludwig didn't get this report (no); 1 missed so far"]
-        );
-        assert_eq!(missed.get(&session()).unwrap().map(|m| m.count), Some(1));
+        let line = "Ludwig didn't get this report (no); 1 missed since the session started";
+        assert_eq!(said.stderr, [line]);
+        let missed = tried.get(&session()).unwrap().missed;
+        assert_eq!(missed.map(|m| m.count), Some(1));
     }
 
     #[test]
     fn a_session_that_starts_arrives_and_is_told_to_read_the_guide_once_it_never_did() {
         let address = "inproc://hook-start";
         let (got, stop) = daemon(address, false);
-        let missed = MemoryMissed::default();
+        let tried = MemoryTried::default();
         let seen = MemorySeen::default();
-        let reporter = reporter(address, &missed);
-        let said = reporter.report(heard(Reported::Started), utsikt, &quiet(&seen));
+        let reporter = reporter(address, &tried);
+        let said = reporter.report(heard(Reported::Started), &quiet(&seen));
         assert_eq!(said.stdout.as_deref(), Some(READ_THE_GUIDE));
         assert!(said.stderr.is_empty());
         seen.set(&session(), "1").unwrap();
-        let said = reporter.report(heard(Reported::Started), utsikt, &quiet(&seen));
+        let said = reporter.report(heard(Reported::Started), &quiet(&seen));
         assert_eq!(said, Said::default());
         let idle = heard(Reported::Doing(sessions::Doing::Idle));
-        let said = reporter.report(idle, utsikt, &quiet(&seen));
+        let said = reporter.report(idle, &quiet(&seen));
         assert_eq!(said, Said::default(), "only as it starts");
         stop();
-        let started = Request::Told {
-            reported: Reported::Started,
-            missed: None,
-        };
         let got = got.lock().unwrap().clone();
-        assert_eq!(got[..2], [Request::Arrive, started]);
+        assert_eq!(
+            got[..2],
+            [Request::Arrive, told(Reported::Started, 1, None)]
+        );
         assert_eq!(got.len(), 5);
 
         let down = Reporter {
             daemon: Err("set XDG_RUNTIME_DIR".into()),
             ..reporter
         };
-        let said = down.report(
-            heard(Reported::Started),
-            utsikt,
-            &quiet(&MemorySeen::default()),
-        );
+        let said = down.report(heard(Reported::Started), &quiet(&MemorySeen::default()));
         assert_eq!(said.stdout.as_deref(), Some(READ_THE_GUIDE), "even then");
     }
 
     #[test]
-    fn a_report_that_cannot_be_counted_is_still_said() {
+    fn the_repo_is_the_name_of_the_project_or_else_of_the_directory() {
+        let tried = MemoryTried::default();
+        let sender = |project: Option<&str>, dir: Option<&str>| {
+            let reporter = Reporter {
+                project: project.map(PathBuf::from),
+                ..reporter("inproc://hook-names", &tried)
+            };
+            let sender = reporter.sender(session(), dir.map(PathBuf::from));
+            sender.map(|sender| (sender.repo.to_string(), sender.dir))
+        };
+        let utsikt = || Ok(("utsikt".to_owned(), "/projects/utsikt".to_owned()));
+        assert_eq!(
+            sender(Some("/projects/utsikt"), Some("/projects/utsikt/a")),
+            utsikt()
+        );
+        assert_eq!(sender(Some("relative"), Some("/projects/utsikt")), utsikt());
+        assert_eq!(sender(None, Some("/projects/utsikt")), utsikt());
+        assert!(sender(Some("/"), None).unwrap_err().contains("no name"));
+    }
+
+    #[test]
+    fn a_report_that_cannot_be_counted_is_still_said_and_has_no_number() {
+        let address = "inproc://hook-broken";
+        let (got, stop) = daemon(address, false);
         let seen = MemorySeen::default();
-        let working = || heard(Reported::Doing(sessions::Doing::Working));
-        let broken = reporter("inproc://hook-broken", &Broken);
-        let said = broken.report(working(), utsikt, &quiet(&seen));
-        let [read, missed, counted] = &said.stderr[..] else {
+        let broken = reporter(address, &Broken);
+        let said = broken.report(heard(working()), &quiet(&seen));
+        let [read, counted] = &said.stderr[..] else {
             panic!("{said:?}");
         };
         assert!(
-            read.starts_with("cannot read the missed reports: "),
+            read.starts_with("cannot read the reports tried: "),
             "{read}"
         );
-        assert!(missed.ends_with("; 1 missed so far"), "{missed}");
         assert!(
-            counted.starts_with("cannot count the missed reports: "),
+            counted.starts_with("cannot count the reports tried: "),
             "{counted}"
         );
 
         let nowhere = Reporter {
-            missed: Err("set XDG_STATE_HOME".into()),
+            tried: Err("set XDG_STATE_HOME".into()),
             ..broken
         };
-        let said = nowhere.report(working(), utsikt, &quiet(&seen));
-        assert_eq!(said.stderr.len(), 2, "{said:?}");
-        assert!(said.stderr[1].ends_with("set XDG_STATE_HOME"), "{said:?}");
-        let no_repo = |_: &Path| Err("not a repo".to_owned());
-        let said = nowhere.report(working(), no_repo, &quiet(&seen));
-        assert!(said.stderr[0].starts_with("Ludwig didn't get this report (not a repo)"));
+        let said = nowhere.report(heard(working()), &quiet(&seen));
+        assert_eq!(said.stderr.len(), 1, "{said:?}");
+        assert!(said.stderr[0].ends_with("set XDG_STATE_HOME"), "{said:?}");
+        stop();
+        let expected = [told(working(), 1, None), told(working(), 0, None)];
+        assert_eq!(*got.lock().unwrap(), expected);
     }
 
     #[test]
-    fn missed_reports_are_counted_in_a_file_of_each_session() {
+    fn what_was_tried_is_kept_in_a_file_of_each_session() {
         let dir = tempfile::tempdir().unwrap();
-        let files = MissedFiles(dir.path().join("hooks"));
-        let memory = MemoryMissed::default();
+        let files = TriedFiles(dir.path().join("hooks"));
+        let memory = MemoryTried::default();
         let [a, b, slashed] = ["a", "b", "../../a"].map(|id| id.parse().unwrap());
-        let three = Some(Missed {
-            count: 3,
-            since: two(),
-        });
-        for missed in [&memory as &dyn MissedReports, &files] {
-            assert_eq!(missed.get(&a).unwrap(), None);
-            missed.set(&a, three).unwrap();
-            missed.set(&slashed, three).unwrap();
-            assert_eq!(missed.get(&a).unwrap(), three);
-            assert_eq!(missed.get(&b).unwrap(), None);
-            missed.set(&a, None).unwrap();
-            missed.set(&b, None).unwrap();
-            assert_eq!(missed.get(&a).unwrap(), None);
-            assert_eq!(missed.get(&slashed).unwrap(), three);
+        let three = Tried {
+            sequence: 9,
+            missed: Some(Missed {
+                count: 3,
+                since: two(),
+            }),
+        };
+        let none = Tried {
+            sequence: 4,
+            missed: None,
+        };
+        for tried in [&memory as &dyn Reports, &files] {
+            assert_eq!(tried.get(&a).unwrap(), Tried::default());
+            tried.set(&a, three).unwrap();
+            tried.set(&slashed, none).unwrap();
+            assert_eq!(tried.get(&a).unwrap(), three);
+            assert_eq!(tried.get(&b).unwrap(), Tried::default());
+            assert_eq!(tried.get(&slashed).unwrap(), none);
         }
         assert_eq!(
             fs::read_dir(dir.path()).unwrap().count(),
             1,
             "all in its dir"
         );
-        let file = files.file(&slashed);
-        fs::write(&file, "three\n").unwrap();
-        assert!(files.get(&slashed).is_err());
+        for bad in ["three\n", "1 2\n", "1 2 then 4\n"] {
+            fs::write(files.file(&slashed), bad).unwrap();
+            assert!(files.get(&slashed).is_err(), "{bad:?}");
+        }
     }
 }

@@ -313,7 +313,11 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
         Request::Files(item) => Reply::Files(hub.files(speaker, item)?),
         Request::Guide => Reply::Guide(guide::served()),
         Request::Doing(text) => done(hub.doing(speaker, text)?),
-        Request::Told { reported, missed } => done(hub.told(speaker, reported, missed)?),
+        Request::Told {
+            reported,
+            sequence,
+            missed,
+        } => done(hub.told(speaker, reported, sequence, missed)?),
     })
 }
 
@@ -510,6 +514,7 @@ mod tests {
 
         let told = || Request::Told {
             reported: sessions::Reported::Doing(sessions::Doing::Working),
+            sequence: 1,
             missed: None,
         };
         let Reply::Refused(why) = send(told()) else {

@@ -414,12 +414,14 @@ impl Hub {
         Ok(())
     }
 
-    /// What Claude Code's hooks tell of a session in a sandbox, and how many reports of it
-    /// didn't get through before. Only through its repo's own door. Never stored.
+    /// What Claude Code's hooks tell of a session in a sandbox, in the `sequence` of its
+    /// reports, and what it counted as missed. Only through its repo's own door. Never
+    /// stored.
     pub fn told(
         &self,
         speaker: &Speaker,
         reported: Reported,
+        sequence: u64,
         missed: Option<Missed>,
     ) -> Result<(), HubError> {
         if !speaker.is_proven() {
@@ -433,7 +435,12 @@ impl Hub {
         let mut owner = self.owner();
         let now = (owner.now)();
         let (repo, session) = (speaker.repo(), speaker.session());
-        owner.activities.tell(repo, session, reported, missed, now);
+        let report = sessions::Report {
+            reported,
+            sequence,
+            missed,
+        };
+        owner.activities.tell(repo, session, report, now);
         owner.keep_progress();
         owner.publish();
         Ok(())

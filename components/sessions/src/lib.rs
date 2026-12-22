@@ -43,7 +43,8 @@ pub enum Reported {
     Ended,
 }
 
-/// Reports of a session that didn't get through, since the last one that did.
+/// The reports of a session that didn't get through, as far as it knows: all since it
+/// started. One whose reply was lost may have got through after all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Missed {
     pub count: u32,

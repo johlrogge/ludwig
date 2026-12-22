@@ -5,13 +5,10 @@
 use std::path::PathBuf;
 
 use bus::SessionId;
-use bus::text::{is_format, is_unprintable};
+use bus::text::one_line;
 use serde::Deserialize;
 
 use crate::{Doing, Reported};
-
-/// The most characters of what a session waits for.
-pub const LONGEST_WAIT: usize = 200;
 
 /// What a hook heard of its session.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,31 +54,6 @@ pub fn read(stdin: &str) -> Option<Heard> {
         dir: input.cwd.map(PathBuf::from).filter(|dir| dir.is_absolute()),
         reported,
     })
-}
-
-/// The text as one line that may be shown: nothing in it that moves the cursor or hides,
-/// at most [`LONGEST_WAIT`] characters; `None` if nothing is left.
-fn one_line(text: &str) -> Option<String> {
-    let shown: String = text
-        .chars()
-        .map(|c| {
-            if is_unprintable(c) || is_format(c) {
-                ' '
-            } else {
-                c
-            }
-        })
-        .collect();
-    let words: Vec<_> = shown.split_whitespace().collect();
-    let line = words.join(" ");
-    if line.is_empty() {
-        return None;
-    }
-    if line.chars().count() <= LONGEST_WAIT {
-        return Some(line);
-    }
-    let cut: String = line.chars().take(LONGEST_WAIT - 1).collect();
-    Some(format!("{}…", cut.trim_end()))
 }
 
 #[cfg(test)]
@@ -150,6 +122,11 @@ mod tests {
             ),
             (
                 "Notification",
+                r#", "message": "Allow\n\u001b[2J  Bash?", "notification_type": "permission_prompt""#,
+                waiting("Allow [2J Bash?"),
+            ),
+            (
+                "Notification",
                 r#", "notification_type": "permission_prompt""#,
                 doing(Doing::Waiting { what: None }),
             ),
@@ -207,21 +184,5 @@ mod tests {
         assert_eq!(heard.dir, Some("/projects/utsikt".into()));
         let relative = r#"{"session_id": "a", "cwd": "utsikt", "hook_event_name": "Stop"}"#;
         assert_eq!(read(relative).unwrap().dir, None);
-    }
-
-    #[test]
-    fn what_a_session_waits_for_is_one_line_that_may_be_shown() {
-        assert_eq!(
-            one_line("  Allow\n  Bash?\t").as_deref(),
-            Some("Allow Bash?")
-        );
-        assert_eq!(one_line("a\u{1b}[2Jb").as_deref(), Some("a [2Jb"));
-        assert_eq!(one_line("a\u{202e}b\u{200b}c").as_deref(), Some("a b c"));
-        assert_eq!(one_line(" \n\u{200b}"), None);
-        let long = one_line(&"ä".repeat(LONGEST_WAIT + 1)).unwrap();
-        assert_eq!(long.chars().count(), LONGEST_WAIT);
-        assert!(long.ends_with('…'));
-        let exact = "a".repeat(LONGEST_WAIT);
-        assert_eq!(one_line(&exact), Some(exact));
     }
 }

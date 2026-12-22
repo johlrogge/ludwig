@@ -55,11 +55,22 @@ pub struct Activities {
     told: BTreeMap<(RepoName, SessionId), Told>,
 }
 
+/// A report of a session's hooks, as it came.
+pub struct Report {
+    pub reported: Reported,
+    /// One more for each report that the session tried.
+    pub sequence: u64,
+    /// What the session counted as missed since it started.
+    pub missed: Option<Missed>,
+}
+
 /// What a session's hooks reported last.
 struct Told {
     reported: Reported,
     at: DateTime<Utc>,
-    /// All reports that didn't get through, until the session ends.
+    /// The highest sequence that came.
+    sequence: u64,
+    /// The reports that didn't come, until the session ends.
     missed: Option<Missed>,
 }
 
@@ -78,15 +89,34 @@ fn counts(runs: &Runs, repo: &RepoName, at: DateTime<Utc>) -> bool {
     matches!(runs.run_of(repo), Ok(Some(Run::Running { since, .. })) if at >= *since)
 }
 
-/// Both, as one: how many, since the first.
-fn add(before: Option<Missed>, now: Option<Missed>) -> Option<Missed> {
-    match (before, now) {
-        (Some(a), Some(b)) => Some(Missed {
-            count: a.count.saturating_add(b.count),
-            since: a.since.min(b.since),
-        }),
-        (one, other) => one.or(other),
+/// What didn't come before this report: from the first report that came, what the session
+/// counted; after that, the reports skipped in the sequence. A report that the session
+/// counted as missed because its reply was lost, and one that it sends twice, are no gap.
+fn missed(before: Option<&Told>, report: &Report, at: DateTime<Utc>) -> Option<Missed> {
+    let Some(before) = before else {
+        return report.missed;
+    };
+    let gap = report
+        .sequence
+        .saturating_sub(before.sequence)
+        .saturating_sub(1);
+    let Ok(gap) = u32::try_from(gap) else {
+        return before.missed;
+    };
+    if gap == 0 {
+        return before.missed;
     }
+    let since = report.missed.map_or(at, |missed| missed.since);
+    Some(match before.missed {
+        Some(Missed {
+            count,
+            since: first,
+        }) => Missed {
+            count: count.saturating_add(gap),
+            since: first.min(since),
+        },
+        None => Missed { count: gap, since },
+    })
 }
 
 #[derive(Default)]
@@ -125,23 +155,15 @@ impl Activities {
         };
     }
 
-    /// What a session's hooks report `at` this time, with the reports that didn't get
-    /// through before.
-    pub fn tell(
-        &mut self,
-        repo: &RepoName,
-        id: &SessionId,
-        reported: Reported,
-        missed: Option<Missed>,
-        at: DateTime<Utc>,
-    ) {
+    /// What a session's hooks report `at` this time.
+    pub fn tell(&mut self, repo: &RepoName, id: &SessionId, report: Report, at: DateTime<Utc>) {
         let key = (repo.clone(), id.clone());
-        let before = self.told.remove(&key).and_then(|told| told.missed);
-        let missed = add(before, missed);
+        let before = self.told.remove(&key);
         let told = Told {
-            reported,
+            missed: missed(before.as_ref(), &report, at),
+            sequence: before.map_or(0, |b| b.sequence).max(report.sequence),
+            reported: report.reported,
             at,
-            missed,
         };
         self.told.insert(key, told);
     }

@@ -18,6 +18,8 @@ struct Sandboxed {
     hub: Hub,
     sessions: MemorySessions,
     clock: Arc<Mutex<DateTime<Utc>>>,
+    /// The last report of each session.
+    sequences: Mutex<BTreeMap<bus::SessionId, u64>>,
 }
 
 impl Sandboxed {
@@ -55,6 +57,7 @@ impl Sandboxed {
             hub,
             sessions,
             clock,
+            sequences: Mutex::default(),
         };
         sandboxed.tick(1);
         sandboxed
@@ -114,8 +117,12 @@ impl Sandboxed {
             .map(|now| now.text.clone())
     }
 
+    /// The next report of the session, none missed.
     fn told(&self, speaker: &Speaker, reported: Reported) {
-        self.hub.told(speaker, reported, None).unwrap();
+        let mut sequences = self.sequences.lock().unwrap();
+        let sequence = sequences.entry(speaker.session().clone()).or_default();
+        *sequence += 1;
+        self.hub.told(speaker, reported, *sequence, None).unwrap();
     }
 }
 
@@ -197,7 +204,7 @@ fn a_report_counts_only_through_its_repo_s_own_door_and_while_its_run_runs() {
     let claimed = utsikt.session("a", &Door::Shared);
     let refused = utsikt
         .hub
-        .told(&claimed, Reported::Doing(Doing::Working), None);
+        .told(&claimed, Reported::Doing(Doing::Working), 1, None);
     assert!(matches!(
         refused,
         Err(HubError::Doing(DoingError::NotOwnDoor))
@@ -206,7 +213,7 @@ fn a_report_counts_only_through_its_repo_s_own_door_and_while_its_run_runs() {
     let a = utsikt.proven("a");
     utsikt.hub.arrive(&a).unwrap();
     let unfit = Reported::Doing(waiting("Allow\nBash?"));
-    let refused = utsikt.hub.told(&a, unfit, None);
+    let refused = utsikt.hub.told(&a, unfit, 1, None);
     assert!(matches!(
         refused,
         Err(HubError::Doing(DoingError::Unprintable(_)))
@@ -242,22 +249,65 @@ fn missed_reports_are_a_problem_until_the_session_ends() {
         })
     };
     let working = || Reported::Doing(Doing::Working);
-    utsikt.hub.told(&a, working(), missed(3, "14:02")).unwrap();
     let problem = |utsikt: &Sandboxed| utsikt.view().problem.clone();
+    // The first report that comes: what the session counted.
+    utsikt
+        .hub
+        .told(&a, working(), 4, missed(3, "14:02"))
+        .unwrap();
     let three = "utsikt: 3 reports missed since 14:02";
     assert_eq!(problem(&utsikt).as_deref(), Some(three));
-    utsikt.told(&a, working());
+    utsikt
+        .hub
+        .told(&a, working(), 5, missed(3, "14:02"))
+        .unwrap();
     assert_eq!(problem(&utsikt).as_deref(), Some(three), "until it ends");
-    utsikt.hub.told(&a, working(), missed(1, "14:05")).unwrap();
+    // 6 came, but its reply was lost: the session counts it, the daemon doesn't.
+    utsikt
+        .hub
+        .told(&a, working(), 6, missed(3, "14:02"))
+        .unwrap();
+    utsikt
+        .hub
+        .told(&a, working(), 7, missed(4, "14:02"))
+        .unwrap();
+    assert_eq!(
+        problem(&utsikt).as_deref(),
+        Some(three),
+        "nothing counted twice"
+    );
+    utsikt
+        .hub
+        .told(&a, working(), 7, missed(4, "14:02"))
+        .unwrap();
+    assert_eq!(
+        problem(&utsikt).as_deref(),
+        Some(three),
+        "nor a report sent twice"
+    );
+    // 8 never came.
+    utsikt
+        .hub
+        .told(&a, working(), 9, missed(5, "14:02"))
+        .unwrap();
     let four = "utsikt: 4 reports missed since 14:02";
     assert_eq!(problem(&utsikt).as_deref(), Some(four));
 
     let b = utsikt.proven("b");
     utsikt.hub.arrive(&b).unwrap();
-    utsikt.hub.told(&b, working(), missed(1, "14:07")).unwrap();
+    utsikt.hub.told(&b, working(), 1, None).unwrap();
+    assert_eq!(problem(&utsikt).as_deref(), Some(four));
+    utsikt.tick(60 * 7);
+    utsikt
+        .hub
+        .told(&b, working(), 3, missed(1, "14:07"))
+        .unwrap();
     let both = format!("{four}\nutsikt: 1 report missed since 14:07");
     assert_eq!(problem(&utsikt), Some(both));
-    utsikt.told(&a, Reported::Ended);
+    utsikt
+        .hub
+        .told(&a, Reported::Ended, 10, missed(5, "14:02"))
+        .unwrap();
     let one = "utsikt: 1 report missed since 14:07";
     assert_eq!(problem(&utsikt).as_deref(), Some(one));
 }
@@ -286,7 +336,8 @@ fn a_report_is_never_stored() {
     let a = hub.admit(&Door::Of(name("utsikt")), claim).unwrap();
     hub.arrive(&a).unwrap();
     let facts = log.read().unwrap().len();
-    hub.told(&a, Reported::Doing(Doing::Working), None).unwrap();
-    hub.told(&a, Reported::Ended, None).unwrap();
+    hub.told(&a, Reported::Doing(Doing::Working), 1, None)
+        .unwrap();
+    hub.told(&a, Reported::Ended, 2, None).unwrap();
     assert_eq!(log.read().unwrap().len(), facts);
 }
