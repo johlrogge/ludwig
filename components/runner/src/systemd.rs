@@ -353,7 +353,35 @@ fn claude(conversation: Conversation, kickoff: bool, sandbox: &str) -> Vec<Strin
         }
     };
     let args = args.into_iter().map(str::to_owned);
-    args.chain([format!("{prompt} {sandbox}")]).collect()
+    let hooks = ["--settings".to_owned(), hooks()];
+    args.chain(hooks)
+        .chain([format!("{prompt} {sandbox}")])
+        .collect()
+}
+
+/// The events whose hooks tell Ludwig what a session in a sandbox does: Claude Code outside
+/// can't see into it. Never one that allows or denies, such as PreToolUse or
+/// PermissionRequest: Ludwig is never in that path.
+const HOOKED: [&str; 6] = [
+    "SessionStart",
+    "UserPromptSubmit",
+    "PostToolUse",
+    "Notification",
+    "Stop",
+    "SessionEnd",
+];
+
+/// Claude Code's settings on the command line, with nothing but the hooks, which come on
+/// top of the repo's own: no file of the repo or of the sandbox's home changes.
+fn hooks() -> String {
+    let hook = serde_json::json!([{
+        "hooks": [{"type": "command", "command": "ludwig hook", "timeout": 5}]
+    }]);
+    let hooks: serde_json::Map<_, _> = HOOKED
+        .iter()
+        .map(|event| ((*event).to_owned(), hook.clone()))
+        .collect();
+    serde_json::json!({ "hooks": hooks }).to_string()
 }
 
 /// What ran in the background ended with the session before this one.
@@ -507,12 +535,38 @@ mod tests {
     }
 
     #[test]
+    fn a_session_gets_only_hooks_that_report_and_no_other_settings() {
+        for conversation in [Conversation::New, Conversation::Latest] {
+            let args = claude(conversation, false, "In a box.");
+            let at = args.iter().position(|arg| arg == "--settings").unwrap();
+            assert_eq!(args[at + 1], hooks());
+        }
+        let settings: serde_json::Value = serde_json::from_str(&hooks()).unwrap();
+        let settings = settings.as_object().unwrap();
+        assert_eq!(settings.keys().collect::<Vec<_>>(), ["hooks"]);
+        let events = settings["hooks"].as_object().unwrap();
+        let mut expected = HOOKED.to_vec();
+        expected.sort_unstable();
+        assert_eq!(events.keys().collect::<Vec<_>>(), expected);
+        for never in ["PreToolUse", "PermissionRequest"] {
+            assert!(!events.contains_key(never), "{never}");
+        }
+        for (event, matchers) in events {
+            let expected = serde_json::json!([{
+                "hooks": [{"type": "command", "command": "ludwig hook", "timeout": 5}]
+            }]);
+            assert_eq!(*matchers, expected, "{event}");
+        }
+    }
+
+    #[test]
     fn every_conversation_gets_a_prompt() {
         for kickoff in [false, true] {
             let args = claude(Conversation::New, kickoff, "In a box.");
-            let [_, _, _, prompt] = &args[..] else {
+            let [_, _, _, settings, _, prompt] = &args[..] else {
                 panic!("{args:?}");
             };
+            assert_eq!(settings, "--settings");
             for part in ["CLAUDE.md", "ludwig inbox --open", "ludwig say"] {
                 assert!(prompt.contains(part), "{part}");
             }
@@ -520,10 +574,16 @@ mod tests {
             assert_eq!(prompt.contains("KICKOFF.md"), kickoff);
         }
         let args = claude(Conversation::Latest, true, "In a box.");
-        let start = ["claude", "--permission-mode", "auto", "--continue"];
-        assert_eq!(args[..4], start);
-        assert!(args[4].contains("ludwig inbox --open") && args.len() == 5);
-        assert!(args[4].ends_with(" In a box."));
+        let start = [
+            "claude",
+            "--permission-mode",
+            "auto",
+            "--continue",
+            "--settings",
+        ];
+        assert_eq!(args[..5], start);
+        assert!(args[6].contains("ludwig inbox --open") && args.len() == 7);
+        assert!(args[6].ends_with(" In a box."));
     }
 
     #[test]

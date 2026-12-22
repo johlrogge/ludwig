@@ -314,6 +314,14 @@ fn work(checks: &mut Checks) {
         "devenv shell",
         "devenv shell -- sh -c 'test -n \"$DEVENV_ROOT\"'",
     );
+    // As Claude Code runs a hook: in the shell, with its input on stdin. It always exits 0,
+    // and says on stderr when the report didn't get through.
+    checks.works(
+        "a report from a hook, through its own socket, from devenv shell",
+        r#"printf '%s' '{"session_id":"probe-hook","hook_event_name":"Stop"}' >.git/hook.json \
+           && devenv shell -- sh -c 'ludwig hook <.git/hook.json 2>.git/hooked' \
+           && test ! -s .git/hooked"#,
+    );
     checks.works(
         "a commit",
         "echo more >> file && git -c user.name=n -c user.email=n@example.com commit -qam more",
