@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::Deserialize;
 use time::OffsetDateTime;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{Semaphore, mpsc};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc};
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 use tokio_rustls::server::TlsStream;
@@ -39,6 +39,8 @@ pub struct Lan {
     pub url: String,
     /// What the door serves, to renew while it runs.
     pub certificate: tls::Certificate,
+    /// What the operator must know of from the start, if anything.
+    pub notice: Option<String>,
 }
 
 /// The network door, if `page.json` asks for one, with its certificates from `tls_dir`.
@@ -75,6 +77,13 @@ pub async fn open(settings: &Path, tls_dir: &Path) -> Result<Option<Lan>, String
             fingerprint: tls.fingerprint.to_string(),
         },
         url,
+        notice: tls.replaced.then(|| {
+            format!(
+                "Ludwig made a new certificate authority; install the new ca.crt on each phone \
+                 (fingerprint {})",
+                tls.fingerprint
+            )
+        }),
         certificate: tls.certificate,
     }))
 }
@@ -130,7 +139,7 @@ impl TlsListener {
     fn new(tcp: TcpListener, acceptor: TlsAcceptor, handshakes: usize) -> Self {
         let address = tcp.local_addr().expect("a bound listener has an address");
         let (done, ready) = mpsc::channel(16);
-        let handshakes = Arc::new(Semaphore::new(handshakes));
+        let gate = Gate::new(handshakes);
         let accepting = tokio::spawn(async move {
             loop {
                 let (stream, from) = match tcp.accept().await {
@@ -141,8 +150,7 @@ impl TlsListener {
                         continue;
                     }
                 };
-                // Dropped, which closes it.
-                let Ok(turn) = handshakes.clone().try_acquire_owned() else {
+                let Some((stream, turn)) = gate.let_in(stream) else {
                     continue;
                 };
                 let (acceptor, done) = (acceptor.clone(), done.clone());
@@ -160,6 +168,22 @@ impl TlsListener {
             ready,
             accepting,
         }
+    }
+}
+
+/// How many handshakes may go on at once.
+struct Gate(Arc<Semaphore>);
+
+impl Gate {
+    fn new(handshakes: usize) -> Self {
+        Self(Arc::new(Semaphore::new(handshakes)))
+    }
+
+    /// The connection with its turn, which ends when the turn is dropped; or none, and the
+    /// connection is dropped, which closes it.
+    fn let_in<S>(&self, stream: S) -> Option<(S, OwnedSemaphorePermit)> {
+        let turn = self.0.clone().try_acquire_owned().ok()?;
+        Some((stream, turn))
     }
 }
 
@@ -199,40 +223,24 @@ mod tests {
 
     #[tokio::test]
     async fn handshakes_past_the_limit_are_closed_at_once() {
-        use tokio::io::AsyncReadExt;
-        let dir = tempfile::tempdir().unwrap();
-        let tls = tls::load_or_make(dir.path(), &["test.local".into()]).unwrap();
-        let tcp = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let acceptor = TlsAcceptor::from(Arc::new(tls.config));
-        let listener = TlsListener::new(tcp, acceptor, 2);
-        let address = listener.address;
-        let mut silent = Vec::new();
+        use tokio::io::{AsyncReadExt, duplex};
+        let gate = Gate::new(2);
+        let mut devices = Vec::new();
+        let mut shaking = Vec::new();
         for _ in 0..2 {
-            silent.push(TcpStream::connect(address).await.unwrap());
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (device, server) = duplex(64);
+            devices.push(device);
+            shaking.push(gate.let_in(server).expect("a turn"));
         }
-        /// What a read gives within the time, or `None` if it still waits.
-        async fn read(stream: &mut TcpStream, ms: u64) -> Option<io::Result<usize>> {
-            let mut buffer = [0; 8];
-            let read = stream.read(&mut buffer);
-            tokio::time::timeout(Duration::from_millis(ms), read)
-                .await
-                .ok()
-        }
-        let mut excess = TcpStream::connect(address).await.unwrap();
-        let closed = read(&mut excess, 2000).await;
-        assert!(matches!(closed, Some(Ok(0) | Err(_))), "closed at once");
-        for stream in &mut silent {
-            assert!(read(stream, 200).await.is_none(), "still in its handshake");
-        }
-        // A handshake that is given up makes room for the next one.
-        silent.clear();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        let mut next = TcpStream::connect(address).await.unwrap();
-        assert!(
-            read(&mut next, 300).await.is_none(),
-            "taken: in its handshake"
-        );
+        let (mut excess, server) = duplex(64);
+        assert!(gate.let_in(server).is_none());
+        assert_eq!(excess.read(&mut [0; 8]).await.unwrap(), 0, "closed at once");
+        // A handshake that ends, however, makes room for the next one.
+        drop(shaking.pop());
+        let (_device, server) = duplex(64);
+        let _next = gate.let_in(server).expect("the freed turn");
+        let (_device, server) = duplex(64);
+        assert!(gate.let_in(server).is_none());
     }
 
     #[test]

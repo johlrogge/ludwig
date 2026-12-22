@@ -78,6 +78,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         problems.push(problem);
         None
     });
+    problems.extend(lan.as_ref().and_then(|lan| lan.notice.clone()));
     let watch = Watch::new(ClaudeCode::find(&path), repo_in);
     // Only the directories on the operator's list are read, never one that a session names.
     let hub = Hub::open(
@@ -137,7 +138,8 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         webs.push(tokio::spawn(
             web.with_graceful_shutdown(stopped()).into_future(),
         ));
-        looks.push(tokio::spawn(keep_certificate(hub.clone(), lan.certificate)));
+        let keeping = keep_certificate(hub.clone(), lan.certificate);
+        looks.push(tokio::spawn(watched_over(hub.clone(), keeping)));
     }
 
     println!("Ludwig is at http://127.0.0.1:{port}/");
@@ -237,11 +239,29 @@ async fn keep_certificate(hub: Hub, certificate: tls::Certificate) {
         ticks.tick().await;
         let certificate = certificate.clone();
         let renewing = move || lan::renew(&certificate, time::OffsetDateTime::now_utc());
-        match tokio::task::spawn_blocking(renewing).await {
-            Ok(problem) => hub.network_has(problem),
-            Err(_) => return,
+        // A panic here ends this, which `watched_over` tells.
+        let problem = tokio::task::spawn_blocking(renewing).await;
+        hub.network_has(problem.expect("renewing the certificate panicked"));
+    }
+}
+
+/// Runs what keeps the network door's certificate, which never ends by itself: if it ends,
+/// or panics, the page says so. Ending this ends it.
+async fn watched_over(hub: Hub, keeping: impl Future<Output = ()> + Send + 'static) {
+    struct Aborted(JoinHandle<()>);
+    impl Drop for Aborted {
+        fn drop(&mut self) {
+            self.0.abort();
         }
     }
+    let mut keeping = Aborted(tokio::spawn(keeping));
+    let how = match (&mut keeping.0).await {
+        Err(e) if e.is_panic() => "failed",
+        _ => "ended",
+    };
+    hub.network_has(Some(format!(
+        "what renews the network door's certificate {how}; restart Ludwig to start it again"
+    )));
 }
 
 /// Only while somebody has the page open: nothing else needs it.
@@ -751,6 +771,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(problem(&hub), None);
+    }
+
+    #[tokio::test]
+    async fn the_page_says_when_the_certificate_is_no_longer_kept() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
+            MemoryFiles::default(),
+            vec![],
+        )
+        .unwrap();
+        let problem = |hub: &Hub| hub.subscribe().unwrap().borrow().problem.clone();
+        watched_over(hub.clone(), async { panic!("disk") }).await;
+        assert!(
+            problem(&hub)
+                .unwrap()
+                .contains("certificate failed; restart Ludwig")
+        );
+        watched_over(hub.clone(), async {}).await;
+        assert!(problem(&hub).unwrap().contains("certificate ended"));
+
+        // Ending the watch ends what it watches.
+        let (alive, gone) = oneshot::channel::<()>();
+        let watching = tokio::spawn(watched_over(hub.clone(), async move {
+            let _alive = alive;
+            std::future::pending::<()>().await;
+        }));
+        tokio::task::yield_now().await;
+        watching.abort();
+        assert!(gone.await.is_err(), "dropped with it");
     }
 
     #[tokio::test]
