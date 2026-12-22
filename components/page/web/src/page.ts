@@ -6,6 +6,7 @@ import type {
   Card,
   Color,
   Deck,
+  Device,
   Doing,
   FileLink,
   HeldUp,
@@ -33,8 +34,11 @@ import {
   isOpened,
   type Outgoing,
   outgoingRequest,
+  type Pairing,
   type Progress,
   requestFor,
+  revokeRequest,
+  revokingOf,
   type RunAct,
   runRequest,
   type RunWork,
@@ -129,6 +133,7 @@ export function page(state: State): Screen {
           waiting(state, state.view),
           write(state.outgoing, state.view),
           ...repos(state, state.view),
+          ...devices(state, state.view),
           ...later(state, state.view),
           sessions(state, state.view),
           messages(state, state.view),
@@ -735,6 +740,125 @@ function stopButtons(
 function runLabel(act: RunAct, work: RunWork): string {
   const { label, busy } = RUN_ACTS[act];
   return isBusy(work) && work.attempt?.act === act ? busy : label;
+}
+
+const INSTALL = [
+  "On an iPhone: send it the file, by AirDrop or mail, and open it; install it under " +
+  "Settings, General, VPN & Device Management, then turn it on under Settings, General, " +
+  "About, Certificate Trust Settings.",
+  "On Android: Settings, Security, Encryption & credentials, Install a certificate, " +
+  "CA certificate, and pick the file.",
+];
+
+/** Devices that may use the page over the network; they are paired from this computer. */
+function devices(state: State, { devices }: Data): View<Action>[] {
+  const here = state.door === "local";
+  return !here && devices.length === 0 ? [] : [
+    h(
+      "section",
+      { key: "devices", class: "devices", "aria-labelledby": "devices" },
+      h("h2", { id: "devices" }, "Devices"),
+      here ? pairing(state.pairing) : null,
+      state.door === "lan"
+        ? h(
+          "p",
+          { class: "note" },
+          "Pair another device on the page on Ludwig's own computer.",
+        )
+        : null,
+      devices.length === 0
+        ? h("p", { class: "note" }, "No device is paired.")
+        : h("ul", {}, devices.map((device) => deviceOf(state, device))),
+    ),
+  ];
+}
+
+function pairing(pairing: Pairing): View<Action>[] {
+  const ask = (label: string) =>
+    h("button", {
+      key: "pair",
+      type: "button",
+      disabled: pairing.state === "asking",
+      on: { click: { type: "pairDevice" } },
+    }, pairing.state === "asking" ? "Asking…" : label);
+  switch (pairing.state) {
+    case "closed":
+    case "asking":
+      return [h("div", { class: "acts" }, ask("Pair a device"))];
+    case "failed":
+      return [
+        h("p", { class: "error", role: "alert" }, pairing.error),
+        h("div", { class: "acts" }, ask("Pair a device")),
+      ];
+    case "shown": {
+      const { code, url, fingerprint } = pairing.invite;
+      return [
+        h(
+          "div",
+          { class: "pairing", role: "group", "aria-label": "Pair a device" },
+          h(
+            "p",
+            {},
+            "On the device, open ",
+            h("span", { class: "command" }, url),
+          ),
+          h(
+            "p",
+            {},
+            "or open its pairing page and type ",
+            h("code", { class: "code" }, code),
+            ". The code works once, for 5 minutes.",
+          ),
+          h(
+            "p",
+            {},
+            "First, once for each device, install ",
+            h("a", { href: "/ca.crt" }, "Ludwig's certificate authority"),
+            ". Check that the device shows this SHA-256 fingerprint: ",
+            h("span", { class: "fingerprint" }, fingerprint),
+          ),
+          INSTALL.map((line) => h("p", { class: "note" }, line)),
+        ),
+        h(
+          "div",
+          { class: "acts" },
+          ask("New code"),
+          h("button", {
+            key: "done",
+            type: "button",
+            on: { click: { type: "closePairing" } },
+          }, "Done"),
+        ),
+      ];
+    }
+  }
+}
+
+function deviceOf(state: State, { id, name, pairedAt }: Device): View<Action> {
+  const attempt = revokingOf(state, id);
+  const nameId = `device-${id}`;
+  return h(
+    "li",
+    { key: id },
+    h(
+      "p",
+      { class: "byline" },
+      h("span", { id: nameId, class: "session" }, name),
+      " ",
+      h("span", { class: "at" }, `paired ${pairedAt}`),
+    ),
+    h(
+      "div",
+      { class: "acts" },
+      h("button", {
+        type: "button",
+        "aria-describedby": nameId,
+        disabled: revokeRequest(state, id) === null,
+        on: { click: { type: "revoke", device: id } },
+      }, progressOr("Revoke", attempt)),
+    ),
+    failure({ attempt }),
+  );
 }
 
 function later(state: State, { later }: Data): View<Action>[] {

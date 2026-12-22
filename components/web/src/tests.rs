@@ -723,7 +723,10 @@ async fn nothing_but_pairing_without_a_paired_device() {
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     assert!(String::from_utf8_lossy(&body).contains("url=/pair"));
 
-    for public in ["/style.css", "/app.js", "/view.js"] {
+    let response = on_lan(&hub, lan_get("/pair"), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
+    for public in PAIRING_ASSETS {
         let response = on_lan(&hub, lan_get(public), "").await;
         assert_eq!(response.status(), StatusCode::OK, "{public}");
     }

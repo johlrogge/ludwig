@@ -1,13 +1,16 @@
 // The page's state: the daemon's latest view as it came, plus the page's own UI state.
 
 import type {
+  Door,
   Item,
   LaterRequest,
   Managed,
   Message,
   MessageRequest,
+  PairingResponse,
   ReadRequest,
   ReplyRequest,
+  RevokeRequest,
   Run,
   Stage,
   StartRequest,
@@ -48,7 +51,19 @@ export interface State {
   readonly version: string;
   /** Whether the daemon serves another page, which is being loaded in place of this one. */
   readonly outdated: boolean;
+  /** Which door the page came through, once the daemon has said. */
+  readonly door: Door | null;
+  /** Pairing a device, on this computer's page. */
+  readonly pairing: Pairing;
+  /** Devices being revoked, by id, until the view no longer lists them. */
+  readonly revoking: ReadonlyMap<number, Progress>;
 }
+
+/** A pairing code, from asking for one until the operator closes it. */
+export type Pairing =
+  | { readonly state: "closed" | "asking" }
+  | { readonly state: "shown"; readonly invite: PairingResponse }
+  | { readonly state: "failed"; readonly error: string };
 
 /** What was typed, kept across a reload. */
 export interface Drafts {
@@ -136,7 +151,8 @@ export type Request =
   | { readonly path: "/messages"; readonly body: MessageRequest }
   | { readonly path: "/start"; readonly body: StartRequest }
   | { readonly path: "/stop"; readonly body: StopRequest }
-  | { readonly path: "/work"; readonly body: WorkRequest };
+  | { readonly path: "/work"; readonly body: WorkRequest }
+  | { readonly path: "/revoke"; readonly body: RevokeRequest };
 
 /** A managed repo. */
 export interface RepoSubject {
@@ -152,8 +168,13 @@ export interface CardSubject {
 /** What waits for a view to show its result. */
 export type Expected = RepoSubject | CardSubject;
 
-/** What a request is about: an open item, the outgoing message, a repo or a card. */
-export type Subject = number | "outgoing" | Expected;
+/** A paired device. */
+export interface DeviceSubject {
+  readonly device: number;
+}
+
+/** What a request is about: an open item, the outgoing message, a repo, a card or a device. */
+export type Subject = number | "outgoing" | Expected | DeviceSubject;
 
 export type Action =
   | { readonly type: "view"; readonly view: View }
@@ -199,7 +220,17 @@ export type Action =
     readonly type: "fileLoaded";
     readonly url: string;
     readonly content: Exclude<FileContent, { state: "loading" }>;
-  };
+  }
+  /** Which door the page came through. */
+  | { readonly type: "door"; readonly door: Door }
+  /** Asks for a code that pairs a device. */
+  | { readonly type: "pairDevice" }
+  | {
+    readonly type: "pairing";
+    readonly pairing: Extract<Pairing, { state: "shown" | "failed" }>;
+  }
+  | { readonly type: "closePairing" }
+  | { readonly type: "revoke"; readonly device: number };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
@@ -214,7 +245,9 @@ export type Effect =
   /** Gives "fileLoaded". */
   | { readonly type: "load"; readonly url: string }
   /** Loads the page again, with what was typed. */
-  | { readonly type: "reload"; readonly drafts: Drafts };
+  | { readonly type: "reload"; readonly drafts: Drafts }
+  /** Gives "pairing". */
+  | { readonly type: "pair" };
 
 const UNTOUCHED: Work = { text: "", attempt: null, typed: null };
 
@@ -249,6 +282,9 @@ export function initWith(
       files: new Map(),
       version,
       outdated: false,
+      door: null,
+      pairing: { state: "closed" },
+      revoking: new Map(),
     },
     effects: [{ type: "connect", delayMs: 0 }],
   };
@@ -395,6 +431,7 @@ export function runRequest(
 
 export function subjectOf({ body }: Request): Subject {
   if ("item" in body) return body.item;
+  if ("device" in body) return { device: body.device };
   if ("issue" in body) return { repo: body.repo, issue: body.issue };
   return "repo" in body ? { repo: body.repo } : "outgoing";
 }
@@ -460,6 +497,7 @@ export function update(state: State, action: Action): Step<State, Effect> {
         closed: [...state.closed, ...closedBy(state, action.view)],
         runs: runsIn(state, action.view),
         handing: handingIn(state, action.view),
+        revoking: revokingIn(state, action.view),
       });
     case "disconnected":
       return {
@@ -560,7 +598,40 @@ export function update(state: State, action: Action): Step<State, Effect> {
     }
     case "overdue":
       return still(overdue(state, action.item, action.attempt));
+    case "door":
+      return still({ ...state, door: action.door });
+    case "pairDevice":
+      if (state.door !== "local" || state.pairing.state === "asking") {
+        return still(state);
+      }
+      return {
+        state: { ...state, pairing: { state: "asking" } },
+        effects: [{ type: "pair" }],
+      };
+    case "pairing":
+      // Closed while it was asked for: the code dies unseen in 5 minutes.
+      if (state.pairing.state !== "asking") return still(state);
+      return still({ ...state, pairing: action.pairing });
+    case "closePairing":
+      return still({ ...state, pairing: { state: "closed" } });
+    case "revoke": {
+      const { device } = action;
+      const request = revokeRequest(state, device);
+      if (request === null) return still(state);
+      return {
+        state: withRevoking(state, device, { phase: "sending" }),
+        effects: [{ type: "send", request }],
+      };
+    }
     case "sent":
+      if (typeof action.item === "object" && "device" in action.item) {
+        const { device } = action.item;
+        return still(
+          state.revoking.has(device)
+            ? withRevoking(state, device, { phase: "sent" })
+            : state,
+        );
+      }
       if (typeof action.item === "object") {
         return "issue" in action.item
           ? handed(state, action.item)
@@ -576,6 +647,15 @@ export function update(state: State, action: Action): Step<State, Effect> {
         ),
       });
     case "failed":
+      if (typeof action.item === "object" && "device" in action.item) {
+        const { device } = action.item;
+        const { error } = action;
+        return still(
+          state.revoking.has(device)
+            ? withRevoking(state, device, { phase: "failed", error })
+            : state,
+        );
+      }
       if (typeof action.item === "object") {
         const { item, error } = action;
         return still(
@@ -613,6 +693,29 @@ export function update(state: State, action: Action): Step<State, Effect> {
 
 function still(state: State): Step<State, Effect> {
   return { state, effects: [] };
+}
+
+/** The revoking of a device, or null when there is none. */
+export function revokingOf(state: State, device: number): Progress | null {
+  return state.revoking.get(device) ?? null;
+}
+
+/** The request to revoke a device that the view lists, or null if it is under way. */
+export function revokeRequest(state: State, device: number): Request | null {
+  const listed = state.view?.devices.some(({ id }) => id === device) ?? false;
+  return !listed || isBusy({ attempt: revokingOf(state, device) })
+    ? null
+    : { path: "/revoke", body: { device } };
+}
+
+function withRevoking(state: State, device: number, progress: Progress): State {
+  return { ...state, revoking: new Map(state.revoking).set(device, progress) };
+}
+
+/** A device the next view no longer lists is revoked: that is over, however it went. */
+function revokingIn(state: State, next: View): State["revoking"] {
+  const listed = new Set(next.devices.map(({ id }) => id));
+  return new Map([...state.revoking].filter(([device]) => listed.has(device)));
 }
 
 /** How a text file is shown; closed and not loaded unless it was opened. */

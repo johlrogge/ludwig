@@ -28,6 +28,7 @@ start({ init: initWith(version, saved(store)), update, view: page }, {
       save(store, drafts);
       location.reload();
     },
+    unpaired: () => location.assign("/pair"),
   }),
   // Not requestAnimationFrame: it stops in a background tab, where the title has to
   // keep showing how much is waiting.

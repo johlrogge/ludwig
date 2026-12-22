@@ -82,6 +82,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     "Waiting for you",
     "Write to a repo",
     "Repos",
+    "Devices",
     "Later",
     "Sessions",
     "Messages",
@@ -117,6 +118,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Not isolated: it can reach your files, your keys and this page. To isolate it, stop it and start it again.",
       "Not on the list of repos any more, so it can't be started.",
     ],
+    ["Phone paired 21 Dec 12:12"],
     ["mdma (not verified) 21 Dec 12:04", "Which port?"],
     [
       "ludwig 21 Dec 12:11",
@@ -1393,4 +1395,63 @@ Deno.test("what a card waits for and holds up is text, and a cycle is marked", (
   const work = card.all("button")[0]!;
   assert.equal(work.text, "Work on this", "it can be handed");
   assert.ok(!isDisabled(work));
+});
+
+Deno.test("a device is paired on this computer, and revoked from either door", () => {
+  const { root, effects, dispatch } = open(arrived(), {
+    type: "door",
+    door: "local",
+  });
+  const devices = () => section(root, "devices");
+  button(devices(), "Pair a device").fire("click");
+  assert.deepEqual(effects.at(-1), { type: "pair" });
+  assert.ok(isDisabled(button(devices(), "Asking…")));
+  const invite = {
+    code: "AAAQEAYE",
+    url: "https://host.local:5840/pair#AAAQEAYE",
+    fingerprint: "AB:CD",
+  };
+  dispatch({ type: "pairing", pairing: { state: "shown", invite } });
+  const shown = devices().text;
+  for (const part of Object.values(invite)) assert.ok(shown.includes(part));
+  const link = devices().all("a")[0]!;
+  assert.equal(link.getAttribute("href"), "/ca.crt");
+  assert.match(shown, /iPhone.*Android/);
+  button(devices(), "Done").fire("click");
+  assert.ok(!devices().text.includes(invite.code));
+
+  button(devices(), "Pair a device").fire("click");
+  dispatch({
+    type: "pairing",
+    pairing: { state: "failed", error: "the page is not on the network" },
+  });
+  assert.match(devices().text, /the page is not on the network/);
+
+  button(devices(), "Revoke").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: { path: "/revoke", body: { device: 2 } },
+  });
+  assert.ok(isDisabled(button(devices(), "Sending…")));
+  dispatch({ type: "failed", item: { device: 2 }, error: "Disk full" });
+  assert.match(devices().text, /Disk full/);
+  button(devices(), "Revoke").fire("click");
+  dispatch({ type: "sent", item: { device: 2 } });
+  dispatch(arrived({ ...sample, devices: [] }));
+  assert.match(devices().text, /No device is paired\./);
+});
+
+Deno.test("pairing starts only on this computer's page", () => {
+  const { root, dispatch } = open(arrived(), { type: "pairDevice" });
+  const devices = () => section(root, "devices");
+  assert.equal(
+    devices().all("button").map(({ text }) => text).join(),
+    "Revoke",
+  );
+  dispatch({ type: "door", door: "lan" });
+  dispatch({ type: "pairDevice" });
+  assert.match(devices().text, /on Ludwig's own computer/);
+  assert.ok(!devices().text.includes("Pair a device"));
+  dispatch(arrived({ ...sample, devices: [] }));
+  assert.equal(section(root, "devices"), undefined);
 });

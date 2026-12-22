@@ -6,8 +6,27 @@
 //                version (the `ludwig-version` meta of index.html) reloads for. Then `event: view`, `data: <View as JSON>`: one on
 //                connect, then one after every change.
 //                503 while the daemon shuts down.
+//                Between the two, `event: door`, `data: local` or `data: lan`: which door
+//                the page came through.
 // GET  /files/…  an attached file, at the `url` of its FileLink. Always text/plain or
 //                a picture, never something the browser runs.
+// GET  /ca.crt   on this computer only: the certificate authority that a device installs
+//                to trust the network door, as application/x-x509-ca-cert. 404 if the page
+//                isn't on the network; 403 on the network door.
+//
+// Two doors serve the page. On this computer, http://127.0.0.1:<port>/, there is no login.
+// On the network, https://<host>.local:<port>/, only when Ludwig's settings have a
+// page.json, every request but those of the pairing page needs the cookie of a paired
+// device, or gets 401; a browser that asks for a page there gets one that sends it to
+// /pair. Writes there need the Origin https://<that host>.
+// GET  /pair     the pairing page, pair.html, on the network door; it reads the code from
+//                the URL's fragment, `#<code>`. It and the files it loads need no cookie.
+// POST /pair     PairRequest, on the network door: 204 with the device's cookie, which every
+//                later answer renews. 400 for a wrong code or a bad name, 410 when the code
+//                has expired, was used, or was tried 5 times wrongly.
+// POST /pairing  `{}`, on this computer only: a new code for one device, for 5 minutes, as
+//                PairingResponse (200); the code before it is dead. 409 if the page isn't
+//                on the network; 403 on the network door.
 //
 // The rest take JSON and answer 204 when recorded; otherwise 400, 403, 404, 409 (the
 // item is already closed) or 500 (the log could not be written), with ErrorResponse
@@ -27,6 +46,8 @@
 // POST /stop     StopRequest: ends everything in a run. 404 for a repo that isn't managed,
 //                409 if that run doesn't run any more; another one is left alone. Answers
 //                once the stop is under way; the view shows when it is done.
+// POST /revoke   RevokeRequest: the device may no longer use the page; its open event
+//                streams end. 404 for a device that isn't paired.
 // POST /work     WorkRequest: hands an open issue to its repo: a message from the operator,
 //                "work on #N (title)", and the repo's session is started unless one runs.
 //                For a waiting issue the message goes on "; it waits for " and what isn't
@@ -63,6 +84,40 @@ export interface View {
   readonly problem: string | null;
   /** The most memory all sessions may use together, ready to show. */
   readonly sharedLimit: string;
+  /** The devices that may use the page over the network, oldest first. */
+  readonly devices: readonly Device[];
+}
+
+/** A device that is paired. Never its key, nor a pairing code. */
+export interface Device {
+  readonly id: number;
+  /** What the operator called it when pairing it. */
+  readonly name: string;
+  /** When it was paired, ready to show. */
+  readonly pairedAt: string;
+}
+
+/** Which door the page came through: this computer's, or the network's. */
+export type Door = "local" | "lan";
+
+export interface PairingResponse {
+  /** 8 characters, A–Z and 2–7, to type on the device. */
+  readonly code: string;
+  /** The pairing page with the code in it, to open on the device. */
+  readonly url: string;
+  /** The SHA-256 of the certificate authority, as the device shows it when installing. */
+  readonly fingerprint: string;
+}
+
+export interface PairRequest {
+  /** As typed: case and spaces don't matter. */
+  readonly code: string;
+  /** One line of 1 to 60 characters. */
+  readonly name: string;
+}
+
+export interface RevokeRequest {
+  readonly device: number;
 }
 
 /**

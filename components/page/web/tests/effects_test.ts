@@ -41,6 +41,7 @@ function sending(
     openEvents: unused,
     later,
     reload: unused,
+    unpaired: unused,
   };
   return new Promise((resolve) =>
     runner(browser)({ type: "send", request }, resolve)
@@ -130,6 +131,7 @@ Deno.test("an accepted act that is expected to show is overdue after its delay",
     openEvents: unused,
     later: (run, delayMs) => timers.push({ run, delayMs }),
     reload: unused,
+    unpaired: unused,
   })(
     { type: "expect", item: { repo: "utsikt" }, attempt, delayMs: 500 },
     (action) => actions.push(action),
@@ -144,35 +146,120 @@ Deno.test("an accepted act that is expected to show is overdue after its delay",
   }]);
 });
 
-Deno.test("the event stream gives the page's version and views, and tells when it drops", () => {
+Deno.test("the event stream gives the page's version, door and views, and tells when it drops", async () => {
   const listeners = new Map<string, (event: MessageEvent<string>) => void>();
   const stream = {
     readyState: 0,
     addEventListener: (type, listener) => void listeners.set(type, listener),
   } satisfies EventStream;
   const actions: Action[] = [];
+  const asked: string[] = [];
+  let unpaired = 0;
   runner({
-    fetch: unused,
+    fetch: (url, init) => {
+      asked.push(`${init.method} ${url}`);
+      return Promise.resolve(new Response(null, { status: 200 }));
+    },
     openEvents: (url) => {
       assert.equal(url, "/events");
       return stream;
     },
     later: (run) => run(),
     reload: unused,
+    unpaired: () => void unpaired++,
   })({ type: "connect", delayMs: 0 }, (action) => actions.push(action));
 
   const event = (data: string) => new MessageEvent("view", { data });
   listeners.get("page")!(event("0123abcd"));
+  listeners.get("door")!(event("lan"));
   listeners.get("view")!(event(JSON.stringify(sample)));
   listeners.get("error")!(event(""));
+  assert.deepEqual(asked, [], "a stream that retries was not refused");
   stream.readyState = 2;
   listeners.get("error")!(event(""));
   assert.deepEqual(actions, [
     { type: "page", version: "0123abcd" },
+    { type: "door", door: "lan" },
     { type: "view", view: sample },
     { type: "disconnected", retrying: true },
     { type: "disconnected", retrying: false },
   ]);
+  await Promise.resolve();
+  assert.deepEqual(asked, ["HEAD /"]);
+  assert.equal(unpaired, 0, "paired, or on this computer");
+});
+
+Deno.test("a device that isn't paired is sent to pairing", async () => {
+  const unauthorized = () =>
+    Promise.resolve(
+      new Response('{"error":"this device is not paired"}', { status: 401 }),
+    );
+  let unpaired = 0;
+  const browser: Browser = {
+    fetch: unauthorized,
+    openEvents: () => ({
+      readyState: 2,
+      addEventListener: (type, listener) => {
+        if (type === "error") listener(new MessageEvent("error"));
+      },
+    }),
+    later: (run) => run(),
+    reload: unused,
+    unpaired: () => void unpaired++,
+  };
+  const actions: Action[] = [];
+  runner(browser)({ type: "connect", delayMs: 0 }, (a) => actions.push(a));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(unpaired, 1);
+  const sent = await new Promise<Action>((resolve) =>
+    runner({ ...browser, later: () => {} })({
+      type: "send",
+      request: REPLY,
+    }, resolve)
+  );
+  assert.deepEqual(sent, failed("this device is not paired"));
+  assert.equal(unpaired, 2);
+});
+
+Deno.test("a pairing code comes back, or why there is none", async () => {
+  const invite = {
+    code: "AAAQEAYE",
+    url: "https://host.local:5840/pair#AAAQEAYE",
+    fingerprint: "AB:CD",
+  };
+  const pairing = (response: Response | null) =>
+    new Promise<Action>((resolve) =>
+      runner({
+        fetch: (url, init) => {
+          assert.equal(url, "/pairing");
+          assert.equal(init.method, "POST");
+          assert.equal(init.body, "{}");
+          return response === null
+            ? Promise.reject(new TypeError("offline"))
+            : Promise.resolve(response);
+        },
+        openEvents: unused,
+        later: () => {},
+        reload: unused,
+        unpaired: unused,
+      })({ type: "pair" }, resolve)
+    );
+  assert.deepEqual(
+    await pairing(new Response(JSON.stringify(invite), { status: 200 })),
+    { type: "pairing", pairing: { state: "shown", invite } },
+  );
+  const notOnTheNetwork = '{"error":"the page is not on the network"}';
+  assert.deepEqual(
+    await pairing(new Response(notOnTheNetwork, { status: 409 })),
+    {
+      type: "pairing",
+      pairing: { state: "failed", error: "the page is not on the network" },
+    },
+  );
+  assert.deepEqual(await pairing(null), {
+    type: "pairing",
+    pairing: { state: "failed", error: "No response from the daemon." },
+  });
 });
 
 /** The action that loading a file gives, when the daemon responds like this. */
@@ -189,6 +276,7 @@ function loading(
     openEvents: unused,
     later,
     reload: unused,
+    unpaired: unused,
   };
   return new Promise((resolve) =>
     runner(browser)({ type: "load", url: "/files/3/0" }, resolve)
@@ -249,6 +337,7 @@ Deno.test("a reload takes the drafts with it", () => {
     openEvents: unused,
     later: unused,
     reload: (drafts) => void reloaded.push(drafts),
+    unpaired: unused,
   })({ type: "reload", drafts }, unused);
   assert.deepEqual(reloaded, [drafts]);
 });
