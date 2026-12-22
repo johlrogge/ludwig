@@ -2,16 +2,20 @@ import assert from "node:assert/strict";
 import type { View } from "../src/api.ts";
 import sample from "./view.json" with { type: "json" };
 
-/** JSON imports widen "question" to string, so kinds and states are checked at run time. */
+/**
+ * JSON imports widen "question" to string, so kinds, states and a deck's session are
+ * checked at run time.
+ */
 type Widened<T> = T extends readonly (infer E)[] ? readonly Widened<E>[]
-  : T extends object
-    ? { [K in keyof T]: K extends "kind" | "state" ? string : Widened<T[K]> }
+  : T extends object ? {
+      [K in keyof T]: K extends "kind" | "state" | "session" ? string
+        : Widened<T[K]>;
+    }
   : T;
 
 Deno.test("the sample view has the shape the page expects", () => {
-  const { waiting, later, history, messages, managed, sessions }: Widened<
-    View
-  > = sample;
+  const { waiting, later, history, messages, managed, sessions, decks }:
+    Widened<View> = sample;
   const items = [...waiting, ...later];
   const files = [...items, ...history, ...messages]
     .flatMap((entry) => entry.files);
@@ -43,6 +47,25 @@ Deno.test("the sample view has the shape the page expects", () => {
       ["unknown", null],
       ["idle", null],
       ["ended", "21 Dec 12:00"],
+    ],
+  );
+  assert.deepEqual(
+    decks.map(({ repo, session, issues }) => [repo, session, issues.state]),
+    [
+      ["ludwig", "runs", "read"],
+      ["utsikt", "runs", "read"],
+      ["mdma", "runs", "none"],
+      ["beacon", "none", "read"],
+      ["kiosk", "unknown", "bad"],
+    ],
+  );
+  const beacon = decks[3]?.issues;
+  assert.deepEqual(
+    beacon && "cards" in beacon ? beacon.cards.map(({ stage }) => stage) : [],
+    [
+      { state: "doing", session: "none" },
+      { state: "handed", message: 10, taken: false },
+      { state: "next" },
     ],
   );
 });

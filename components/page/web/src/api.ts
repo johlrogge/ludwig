@@ -25,6 +25,13 @@
 // POST /stop     StopRequest: ends everything in a run. 404 for a repo that isn't managed,
 //                409 if that run doesn't run any more; another one is left alone. Answers
 //                once the stop is under way; the view shows when it is done.
+// POST /work     WorkRequest: hands an open issue to its repo: a message from the operator,
+//                "work on #N (title)", and the repo's session is started unless one runs.
+//                404 for a repo or issue that isn't known; 409 if the issue isn't open, was
+//                handed already and has no reply yet, or it can't be told whether a session
+//                runs; 500 if it couldn't be recorded. If the message was recorded but the
+//                start failed, the start's own status (409/500) comes back; the message waits
+//                for the next session.
 //
 // tests/view.json is a sample View that both sides test against.
 
@@ -46,6 +53,8 @@ export interface View {
    * others whose session still runs.
    */
   readonly managed: readonly Managed[];
+  /** One for each listed repo, in the order the operator listed them, then others heard from. */
+  readonly decks: readonly Deck[];
   /** What is wrong with that list or with reading what runs, one thing a line, or null. */
   readonly problem: string | null;
   /** The most memory all sessions may use together, ready to show. */
@@ -119,6 +128,8 @@ export interface Message {
    */
   readonly proven: boolean;
   readonly reply: MessageReply | null;
+  /** An issue of the sending repo; for the operator's message, of the receiving repo. */
+  readonly issue: number | null;
 }
 
 export interface MessageReply {
@@ -151,6 +162,8 @@ export interface Item {
   readonly text: string;
   /** At least one for a document. */
   readonly files: readonly FileLink[];
+  /** An issue of the repo it comes from, or null. */
+  readonly issue: number | null;
 }
 
 /** A file as it was when it was sent. */
@@ -192,6 +205,61 @@ export type Activity =
     /** Whether it ran at the last look that succeeded. False if there was none. */
     readonly ran: boolean;
   };
+
+/** A repo and the issues that aren't done in it. */
+export interface Deck {
+  readonly repo: string;
+  /**
+   * "runs" if Ludwig's run of it runs or Claude Code lists a session of it; "unknown" if
+   * neither can be told.
+   */
+  readonly session: "runs" | "none" | "unknown";
+  /** When a session of it was last heard from, ready to show, or null. */
+  readonly lastSeen: string | null;
+  /** Whether a session of it waits in `ludwig inbox` now. */
+  readonly listening: boolean;
+  /** The ids of its questions that a session of it waits for an answer to now. */
+  readonly asking: readonly number[];
+  /** Its questions and documents in `waiting`. */
+  readonly forYou: number;
+  /** Messages to it that no session has taken. */
+  readonly untaken: number;
+  readonly issues: Issues;
+}
+
+/** What is known of a repo's issues. */
+export type Issues =
+  /** It has none to read; `why` says so: "not on the list", "no issues directory". */
+  | { readonly state: "none"; readonly why: string }
+  /** Before the first look. */
+  | { readonly state: "unread" }
+  /** A file can't be read, and no cards are shown; `problem` names the file. */
+  | { readonly state: "bad"; readonly problem: string }
+  /** Its open issues, by number. */
+  | { readonly state: "read"; readonly cards: readonly Card[] };
+
+/** An issue that isn't done. */
+export interface Card {
+  readonly number: number;
+  readonly title: string;
+  readonly stage: Stage;
+  /** Open questions and documents that name it. */
+  readonly forYou: number;
+  /** Repos with an unanswered question from this repo that names it. */
+  readonly waitsFor: readonly string[];
+}
+
+/** Where an issue is. Only `next` can be handed to the repo, with "work on this". */
+export type Stage =
+  /** Marked as being worked on; `session` tells whether a session of the repo runs. */
+  | { readonly state: "doing"; readonly session: "runs" | "none" | "unknown" }
+  /** It was handed to the repo in this message, which has no reply yet. */
+  | {
+    readonly state: "handed";
+    readonly message: number;
+    readonly taken: boolean;
+  }
+  | { readonly state: "next" };
 
 export interface HistoryEntry {
   readonly kind: "status" | "question" | "document";
@@ -235,6 +303,12 @@ export interface StopRequest {
   readonly repo: string;
   /** The id of the run to end. */
   readonly run: string;
+}
+
+export interface WorkRequest {
+  readonly repo: string;
+  /** The number of an open issue of the repo. */
+  readonly issue: number;
 }
 
 export interface ErrorResponse {

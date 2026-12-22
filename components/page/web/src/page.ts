@@ -2,6 +2,8 @@
 
 import type {
   Activity,
+  Card,
+  Deck,
   FileLink,
   HistoryEntry,
   Item,
@@ -10,13 +12,16 @@ import type {
   MessageReply,
   Run,
   Session,
+  Stage,
   View as Data,
 } from "./api.js";
 import {
   type Act,
   type Action,
   canStart,
+  type CardSubject,
   type ClosedDraft,
+  handingOf,
   isBusy,
   type Outgoing,
   outgoingRequest,
@@ -29,6 +34,7 @@ import {
   type State,
   type Work,
   workOn,
+  workRequest,
 } from "./state.js";
 import { type EventOn, type View, viewsOf } from "./view.js";
 
@@ -108,6 +114,7 @@ export function page(state: State): Screen {
           ),
         ),
         state.view && [
+          ...overview(state, state.view),
           waiting(state, state.view),
           write(state.outgoing, state.view),
           ...repos(state, state.view),
@@ -125,6 +132,173 @@ function title({ view, connection }: State): string {
   const count = view?.waiting.length ?? 0;
   const name = count > 0 ? `(${count}) Ludwig` : "Ludwig";
   return connection === "lost" ? `Not connected: ${name}` : name;
+}
+
+/** One deck per repo, all at once: what goes on, and what waits for whom. */
+function overview(state: State, { decks }: Data): View<Action>[] {
+  return decks.length === 0 ? [] : [
+    h(
+      "section",
+      { key: "overview", class: "overview", "aria-labelledby": "overview" },
+      h("h2", { id: "overview" }, "Overview"),
+      h(
+        "div",
+        { class: "decks" },
+        decks.map((deck, i) => deckOf(state, deck, i)),
+      ),
+    ),
+  ];
+}
+
+/** Ids come from the position: a repo's name may have spaces, which split a reference. */
+function deckOf(state: State, deck: Deck, position: number): View<Action> {
+  const { repo, forYou, untaken } = deck;
+  const id = `deck-${position}`;
+  return h(
+    "section",
+    { key: repo, class: "deck", "aria-labelledby": id },
+    h(
+      "div",
+      { class: "headline" },
+      h("p", { id, class: "repo" }, repo),
+      h("p", { class: "heard" }, headline(deck)),
+      forYou === 0
+        ? null
+        : h("p", { class: "count" }, `Waiting for you: ${forYou}`),
+      untaken === 0
+        ? null
+        : h("p", { class: "untaken" }, `Messages not taken yet: ${untaken}`),
+    ),
+    ...cardsOf(state, deck, id),
+  );
+}
+
+const SESSION: Readonly<Record<Deck["session"], string>> = {
+  runs: "A session runs",
+  none: "No session runs",
+  unknown: "Not known whether a session runs",
+};
+
+/** Whether a session runs, listens or waits for an answer, and when it was last heard. */
+function headline(
+  { session, listening, asking, lastSeen }: Deck,
+): View<Action>[] {
+  const doing = asking.length > 0
+    ? "Waits for an answer"
+    : listening
+    ? "Listens for messages"
+    : SESSION[session];
+  return [
+    h("span", { class: asking.length > 0 ? "asking" : "doing" }, doing),
+    ". ",
+    h(
+      "span",
+      { class: "at" },
+      lastSeen === null ? "Never heard from" : `Last heard from ${lastSeen}`,
+    ),
+  ];
+}
+
+function cardsOf(state: State, deck: Deck, deckId: string): View<Action>[] {
+  const { issues, repo } = deck;
+  switch (issues.state) {
+    case "none":
+      return [h("p", { class: "empty" }, `No issues: ${issues.why}`)];
+    case "unread":
+      return [h("p", { class: "empty" }, "Its issues aren't read yet.")];
+    case "bad":
+      return [
+        h(
+          "p",
+          { class: "error" },
+          `Its issues can't be read: ${issues.problem}`,
+        ),
+      ];
+    case "read":
+      return issues.cards.length === 0
+        ? [h("p", { class: "empty" }, "No open issues.")]
+        : [
+          h(
+            "ul",
+            {},
+            issues.cards.map((card) =>
+              cardOf(state, { repo, issue: card.number }, card, deckId)
+            ),
+          ),
+        ];
+  }
+}
+
+const STAGES: Readonly<Record<Stage["state"], string>> = {
+  doing: "Doing",
+  handed: "Handed",
+  next: "Next",
+};
+
+function cardOf(
+  state: State,
+  subject: CardSubject,
+  { number, title, stage, forYou, waitsFor }: Card,
+  deckId: string,
+): View<Action> {
+  const id = `${deckId}-${number}`;
+  const attempt = handingOf(state, subject);
+  return h(
+    "li",
+    { key: number, class: "card", "data-stage": stage.state },
+    h("span", { class: "stage" }, STAGES[stage.state]),
+    h(
+      "div",
+      { class: "about" },
+      h("p", { id, class: "title" }, `#${number} ${title}`),
+      stageNote(stage),
+      forYou === 0
+        ? null
+        : h("p", { class: "count" }, `Waiting for you: ${forYou}`),
+      waitsFor.length === 0 ? null : h(
+        "p",
+        { class: "count" },
+        `Waits for ${waitsFor.map((repo) => `repo ${repo}`).join(", ")}`,
+      ),
+    ),
+    failure({ attempt }),
+    attempt?.phase === "failed"
+      ? h("button", {
+        type: "button",
+        "aria-describedby": id,
+        on: { click: { type: "dismissHanding", card: subject } },
+      }, "Dismiss")
+      : null,
+    stage.state === "next"
+      ? h("button", {
+        type: "button",
+        "aria-describedby": id,
+        disabled: workRequest(state, subject) === null,
+        on: { click: { type: "work", card: subject } },
+      }, isBusy({ attempt }) ? "Handing it over…" : "Work on this")
+      : null,
+  );
+}
+
+function stageNote(stage: Stage): View<Action> | null {
+  switch (stage.state) {
+    case "doing":
+      return stage.session === "runs" ? null : h(
+        "p",
+        { class: "doubt" },
+        stage.session === "none"
+          ? "Marked as being worked on, but no session runs"
+          : "Marked as being worked on; not known whether a session runs",
+      );
+    case "handed":
+      return h(
+        "p",
+        { class: stage.taken ? "taken" : "untaken" },
+        stage.taken ? "Taken, no reply yet" : "Not taken yet",
+      );
+    case "next":
+      return null;
+  }
 }
 
 function waiting(state: State, { waiting }: Data): View<Action> {

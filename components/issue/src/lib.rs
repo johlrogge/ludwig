@@ -1,16 +1,42 @@
 //! Local issues: one Markdown file each, in `issues/`. The format is described in
-//! `issues/README.md`. This crate parses text; reading the files is the caller's job.
+//! `issues/README.md`. [`parse_all`] parses text, and [`read`] reads a directory of them
+//! through [`IssueFiles`].
+
+mod files;
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+use serde::{Deserialize, Serialize};
+
+pub use files::{DirFiles, IssueFiles, MemoryFiles, Named, Shelf, read};
+
+/// An issue's number, the same in every repo's series: only together with a repo does it
+/// name an issue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct IssueNumber(u32);
 
 impl fmt::Display for IssueNumber {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "#{}", self.0)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("an issue number is a number, such as 13 or #13, not `{0}`")]
+pub struct BadIssueNumber(String);
+
+/// `13` or `#13`.
+impl FromStr for IssueNumber {
+    type Err = BadIssueNumber;
+
+    fn from_str(s: &str) -> Result<Self, BadIssueNumber> {
+        let digits = s.strip_prefix('#').unwrap_or(s);
+        let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        let number = plain.then(|| digits.parse().ok()).flatten();
+        number.map(Self).ok_or_else(|| BadIssueNumber(s.to_owned()))
     }
 }
 
@@ -68,7 +94,7 @@ pub enum Problem {
     NoStatus,
     #[error("unknown status `{0}`: use open, doing or done")]
     UnknownStatus(String),
-    #[error("missing a `# Title` line")]
+    #[error("missing the title")]
     NoTitle,
     #[error("number {0} is already used by another issue")]
     DuplicateNumber(IssueNumber),
@@ -187,6 +213,17 @@ mod tests {
             problem("0001-a.md", "---\nstatus: open\n---\ntext\n"),
             Problem::NoTitle
         );
+    }
+
+    #[test]
+    fn a_number_is_read_with_or_without_its_hash() {
+        for text in ["13", "#13", "0013"] {
+            assert_eq!(text.parse(), Ok(IssueNumber(13)), "{text}");
+        }
+        for text in ["x", "", "#", "-1", "+1", "1 3", "##13"] {
+            assert!(text.parse::<IssueNumber>().is_err(), "{text}");
+        }
+        assert_eq!(serde_json::to_string(&IssueNumber(13)).unwrap(), "13");
     }
 
     #[test]

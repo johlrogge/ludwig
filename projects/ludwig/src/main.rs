@@ -7,13 +7,12 @@ mod serve;
 mod sessions;
 mod talk;
 
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use hicli::bpaf::pure;
 use hicli::{App, Arg, app, command};
-use issue::{Issue, Status};
+use issue::{DirFiles, Issue, Shelf, Status};
 use paths::Paths;
 // Globs, because each command brings a hidden companion that `app!` needs.
 use inbox::*;
@@ -34,9 +33,14 @@ struct IncludeDone(bool);
 /// List the local issues in ./issues
 #[command]
 fn issues(include_done: IncludeDone, ctx: &Ctx) -> Result<(), Box<dyn std::error::Error>> {
-    let issues = issue::parse_all(read_issue_files(&ctx.issues_dir)?)?;
-    print!("{}", render(&issues, include_done.0));
-    Ok(())
+    match issue::read(&DirFiles, &ctx.issues_dir) {
+        Shelf::Read(issues) => {
+            print!("{}", render(&issues, include_done.0));
+            Ok(())
+        }
+        Shelf::NoDir => Err("there is no issues directory here".into()),
+        Shelf::Bad(problem) => Err(problem.into()),
+    }
 }
 
 fn render(issues: &[Issue], include_done: bool) -> String {
@@ -45,20 +49,6 @@ fn render(issues: &[Issue], include_done: bool) -> String {
         .filter(|issue| include_done || issue.status != Status::Done)
         .map(|issue| format!("{} {:5} {}\n", issue.number, issue.status, issue.title))
         .collect()
-}
-
-/// Every Markdown file in the directory except its README, as (file name, text).
-fn read_issue_files(dir: &Path) -> io::Result<Vec<(String, String)>> {
-    let in_dir = |e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", dir.display()));
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(in_dir)? {
-        let entry = entry.map_err(in_dir)?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if name.ends_with(".md") && name != "README.md" {
-            files.push((name, std::fs::read_to_string(entry.path()).map_err(in_dir)?));
-        }
-    }
-    Ok(files)
 }
 
 fn app() -> App<(), Ctx> {

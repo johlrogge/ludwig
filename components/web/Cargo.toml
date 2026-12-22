@@ -11,6 +11,7 @@ attachment.workspace = true
 axum.workspace = true
 bus.workspace = true
 hub.workspace = true
+issue.workspace = true
 page.workspace = true
 runner.workspace = true
 serde.workspace = true

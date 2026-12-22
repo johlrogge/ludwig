@@ -2,10 +2,13 @@
 //! sessions that the page shows.
 
 use bus::view::session_name;
-use bus::{Bus, SessionId};
+use bus::{Bus, RepoName, SessionId};
 use chrono::{DateTime, TimeDelta, Utc};
+use runner::Run;
 use serde::Serialize;
 use sessions::{Doing, Look, Running, SessionsError};
+
+use crate::runs::{Runs, Stale};
 
 /// A session that runs or was heard from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -114,24 +117,25 @@ impl Activities {
 
     /// Those that run and those that were heard from: what ran at the last good look
     /// first, then in the order that `heard` has.
-    pub fn with(&self, heard: Vec<bus::view::Session>, bus: &Bus) -> Vec<Session> {
+    pub fn with(&self, heard: Vec<bus::view::Session>, bus: &Bus, runs: &Runs) -> Vec<Session> {
         let (mut sessions, others): (Vec<_>, Vec<_>) = heard
             .into_iter()
-            .map(|session| self.heard(session, bus))
+            .map(|session| self.heard(session, bus, runs))
             .partition(|session| self.running(&session.id).is_some());
         let silent = self.running.iter().filter(|running| {
             let id = &running.session.id;
             sessions.iter().all(|session| session.id != *id)
         });
-        let silent: Vec<_> = silent.map(|running| self.silent(running, bus)).collect();
+        let silent = silent.map(|running| self.silent(running, bus, runs));
+        let silent: Vec<_> = silent.collect();
         sessions.extend(silent);
         sessions.extend(others);
         sessions
     }
 
-    fn heard(&self, session: bus::view::Session, bus: &Bus) -> Session {
+    fn heard(&self, session: bus::view::Session, bus: &Bus, runs: &Runs) -> Session {
         Session {
-            activity: self.activity(&session.id, bus),
+            activity: self.activity(&session.id, bus, runs),
             id: session.id,
             name: session.name,
             dir: session.dir,
@@ -142,10 +146,10 @@ impl Activities {
     }
 
     /// A session that never spoke to Ludwig.
-    fn silent(&self, running: &Running, bus: &Bus) -> Session {
+    fn silent(&self, running: &Running, bus: &Bus, runs: &Runs) -> Session {
         let dir = running.session.dir.display().to_string();
         Session {
-            activity: self.activity(&running.session.id, bus),
+            activity: self.activity(&running.session.id, bus, runs),
             id: running.session.id.clone(),
             name: session_name(running.repo.as_ref(), &dir),
             dir,
@@ -155,7 +159,32 @@ impl Activities {
         }
     }
 
-    fn activity(&self, id: &SessionId, bus: &Bus) -> Activity {
+    /// Whether a session of the repo runs; `None` if that can't be told from a good look.
+    pub fn runs_in(&self, repo: &RepoName, bus: &Bus, runs: &Runs) -> Option<bool> {
+        let Latest::Good { unreadable, .. } = self.latest else {
+            return None;
+        };
+        let listed = self
+            .running
+            .iter()
+            .filter(|r| r.repo.as_ref() == Some(repo));
+        let ids = listed.map(|r| &r.session.id).chain(bus.sessions_of(repo));
+        // One that runs without telling which it is may be of the repo.
+        let mut ended = unreadable == 0;
+        for id in ids {
+            match self.activity(id, bus, runs) {
+                Activity::Runs(_) => return Some(true),
+                Activity::Unknown { .. } => ended = false,
+                Activity::Ended => {}
+            }
+        }
+        ended.then_some(false)
+    }
+
+    /// A session that came through its repo's own door since that repo's run started in a
+    /// sandbox may well run: Claude Code can't see into a sandbox. While what runs for the
+    /// repo can't be told, neither can whether the session ended.
+    fn activity(&self, id: &SessionId, bus: &Bus, runs: &Runs) -> Activity {
         let running = self.running(id);
         let unknown = Activity::Unknown {
             ran: running.is_some(),
@@ -171,7 +200,17 @@ impl Activities {
                 .map_or(unknown, Activity::Runs),
             None if unreadable > 0 => unknown,
             None if bus.last_seen(id).is_some_and(|seen| seen >= at) => unknown,
-            None => Activity::Ended,
+            None => match bus.proven_repo(id).map(|repo| runs.run_of(repo)) {
+                Some(Err(Stale)) => unknown,
+                Some(Ok(Some(Run::Running {
+                    isolated: true,
+                    since,
+                    ..
+                }))) if bus.last_seen(id).is_some_and(|seen| seen >= *since) => {
+                    Activity::Unknown { ran: true }
+                }
+                _ => Activity::Ended,
+            },
         }
     }
 

@@ -8,12 +8,14 @@ mod fact;
 mod repo;
 mod repo_messages;
 pub mod text;
+mod threads;
 pub mod view;
 
 use std::collections::BTreeMap;
 
 use attachment::Attachment;
 use chrono::{DateTime, TimeZone, Utc};
+use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
@@ -24,6 +26,7 @@ pub use fact::{
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
 pub use repo_messages::{Incoming, Wants};
+pub use threads::{Thread, Threads};
 use view::View;
 
 /// Why a message, or what the operator did with one, was not accepted.
@@ -136,6 +139,8 @@ struct Message {
     at: DateTime<Utc>,
     text: String,
     kind: Kind,
+    /// An issue of the repo it is from.
+    issue: Option<IssueNumber>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -239,8 +244,8 @@ impl Bus {
     }
 
     fn assert_of_repo(&mut self, repo: RepoName, value: Value, at: DateTime<Utc>) {
-        if let Value::Message { id, text } = value {
-            let message = RepoMessage::new(Author::Operator, repo, at, text);
+        if let Value::Message { id, text, issue } = value {
+            let message = RepoMessage::new(Author::Operator, repo, at, text, issue);
             self.repo_messages.insert(id, message);
         }
     }
@@ -254,19 +259,25 @@ impl Bus {
                 self.heard_from(&session, place_of(&value), proven, at)
             }
         };
-        let message = |session, repo, text, kind| Message {
+        let message = |session, repo, text, kind, issue| Message {
             session,
             repo,
             proven,
             at,
             text,
             kind,
+            issue,
         };
         match value {
             // Folded in above.
             Value::Directory(_) | Value::Place { .. } => {}
-            Value::Status { id, text, to: None } => {
-                let message = message(session, repo, text, Kind::Status);
+            Value::Status {
+                id,
+                text,
+                to: None,
+                issue,
+            } => {
+                let message = message(session, repo, text, Kind::Status, issue);
                 self.messages.insert(id, message);
                 self.history.push(id);
             }
@@ -275,18 +286,21 @@ impl Bus {
                 text,
                 files,
                 to: None,
+                issue,
             } => {
                 let state = State::NEW;
                 let kind = Kind::Question { files, state };
-                self.messages.insert(id, message(session, repo, text, kind));
+                let message = message(session, repo, text, kind, issue);
+                self.messages.insert(id, message);
             }
             Value::Status {
                 id,
                 text,
                 to: Some(to),
+                issue,
             } => {
                 if let Some(from) = author(session, repo, proven, false) {
-                    let message = RepoMessage::new(from, to, at, text);
+                    let message = RepoMessage::new(from, to, at, text, issue);
                     self.repo_messages.insert(id, message);
                 }
             }
@@ -295,17 +309,24 @@ impl Bus {
                 text,
                 files,
                 to: Some(to),
+                issue,
             } => {
                 if let Some(from) = author(session, repo, proven, true) {
-                    let message = RepoMessage::new(from, to, at, text);
+                    let message = RepoMessage::new(from, to, at, text, issue);
                     let message = RepoMessage { files, ..message };
                     self.repo_messages.insert(id, message);
                 }
             }
-            Value::Document { id, text, files } => {
+            Value::Document {
+                id,
+                text,
+                files,
+                issue,
+            } => {
                 let state = State::NEW;
                 let kind = Kind::Document { files, state };
-                self.messages.insert(id, message(session, repo, text, kind));
+                let message = message(session, repo, text, kind, issue);
+                self.messages.insert(id, message);
             }
             Value::Taken { message } => {
                 if let Some(message) = self.repo_messages.get_mut(&message) {
@@ -390,16 +411,22 @@ impl Bus {
     }
 
     /// The facts that record a status, and its id. It is for the operator unless `to`
-    /// names a repo.
+    /// names a repo. `issue` is one of the speaker's repo, here and below.
     pub fn say(
         &self,
         speaker: &Speaker,
         to: Option<RepoName>,
         text: String,
+        issue: Option<IssueNumber>,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
         let text = not_empty(text)?;
-        Ok(self.message(speaker, now, |id| Value::Status { id, text, to }))
+        Ok(self.message(speaker, now, |id| Value::Status {
+            id,
+            text,
+            to,
+            issue,
+        }))
     }
 
     /// The facts that record a question, and its id. It is for the operator unless `to`
@@ -410,6 +437,7 @@ impl Bus {
         to: Option<RepoName>,
         text: String,
         files: Vec<Attachment>,
+        issue: Option<IssueNumber>,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
         let text = not_empty(text)?;
@@ -418,6 +446,7 @@ impl Bus {
             text,
             files,
             to,
+            issue,
         }))
     }
 
@@ -427,10 +456,16 @@ impl Bus {
         speaker: &Speaker,
         text: String,
         files: Vec<Attachment>,
+        issue: Option<IssueNumber>,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
         let files = Files::try_from(files)?;
-        Ok(self.message(speaker, now, |id| Value::Document { id, text, files }))
+        Ok(self.message(speaker, now, |id| Value::Document {
+            id,
+            text,
+            files,
+            issue,
+        }))
     }
 
     fn message(
@@ -635,6 +670,38 @@ impl Bus {
         self.session(session).map(|session| session.last_seen)
     }
 
+    /// The sessions of a repo, by what is proven or else by their own word.
+    pub fn sessions_of<'a>(&'a self, repo: &'a RepoName) -> impl Iterator<Item = &'a SessionId> {
+        let of_repo = move |s: &&Session| s.known_repo() == Some(repo);
+        self.sessions
+            .iter()
+            .filter(of_repo)
+            .map(|session| &session.id)
+    }
+
+    /// When a session of the repo was last heard from, if one ever was.
+    pub fn last_heard(&self, repo: &RepoName) -> Option<DateTime<Utc>> {
+        self.sessions_of(repo)
+            .filter_map(|id| self.last_seen(id))
+            .max()
+    }
+
+    /// The repo whose own door the session came through, if it ever did.
+    pub fn proven_repo(&self, session: &SessionId) -> Option<&RepoName> {
+        self.session(session)?.proven.as_ref()
+    }
+
+    /// Whether it is a question, to the operator or to a repo, without an answer.
+    pub fn is_open_question(&self, id: MessageId) -> bool {
+        match self.repo_messages.get(&id) {
+            Some(message) => message.is_open(),
+            None => self.messages.get(&id).is_some_and(|message| {
+                let open = matches!(message.kind.state(), Some(State::Open { .. }));
+                open && matches!(message.kind, Kind::Question { .. })
+            }),
+        }
+    }
+
     /// What the page shows, with times in `zone`.
     pub fn view<Z: TimeZone>(&self, zone: &Z) -> View
     where
@@ -713,16 +780,23 @@ mod tests {
         }
 
         fn asked(&mut self, session: &str, text: &str, minute: u32) -> MessageId {
-            self.sent(self.ask(&sender(session), None, text.into(), Vec::new(), at(minute)))
+            self.sent(self.ask(
+                &sender(session),
+                None,
+                text.into(),
+                vec![],
+                None,
+                at(minute),
+            ))
         }
 
         fn said(&mut self, session: &str, text: &str, minute: u32) -> MessageId {
-            self.sent(self.say(&sender(session), None, text.into(), at(minute)))
+            self.sent(self.say(&sender(session), None, text.into(), None, at(minute)))
         }
 
         fn shown(&mut self, session: &str, name: &str, minute: u32) -> MessageId {
             let files = vec![attachment(name)];
-            self.sent(self.show(&sender(session), String::new(), files, at(minute)))
+            self.sent(self.show(&sender(session), String::new(), files, None, at(minute)))
         }
     }
 
@@ -805,13 +879,16 @@ mod tests {
         let unknown = status.next();
         let a = sender("a");
 
-        assert_eq!(bus.say(&a, None, "".into(), at(1)), Err(Refusal::EmptyText));
         assert_eq!(
-            bus.ask(&a, None, "\t".into(), vec![], at(1)),
+            bus.say(&a, None, "".into(), None, at(1)),
             Err(Refusal::EmptyText)
         );
         assert_eq!(
-            bus.show(&a, "Look".into(), vec![], at(1)),
+            bus.ask(&a, None, "\t".into(), vec![], None, at(1)),
+            Err(Refusal::EmptyText)
+        );
+        assert_eq!(
+            bus.show(&a, "Look".into(), vec![], None, at(1)),
             Err(Refusal::NoFiles(NoFiles))
         );
         assert_eq!(
@@ -848,7 +925,7 @@ mod tests {
     fn files_are_found_by_their_place() {
         let mut bus = Bus::default();
         let files = vec![attachment("one"), attachment("two")];
-        let id = bus.sent(bus.ask(&sender("a"), None, "Which?".into(), files, at(0)));
+        let id = bus.sent(bus.ask(&sender("a"), None, "Which?".into(), files, None, at(0)));
         assert_eq!(bus.file(id, 1), Ok(&attachment("two")));
         assert_eq!(bus.file(id, 2), Err(Refusal::UnknownFile(id)));
     }
@@ -868,11 +945,15 @@ mod tests {
     fn a_directory_is_recorded_only_when_it_changes() {
         let mut bus = Bus::default();
         bus.said("a", "one", 0);
-        let (_, facts) = bus.say(&sender("a"), None, "two".into(), at(1)).unwrap();
+        let (_, facts) = bus
+            .say(&sender("a"), None, "two".into(), None, at(1))
+            .unwrap();
         assert_eq!(facts.len(), 1);
 
         let elsewhere = sender_in("a", "/elsewhere");
-        let (_, facts) = bus.say(&elsewhere, None, "three".into(), at(1)).unwrap();
+        let (_, facts) = bus
+            .say(&elsewhere, None, "three".into(), None, at(1))
+            .unwrap();
         assert_eq!(
             facts[0].value(),
             &Value::Place {
@@ -886,7 +967,9 @@ mod tests {
     fn a_clock_set_back_does_not_produce_older_facts() {
         let mut bus = Bus::default();
         bus.said("a", "one", 5);
-        let (_, facts) = bus.say(&sender("a"), None, "two".into(), at(1)).unwrap();
+        let (_, facts) = bus
+            .say(&sender("a"), None, "two".into(), None, at(1))
+            .unwrap();
         assert_eq!(facts[0].timestamp(), &at(5));
     }
 }

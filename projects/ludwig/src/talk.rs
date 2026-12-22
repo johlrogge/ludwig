@@ -9,6 +9,7 @@ use std::time::Duration;
 use bus::{Answer, MessageId, RepoName, Sender, SessionId};
 use hicli::{Arg, Success, command};
 use ipc::{Client, ClientError, Sent};
+use issue::IssueNumber;
 use repos::repo_of;
 
 use crate::Ctx;
@@ -45,6 +46,11 @@ pub struct Text(pub String);
 #[arg(long = "to", metavar = "REPO")]
 pub struct To(Option<RepoName>);
 
+/// The issue of this repo that it is about, such as 13 or #13
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "issue", metavar = "N")]
+pub struct About(Option<IssueNumber>);
+
 /// A file to go with the question; repeat for more
 #[derive(Debug, Clone, Arg)]
 #[arg(long = "file", metavar = "PATH")]
@@ -67,9 +73,15 @@ pub struct Item(pub MessageId);
 
 /// Tell the operator how it's going, or tell a repo something
 #[command]
-pub fn say(session: Session, to: To, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+pub fn say(
+    session: Session,
+    to: To,
+    about: About,
+    text: Text,
+    ctx: &Ctx,
+) -> Result<(), Box<dyn Error>> {
     let sender = sender(session)?;
-    let sent = client(ctx)?.say(sender, to.0.clone(), text.0)?;
+    let sent = client(ctx)?.say(sender, to.0.clone(), text.0, about.0)?;
     warn_of_stranger(to.0.as_ref(), &sent);
     Ok(())
 }
@@ -85,6 +97,7 @@ pub fn say(session: Session, to: To, text: Text, ctx: &Ctx) -> Result<(), Box<dy
 pub fn ask(
     session: Session,
     to: To,
+    about: About,
     no_wait: NoWait,
     attached: Attached,
     text: Text,
@@ -93,7 +106,7 @@ pub fn ask(
     let files = read_files(&attached.0)?;
     let client = client(ctx)?;
     let sender = sender(session)?;
-    let sent = client.ask(sender.clone(), to.0.clone(), text.0, files)?;
+    let sent = client.ask(sender.clone(), to.0.clone(), text.0, files, about.0)?;
     let question = sent.id;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
@@ -112,10 +125,16 @@ pub fn ask(
 /// Returns at once, with the document's number on stderr. `ludwig answer` with that
 /// number waits until it is read or replied to.
 #[command]
-pub fn show(session: Session, note: Note, shown: Shown, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+pub fn show(
+    session: Session,
+    note: Note,
+    about: About,
+    shown: Shown,
+    ctx: &Ctx,
+) -> Result<(), Box<dyn Error>> {
     let files = read_files(&shown.0)?;
     let note = note.0.unwrap_or_default();
-    let document = client(ctx)?.show(sender(session)?, note, files)?;
+    let document = client(ctx)?.show(sender(session)?, note, files, about.0)?;
     eprintln!("document {document}; wait for a reply with: ludwig answer {document}");
     Ok(())
 }
@@ -337,6 +356,21 @@ mod tests {
     #[test]
     fn a_repo_is_named_not_located() {
         let parsed = app().parse(cli! { say --session a --to "../utsikt" hello });
+        assert!(matches!(parsed, Err(Stop::Usage(_))));
+    }
+
+    #[test]
+    fn an_issue_is_a_number_with_or_without_its_hash() {
+        for parsed in [
+            app().parse(cli! { say --session a --issue "13" hello }),
+            app().parse(cli! { say --session a --to utsikt --issue "#13" hello }),
+            app().parse(cli! { ask --session a --to utsikt --issue "13" "?" }),
+            app().parse(cli! { ask --session a --issue "#13" "?" }),
+            app().parse(cli! { show --session a --issue "#13" "a.md" }),
+        ] {
+            assert!(parsed.is_ok());
+        }
+        let parsed = app().parse(cli! { say --session a --issue x hello });
         assert!(matches!(parsed, Err(Stop::Usage(_))));
     }
 

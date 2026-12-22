@@ -1,0 +1,100 @@
+# Overview: decks and cards (#13)
+
+Approved by Joakim on 2026-12-21: "One deck per repo, one card per issue that isn't done: what is being worked on, what is next, and what waits for you or for another repo. A card for an issue marked as being worked on, in a repo with no session running, says so. Each card next in line has a button 'work on this': Ludwig starts the repo's session if needed and hands it the issue." Ludwig itself is on the repo list (question 114). #20 (measure sessions opened by hand) is separate.
+
+Settled by the coordinator: a bad issue file hides the repo's cards and names the file; no "resume" button yet; the message reads "work on #N (title)". Hooks (#3) come later.
+
+## Decision
+
+Issue files are a source, not facts. The daemon reads `issues/*.md` only from directories in the operator's `repos.json`, keeps them in memory, and looks again while the page is open. It never opens a directory that a session names. Facts carry only an issue number, of the repo the fact is about. Undoing this means sessions report issues as facts instead.
+
+## Contract
+
+`api.ts`, header:
+
+```
+// POST /work     WorkRequest: hands an open issue to its repo: a message from the operator,
+//                "work on #N (title)", and the repo's session is started unless one runs.
+//                404 for a repo or issue that isn't known; 409 if the issue isn't open, was
+//                handed already and has no reply yet, or it can't be told whether a session
+//                runs; 500 if it couldn't be recorded. If the message was recorded but the
+//                start failed, the start's own status (409/500) comes back; the message waits
+//                for the next session.
+```
+
+```ts
+// View gets:  readonly decks: readonly Deck[];   // listed repos in list order, then others heard from
+// Item and Message get:  readonly issue: number | null;  // an issue of the repo the item is from;
+//                                                        // for the operator's message, of the repo it is to
+export interface Deck {
+  readonly repo: string;
+  /** "runs" if Ludwig's run of it runs or Claude Code lists a session of it; "unknown" if neither can be told. */
+  readonly session: "runs" | "none" | "unknown";
+  /** When a session of it was last heard from, ready to show, or null. */
+  readonly lastSeen: string | null;
+  /** Whether a session of it waits in `ludwig inbox` now. */
+  readonly listening: boolean;
+  /** The ids of its questions that a session of it waits for an answer to now. */
+  readonly asking: readonly number[];
+  /** Its questions and documents in `waiting`. */
+  readonly forYou: number;
+  /** Messages to it that no session has taken. */
+  readonly untaken: number;
+  readonly issues: Issues;
+}
+export type Issues =
+  | { readonly state: "none"; readonly why: string }    // "not on the list", "no issues directory"
+  | { readonly state: "unread" }                        // before the first look
+  | { readonly state: "bad"; readonly problem: string } // "issues/0007-x.md: missing …"; no cards
+  | { readonly state: "read"; readonly cards: readonly Card[] }; // by number
+export interface Card {
+  readonly number: number;
+  readonly title: string;
+  readonly stage: Stage;
+  /** Open questions and documents that name it. */
+  readonly forYou: number;
+  /** Repos with an unanswered question from this repo that names it. */
+  readonly waitsFor: readonly string[];
+}
+export type Stage =
+  | { readonly state: "doing"; readonly session: "runs" | "none" | "unknown" }
+  | { readonly state: "handed"; readonly message: number; readonly taken: boolean } // work-on message without a reply
+  | { readonly state: "next" };                                                     // the only stage with "work on this"
+export interface WorkRequest { readonly repo: string; readonly issue: number; }
+```
+
+CLI: `--issue <N>` (`13` or `#13`) on `say`, `ask` and `show`, with or without `--to`. The number is an issue of the sender's repo; the daemon doesn't check it.
+
+Settled while writing the contract: `forYou`, on decks and cards, counts open items in `waiting` and in `later`. `asking` lists every question that a session of the repo waits on, to the operator or to a repo. The sample has message 10, "work on #2 (Read the sensors)" from the operator to beacon, behind the handed card; the server must produce it.
+
+## Where each part lives
+
+- **`components/issue`:** `IssueNumber` gets serde. A seam `trait IssueFiles { fn files(&self, dir) -> io::Result<Option<Vec<(String, String)>>> }` with `DirFiles` and `MemoryFiles`. `issue::read(&dyn IssueFiles, dir) -> Shelf { NoDir | Bad(String) | Read(Vec<Issue>) }` parses for both. `read_issue_files` moves here from `projects/ludwig/src/main.rs`, so `just issues` and the daemon share one reader.
+- **`components/bus`:** `Status`, `Question`, `Document` and `Message` get `#[serde(default, skip_serializing_if)] issue: Option<IssueNumber>`, the issue of the repo the fact is about; old lines still read. The bus folds it into `Message` and `RepoMessage`; `say`, `ask`, `show` and `write_to` take it. New `threads.rs`: `bus.threads(repo) -> BTreeMap<IssueNumber, Thread { for_you, waits_for, asked: Option<(MessageId, taken)> }>`, and per repo `forYou` and `untaken`.
+- **`components/hub`:**
+  - `issues.rs`: `Shelves`, the latest `Shelf` per listed repo, in memory like `Runs`. `refresh_issues` / `give_up_refresh_issues` copy `refresh_sessions`: take the dirs under the lock, read outside it, take the result in.
+  - `Calls` in `Owner`, in memory: the last `NextMessage` and `AnswerTo(item)` per repo, with `(owner.now)()`, written in `next_message` and `answer_to`. Current for 5 s. Through a repo's own door it is proven; through the shared socket it is what the caller claims.
+  - `sessions.rs`: `Activities::runs_in(repo) -> Option<bool>`, `None` without a fresh good look. A session proven through a door, of a repo whose run is running and isolated, and heard from since that run started, is never `Ended` because `claude agents` can't see it (each sandbox has its own home and pid namespace); its activity is `{state: "unknown", ran: true}`.
+  - `decks.rs`: decks from bus, runs, activities, shelves and calls. `session` is `runs` if the `Run` runs; otherwise from `Activities`, `unknown` without a fresh look.
+  - `Hub::work_on(repo, n)`: under the owner lock, the issue is known and open, `threads.asked` is none, and the session isn't unknown; only then `write_to(…, Some(n))`. After the lock, if no session runs, `self.start(repo, New)`. The lock and `asked` refuse a second click; the `handed` stage hides the button.
+- **`serve.rs`:** a third loop, `look_at_issues`, only while the page is watched, every 5 s, with the same give-up. `Hub::open` takes a `DirFiles`.
+- **A bad file:** `{state: "bad", problem}` naming the file, no cards. Old cards are never shown as current.
+
+## Split
+
+After the contract commit (`api.ts` and `components/page/web/tests/view.json` with decks, cards in all three stages, a `bad` deck, a `none` deck, a listening deck and an asking deck):
+
+- **Server:** `components/issue`, `components/bus` (`fact.rs`, `lib.rs`, `repo_messages.rs`, `view.rs`, `threads.rs`, a sample `tests/issues.jsonl`), `components/hub` (`lib.rs`, `view.rs`, `sessions.rs`, `issues.rs`, `decks.rs`), `components/ipc` (`issue` on `Say`/`Ask`/`Show`, `serde(default)`), `components/web` (`/work`), `projects/ludwig/src` (`talk.rs`, `serve.rs`, `main.rs`). Done when the hub's `view.json` test passes unchanged.
+- **Page:** `components/page/web/src/{state.ts,page.ts,style.css}`, `tests/{sample.ts,state_test.ts,page_test.ts}`. Card actions reuse the `RunAttempt`/`expect` pattern for a pending click. Never edit the files copied from utsikt.
+
+## Tests
+
+- **issue:** `MemoryFiles`: no dir → `NoDir`, a bad file → `Bad` naming it, README skipped; one `DirFiles` test in a temp dir.
+- **bus:** old and new lines read; a question with an issue → `for_you` 1, after the reply 0; `ask --to utsikt --issue 8` → `waits_for` utsikt until answered; `write_to` with an issue → asked, not taken → taken → replied → nothing.
+- **hub** (in memory, fixed clock): the stages doing/none, doing/runs by a unit, doing/runs by `Activities` only, unknown before any look; `work_on` records "work on #10 (Start sessions)" and starts once, a second call 409 with still one message and one start; a session that runs → message, no start; unknown activity → refused, nothing recorded; a done or doing issue → refused; a failed start → error returned, card `handed`; an isolated running run, heard through its door, not listed by `claude agents` → not `Ended`, deck `runs`; `NextMessage` → listening, 6 s later not; `AnswerTo(7)` → 7 under `asking` until answered or the polls stop; a running unit and no `Activities` look → `runs`, and work-on sends without starting; the `view.json` sample.
+- **web:** `/work` answers 204, 404, 409. **ipc:** a request without `issue` still reads. **CLI:** `--issue 13` and `--issue #13` parse; `--issue x` is an error.
+- **page:** only `next` has the button, and it sends `{repo, issue}`; it is disabled while pending; doing/none reads "no session"; the `bad` and `none` decks render their text.
+
+## Later
+
+Hooks (#3) for working and idle inside the sandbox; tasks and who works on a card; a card's story (#2); "blocked by" and a graph; folding decks; GitHub issues for MDMA; `issue` on the page's message box; a resume button.

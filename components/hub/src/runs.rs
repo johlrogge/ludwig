@@ -16,6 +16,10 @@ pub struct Runs {
     latest: Vec<String>,
 }
 
+/// The latest look at a repo's run failed, so what runs for it can't be told now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stale;
+
 pub struct Known {
     pub name: RepoName,
     /// `None` if the repo isn't on the operator's list.
@@ -77,6 +81,18 @@ impl Runs {
                 stale,
             });
         }
+    }
+
+    /// What is known to run for the repo, if anything is. What an earlier look found is no
+    /// longer known, so a failed latest look is [`Stale`].
+    pub fn run_of(&self, repo: &RepoName) -> Result<Option<&Run>, Stale> {
+        let Some(known) = self.known.iter().find(|known| known.name == *repo) else {
+            return Ok(None);
+        };
+        if known.stale {
+            return Err(Stale);
+        }
+        Ok(known.run.as_ref())
     }
 
     pub fn problems(&self) -> impl Iterator<Item = String> {
