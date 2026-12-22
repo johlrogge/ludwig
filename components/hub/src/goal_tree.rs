@@ -7,7 +7,7 @@
 //! [`MOST_DEPTH`] levels, [`MOST_NODES`] goals or [`MOST_TEXT`] bytes of text, saying so.
 //! Nothing here recurses deeper than [`MOST_DEPTH`].
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use goals::{Fresh, Goal, Ledger, State, Target};
@@ -144,11 +144,7 @@ pub fn goals_of(ledger: Option<Option<&Ledger>>, issues: Option<&Shelf>) -> Goal
     for target in targets {
         open.extend(Tree::of(target, doing_goal(issues), &mut budget).nodes());
     }
-    let cut = budget
-        .cuts
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
+    let cut: Vec<_> = budget.cuts().map(|cut| cut.to_string()).collect();
     Goals::Read {
         fresh: freshness(targets),
         done: all().filter(|goal| goal.state == State::Done).count(),
@@ -193,7 +189,7 @@ fn short(text: &str) -> String {
 }
 
 /// Why a tree doesn't show every open goal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cut {
     Depth,
     Nodes,
@@ -214,7 +210,10 @@ impl fmt::Display for Cut {
 struct Budget {
     nodes: usize,
     text: usize,
-    cuts: BTreeSet<Cut>,
+    /// What ran out first; then nothing more is shown.
+    spent: Option<Cut>,
+    /// Whether goals are hidden below the deepest level.
+    deeper: bool,
 }
 
 impl Default for Budget {
@@ -222,26 +221,34 @@ impl Default for Budget {
         Self {
             nodes: MOST_NODES,
             text: MOST_TEXT,
-            cuts: BTreeSet::new(),
+            spent: None,
+            deeper: false,
         }
     }
 }
 
 impl Budget {
-    /// Whether one more node with this much text fits; if not, nothing more does.
+    /// Whether one more node with this much text fits; once one doesn't, none does.
     fn take(&mut self, text: usize) -> bool {
-        let cut = if self.nodes == 0 {
-            Cut::Nodes
+        if self.spent.is_some() {
+            return false;
+        }
+        if self.nodes == 0 {
+            self.spent = Some(Cut::Nodes);
         } else if text > self.text {
-            Cut::Text
+            self.spent = Some(Cut::Text);
         } else {
             self.nodes -= 1;
             self.text -= text;
             return true;
-        };
-        self.cuts.insert(cut);
-        self.nodes = 0;
+        }
         false
+    }
+
+    /// Why the tree is cut, each reason once.
+    fn cuts(&self) -> impl Iterator<Item = Cut> {
+        let deeper = self.deeper.then_some(Cut::Depth);
+        deeper.into_iter().chain(self.spent)
     }
 }
 
@@ -372,7 +379,7 @@ impl<'a, 'b> Tree<'a, 'b> {
         self.shown.insert(&goal.name);
         let subgoals = self.subgoals(goal);
         if depth == MOST_DEPTH && !subgoals.is_empty() {
-            self.budget.cuts.insert(Cut::Depth);
+            self.budget.deeper = true;
         } else {
             for sub in subgoals {
                 match self.node(sub, depth + 1) {
@@ -686,5 +693,29 @@ mod tests {
         assert!(count(&open) < MOST_NODES, "{}", count(&open));
         assert!(json.len() < 2 * MOST_TEXT, "{}", json.len());
         assert_eq!(cut.as_deref(), Some("more than 64 KiB of text"));
+    }
+
+    #[test]
+    fn a_tree_cut_inside_a_subtree_names_only_what_ran_out() {
+        let big = |name: &str, subgoals: Vec<String>| {
+            let mut goal = open_goal(name, subgoals);
+            goal.title = "t".repeat(LONGEST_TEXT);
+            goal.failing = (0..FAILING_SHOWN)
+                .map(|f| format!("{f}{}", "f".repeat(LONGEST_TEXT)))
+                .collect();
+            goal
+        };
+        let children: Vec<_> = (0..200).map(|n| format!("spec::C{n}")).collect();
+        let mut goals = vec![
+            open_goal("Top", vec!["spec::A".into(), "spec::B".into()]),
+            big("A", children),
+            open_goal("B", vec![]),
+        ];
+        goals.extend((0..200).map(|n| big(&format!("C{n}"), vec![])));
+        let (open, cut) = shown(&one(goals));
+        assert_eq!(cut.as_deref(), Some("more than 64 KiB of text"));
+        let tree = names(&open);
+        assert!(tree[0] == "Top" && tree[1].starts_with("-ttt"), "{tree:?}");
+        assert!(!tree.contains(&"-B".to_owned()), "{tree:?}");
     }
 }
