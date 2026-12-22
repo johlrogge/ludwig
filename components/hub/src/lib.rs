@@ -28,7 +28,7 @@ use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
 use tokio::sync::{Notify, watch};
 
 use calls::Calls;
-pub use decks::{Card, Deck, Issues, Presence, Stage};
+pub use decks::{Blocked, Card, Deck, Issues, Presence, Stage};
 use decks::{Sources, presence};
 use issues::Shelves;
 use runs::Runs;

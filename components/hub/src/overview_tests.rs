@@ -507,3 +507,64 @@ fn what_runs_and_who_waits_are_no_facts() {
     overview.hub.refresh_issues();
     assert_eq!(overview.log.read().unwrap(), []);
 }
+
+impl Overview {
+    fn blocked_cards(&self) -> Vec<(IssueNumber, Option<String>)> {
+        let cards = self.cards().into_iter();
+        cards.map(|card| (card.number, card.blocked)).collect()
+    }
+}
+
+#[test]
+fn a_block_shows_on_the_deck_and_on_the_card_of_its_issue_until_it_ends() {
+    let overview = Overview::new();
+    let ludwig = overview.door("session-a");
+    let reason = "Can't push: the auto mode check denies it";
+    let hub = &overview.hub;
+    hub.blocked(&ludwig, reason.into(), Some(number("11")))
+        .unwrap();
+    let shown = Some(Blocked {
+        reason: reason.into(),
+        at: "21 Dec 11:03".into(),
+        issue: Some(number("11")),
+    });
+    assert_eq!(overview.deck().blocked, shown);
+    let cards = vec![(number("10"), None), (number("11"), Some(reason.into()))];
+    assert_eq!(overview.blocked_cards(), cards);
+    assert_eq!(hub.next_message(&ludwig), None, "the coordinator's own");
+
+    hub.unblocked(&ludwig, None).unwrap();
+    assert_eq!(overview.deck().blocked, None);
+    assert_eq!(overview.blocked_cards()[1], (number("11"), None));
+
+    overview.tick(60);
+    hub.refresh_issues();
+    hub.blocked(&ludwig, "No network".into(), None).unwrap();
+    let blocked = overview.deck().blocked.unwrap();
+    assert_eq!((blocked.at.as_str(), blocked.issue), ("21 Dec 11:04", None));
+    assert!(overview.blocked_cards().iter().all(|(_, b)| b.is_none()));
+    hub.say(&ludwig, None, "Going on".into(), None).unwrap();
+    assert_eq!(overview.deck().blocked, None, "a status ends it");
+}
+
+#[test]
+fn the_coordinator_hears_of_a_block_at_once() {
+    let overview = Overview::new();
+    let claim = Sender {
+        id: "session-m".parse().unwrap(),
+        dir: "/projects/mdma".into(),
+        repo: name("mdma"),
+    };
+    let mdma = overview.hub.admit(&Door::Shared, claim).unwrap();
+    let hub = &overview.hub;
+    hub.blocked(&mdma, "Stuck on a prompt".into(), Some(number("4")))
+        .unwrap();
+    let view = hub.subscribe().unwrap().borrow().clone();
+    let deck = view.decks.iter().find(|deck| deck.repo == name("mdma"));
+    let blocked = deck.unwrap().blocked.clone().unwrap();
+    assert_eq!(blocked.reason, "Stuck on a prompt");
+
+    let told = hub.next_message(&overview.door("session-a")).unwrap();
+    assert_eq!(told.from, Some(name("mdma")));
+    assert_eq!(told.text, "blocked on #4: Stuck on a prompt");
+}

@@ -298,6 +298,11 @@
       ],
       "forYou": 2,
       "untaken": 0,
+      "blocked": {
+        "reason": "The sandbox has no network, so the probe can't run",
+        "at": "21 Dec 12:11",
+        "issue": 13
+      },
       "issues": {
         "state": "read",
         "cards": [
@@ -311,7 +316,8 @@
             "forYou": 1,
             "waitsFor": [
               "mdma"
-            ]
+            ],
+            "blocked": "The sandbox has no network, so the probe can't run"
           },
           {
             "number": 20,
@@ -320,7 +326,8 @@
               "state": "next"
             },
             "forYou": 0,
-            "waitsFor": []
+            "waitsFor": [],
+            "blocked": null
           }
         ]
       }
@@ -333,6 +340,7 @@
       "asking": [],
       "forYou": 0,
       "untaken": 1,
+      "blocked": null,
       "issues": {
         "state": "read",
         "cards": [
@@ -343,7 +351,8 @@
               "state": "next"
             },
             "forYou": 0,
-            "waitsFor": []
+            "waitsFor": [],
+            "blocked": null
           }
         ]
       }
@@ -356,6 +365,7 @@
       "asking": [],
       "forYou": 0,
       "untaken": 0,
+      "blocked": null,
       "issues": {
         "state": "none",
         "why": "no issues directory"
@@ -369,6 +379,7 @@
       "asking": [],
       "forYou": 0,
       "untaken": 1,
+      "blocked": null,
       "issues": {
         "state": "read",
         "cards": [
@@ -380,7 +391,8 @@
               "session": "none"
             },
             "forYou": 0,
-            "waitsFor": []
+            "waitsFor": [],
+            "blocked": null
           },
           {
             "number": 2,
@@ -391,7 +403,8 @@
               "taken": false
             },
             "forYou": 0,
-            "waitsFor": []
+            "waitsFor": [],
+            "blocked": null
           },
           {
             "number": 3,
@@ -400,7 +413,8 @@
               "state": "next"
             },
             "forYou": 0,
-            "waitsFor": []
+            "waitsFor": [],
+            "blocked": null
           }
         ]
       }
@@ -413,6 +427,7 @@
       "asking": [],
       "forYou": 0,
       "untaken": 0,
+      "blocked": null,
       "issues": {
         "state": "bad",
         "problem": "issues/0007-screen.md: missing the title"

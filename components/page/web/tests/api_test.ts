@@ -68,4 +68,16 @@ Deno.test("the sample view has the shape the page expects", () => {
       { state: "next" },
     ],
   );
+  assert.deepEqual(
+    decks.map(({ blocked }) => blocked?.issue ?? blocked),
+    [13, null, null, null, null],
+  );
+  const cards = decks.flatMap(({ issues }) =>
+    "cards" in issues ? issues.cards : []
+  );
+  assert.deepEqual(
+    cards.filter(({ blocked }) => blocked !== null).map(({ number }) => number),
+    [13],
+  );
+  assert.equal(cards[0]?.blocked, decks[0]?.blocked?.reason);
 });

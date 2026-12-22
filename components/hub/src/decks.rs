@@ -30,7 +30,18 @@ pub struct Deck {
     pub for_you: usize,
     /// Messages to it that no session has taken.
     pub untaken: usize,
+    /// What a session of it said it can't go on with, until one goes on or says a status.
+    pub blocked: Option<Blocked>,
     pub issues: Issues,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Blocked {
+    pub reason: String,
+    /// When it was said.
+    pub at: String,
+    pub issue: Option<IssueNumber>,
 }
 
 /// Whether a session of a repo runs.
@@ -72,6 +83,8 @@ pub struct Card {
     pub for_you: usize,
     /// Repos with an unanswered question from this repo about it.
     pub waits_for: Vec<RepoName>,
+    /// The reason of the repo's block, if the block is about it.
+    pub blocked: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -119,6 +132,7 @@ where
     let session = presence(sources, repo);
     let threads = bus.threads(repo);
     let asking = calls.asking(repo, *now).into_iter();
+    let block = bus.block_of(repo);
     let issues = match sources.shelves.of(repo) {
         None => Issues::None {
             why: "not on the list".into(),
@@ -133,7 +147,7 @@ where
         Some(Some(Shelf::Read(issues))) => Issues::Read {
             cards: issues
                 .iter()
-                .filter_map(|issue| card(issue, &threads, session))
+                .filter_map(|issue| card(issue, &threads, session, block))
                 .collect(),
         },
     };
@@ -145,12 +159,22 @@ where
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),
         for_you: threads.for_you,
         untaken: threads.untaken,
+        blocked: block.map(|block| Blocked {
+            reason: block.reason.clone(),
+            at: show_time(block.at, zone),
+            issue: block.issue,
+        }),
         issues,
     }
 }
 
 /// `None` for one that is done.
-fn card(issue: &Issue, threads: &bus::Threads, session: Presence) -> Option<Card> {
+fn card(
+    issue: &Issue,
+    threads: &bus::Threads,
+    session: Presence,
+    block: Option<&bus::Block>,
+) -> Option<Card> {
     let thread = threads
         .issues
         .get(&issue.number)
@@ -168,6 +192,9 @@ fn card(issue: &Issue, threads: &bus::Threads, session: Presence) -> Option<Card
         stage,
         for_you: thread.for_you,
         waits_for: thread.waits_for.into_iter().collect(),
+        blocked: block
+            .filter(|block| block.issue == Some(issue.number))
+            .map(|block| block.reason.clone()),
     })
 }
 
