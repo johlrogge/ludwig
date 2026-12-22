@@ -258,6 +258,8 @@ struct Tree<'a, 'b> {
     open: HashMap<&'a str, &'a Goal>,
     marked: Option<&'a str>,
     shown: HashSet<&'a str>,
+    /// The subgoals left out below the deepest level: hidden unless shown elsewhere.
+    below: Vec<&'a str>,
     budget: &'b mut Budget,
 }
 
@@ -269,6 +271,7 @@ impl<'a, 'b> Tree<'a, 'b> {
             open: open.map(|goal| (goal.name.as_str(), goal)).collect(),
             marked,
             shown: HashSet::new(),
+            below: Vec::new(),
             budget,
         }
     }
@@ -303,6 +306,9 @@ impl<'a, 'b> Tree<'a, 'b> {
                 Some(node) => nodes.push(node),
                 None => break,
             }
+        }
+        if self.below.iter().any(|name| !self.shown.contains(name)) {
+            self.budget.deeper = true;
         }
         nodes
     }
@@ -378,8 +384,9 @@ impl<'a, 'b> Tree<'a, 'b> {
         }
         self.shown.insert(&goal.name);
         let subgoals = self.subgoals(goal);
-        if depth == MOST_DEPTH && !subgoals.is_empty() {
-            self.budget.deeper = true;
+        if depth == MOST_DEPTH {
+            self.below
+                .extend(subgoals.iter().map(|sub| sub.name.as_str()));
         } else {
             for sub in subgoals {
                 match self.node(sub, depth + 1) {
@@ -717,5 +724,33 @@ mod tests {
         let tree = names(&open);
         assert!(tree[0] == "Top" && tree[1].starts_with("-ttt"), "{tree:?}");
         assert!(!tree.contains(&"-B".to_owned()), "{tree:?}");
+    }
+
+    #[test]
+    fn a_tree_is_cut_by_depth_only_where_a_goal_would_be_hidden() {
+        let chain = |names: &[&str]| -> Vec<Goal> {
+            let mut goals: Vec<_> = names
+                .windows(2)
+                .map(|pair| open_goal(pair[0], vec![format!("spec::{}", pair[1])]))
+                .collect();
+            goals.push(open_goal(names[names.len() - 1], vec![]));
+            for (goal, parent) in goals.iter_mut().skip(1).zip(names) {
+                goal.parents = vec![format!("spec::{parent}")];
+            }
+            goals
+        };
+        let levels: Vec<String> = (1..=MOST_DEPTH).map(|n| format!("L{n}")).collect();
+        let mut names: Vec<&str> = levels.iter().map(String::as_str).collect();
+        // The deepest level names the top: shown already, nothing is hidden.
+        let mut goals = chain(&names);
+        goals[MOST_DEPTH - 1].subgoals = vec!["spec::L1".into()];
+        goals[0].parents = vec![format!("spec::L{MOST_DEPTH}")];
+        let (open, cut) = shown(&one(goals));
+        assert_eq!((depth(&open), cut), (MOST_DEPTH, None));
+        // One more level is hidden.
+        names.push("Deeper");
+        let (open, cut) = shown(&one(chain(&names)));
+        assert_eq!(depth(&open), MOST_DEPTH);
+        assert_eq!(cut.as_deref(), Some("deeper than 16 levels"));
     }
 }
