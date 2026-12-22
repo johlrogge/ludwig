@@ -29,6 +29,12 @@ impl fmt::Display for IssueNumber {
 pub struct BadIssueNumber(String);
 
 /// `13` or `#13`.
+impl IssueNumber {
+    pub fn get(self) -> u32 {
+        self.0
+    }
+}
+
 impl FromStr for IssueNumber {
     type Err = BadIssueNumber;
 
@@ -77,6 +83,50 @@ pub struct Issue {
     pub title: String,
     /// The text after the title line, trimmed: Markdown, kept as it is.
     pub body: String,
+    /// What it waits for, as `needs:` lists it; empty without one.
+    pub needs: Vec<Need>,
+}
+
+/// An issue that another one waits for: of the same repo, or of the repo named.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Need {
+    /// `None` for the same repo; otherwise a repo's name as written, which may be unknown.
+    pub repo: Option<String>,
+    pub number: IssueNumber,
+}
+
+impl fmt::Display for Need {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.repo {
+            None => write!(f, "{}", self.number.0),
+            Some(repo) => write!(f, "{repo}#{}", self.number.0),
+        }
+    }
+}
+
+/// `12` or `ludwig#30`.
+impl FromStr for Need {
+    type Err = Problem;
+
+    fn from_str(s: &str) -> Result<Self, Problem> {
+        let bad = || Problem::BadNeed(s.to_owned());
+        let (repo, digits) = match s.rsplit_once('#') {
+            None => (None, s),
+            Some((repo, digits)) => (Some(repo), digits),
+        };
+        let repo_ok = repo.is_none_or(|repo| {
+            let forbidden = |c: char| c.is_control() || "/#,[]\"'".contains(c);
+            !repo.trim().is_empty() && repo.trim() == repo && !repo.contains(forbidden)
+        });
+        let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+        let number = plain
+            .then(|| digits.parse().ok())
+            .flatten()
+            .filter(|_| repo_ok);
+        let number = number.map(IssueNumber).ok_or_else(bad)?;
+        let repo = repo.map(str::to_owned);
+        Ok(Need { repo, number })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -98,6 +148,12 @@ pub enum Problem {
     UnknownStatus(String),
     #[error("missing the title")]
     NoTitle,
+    #[error("`needs:` must be a list such as [12, ludwig#30], not `{0}`")]
+    BadNeeds(String),
+    #[error("`{0}` in `needs:` is neither a number, such as 12, nor repo#N, such as ludwig#30")]
+    BadNeed(String),
+    #[error("`needs:` lists {0} twice")]
+    NeededTwice(String),
     #[error("number {0} is already used by another issue")]
     DuplicateNumber(IssueNumber),
 }
@@ -132,13 +188,38 @@ fn parse(file_name: &str, text: &str) -> Result<Issue, Problem> {
     let status = first_with_prefix(front_matter, "status:")
         .ok_or(Problem::NoStatus)?
         .parse()?;
+    let needs = match value_of(front_matter, "needs:") {
+        None => Vec::new(),
+        Some(list) => needs(list)?,
+    };
     let (title, body) = title_and_body(body).ok_or(Problem::NoTitle)?;
     Ok(Issue {
         number,
         status,
         title: title.to_owned(),
         body: body.to_owned(),
+        needs,
     })
+}
+
+/// A flow list, `[12, ludwig#30]`, of distinct needs; `[]` is none.
+fn needs(list: &str) -> Result<Vec<Need>, Problem> {
+    let inner = list
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'));
+    let inner = inner.ok_or_else(|| Problem::BadNeeds(list.to_owned()))?;
+    if inner.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut needs: Vec<Need> = Vec::new();
+    for item in inner.split(',') {
+        let need: Need = item.trim().parse()?;
+        if needs.contains(&need) {
+            return Err(Problem::NeededTwice(need.to_string()));
+        }
+        needs.push(need);
+    }
+    Ok(needs)
 }
 
 /// The first `# ` line's title, and the text after that line, trimmed.
@@ -163,6 +244,13 @@ fn number_in(file_name: &str) -> Option<IssueNumber> {
         .then(|| digits.parse().ok())
         .flatten()
         .map(IssueNumber)
+}
+
+/// The trimmed value of the first line with this key, blank or not.
+fn value_of<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(key))
+        .map(str::trim)
 }
 
 fn first_with_prefix<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
@@ -194,12 +282,14 @@ mod tests {
                     status: Status::Doing,
                     title: "Kick bike bus".into(),
                     body: "Text.".into(),
+                    needs: vec![],
                 },
                 Issue {
                     number: IssueNumber(3),
                     status: Status::Open,
                     title: "Hooks".into(),
                     body: String::new(),
+                    needs: vec![],
                 },
             ]
         );
@@ -236,6 +326,68 @@ mod tests {
         assert_eq!(
             problem("0001-a.md", "---\nstatus: open\n---\ntext\n"),
             Problem::NoTitle
+        );
+    }
+
+    fn needs(list: &str) -> Result<Vec<Need>, Problem> {
+        let text = format!("---\nstatus: open\nneeds: {list}\n---\n# T\n");
+        let issues = parse_all([("0001-a.md", text)]).map_err(|e| e.problem)?;
+        Ok(issues[0].needs.clone())
+    }
+
+    #[test]
+    fn needs_lists_numbers_of_the_same_repo_and_repo_hash_n_of_others() {
+        let need = |repo: Option<&str>, n: u32| Need {
+            repo: repo.map(str::to_owned),
+            number: IssueNumber(n),
+        };
+        assert_eq!(
+            needs("[12, ludwig#30,my repo#7 ]"),
+            Ok(vec![
+                need(None, 12),
+                need(Some("ludwig"), 30),
+                need(Some("my repo"), 7)
+            ])
+        );
+        assert_eq!(needs("[]"), Ok(vec![]));
+        assert_eq!(needs("[ ]"), Ok(vec![]));
+        assert_eq!(need(Some("ludwig"), 30).to_string(), "ludwig#30");
+        assert_eq!(need(None, 12).to_string(), "12");
+    }
+
+    #[test]
+    fn an_issue_without_needs_waits_for_nothing() {
+        let issues = parse_all([("0003-hooks.md", HOOKS)]).unwrap();
+        assert_eq!(issues[0].needs, []);
+    }
+
+    #[test]
+    fn anything_else_in_needs_is_a_problem_naming_it() {
+        for list in ["", "12", "[12", "12]", "- 12"] {
+            assert_eq!(needs(list), Err(Problem::BadNeeds(list.into())), "{list}");
+        }
+        for (list, item) in [
+            ("[12,]", ""),
+            ("[,12]", ""),
+            ("[#12]", "#12"),
+            ("[x]", "x"),
+            ("[ludwig#]", "ludwig#"),
+            ("[ludwig#x]", "ludwig#x"),
+            ("[#]", "#"),
+            ("[a/b#1]", "a/b#1"),
+            ("[a#b#1]", "a#b#1"),
+            ("[ ludwig #1]", "ludwig #1"),
+            ("[-1]", "-1"),
+            ("[[12]]", "[12]"),
+            ("[\"12\"]", "\"12\""),
+        ] {
+            assert_eq!(needs(list), Err(Problem::BadNeed(item.into())), "{list}");
+        }
+        assert_eq!(needs("[12, 12]"), Err(Problem::NeededTwice("12".into())));
+        let error = parse_all([("0001-a.md", "---\nstatus: open\nneeds: [x]\n---\n# T\n")]);
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "0001-a.md: `x` in `needs:` is neither a number, such as 12, nor repo#N, such as ludwig#30"
         );
     }
 
