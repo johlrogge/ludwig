@@ -38,7 +38,7 @@ pub const READ_THE_GUIDE: &str =
 /// PostToolUse, Notification, Stop and SessionEnd. It tries once, for at most 2 seconds,
 /// and always exits 0. The repo is the name of `$CLAUDE_PROJECT_DIR`, which its own door
 /// proves. A report that didn't get through is counted in `$XDG_STATE_HOME/ludwig/hooks/`
-/// and said on stderr; the page shows what Ludwig missed until the session ends. On
+/// and said on stderr; the page shows what Ludwig missed while reports are missing. On
 /// SessionStart it prints one line, to run `ludwig guide`, if this session never read it.
 #[command]
 pub fn hook(ctx: &Ctx) -> Result<Success, Box<dyn Error>> {

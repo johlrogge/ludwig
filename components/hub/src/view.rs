@@ -86,6 +86,7 @@ impl View {
             activities,
             devices,
             network,
+            now,
             ..
         } = sources;
         let network = network.map(str::to_owned);
@@ -93,7 +94,7 @@ impl View {
             .problems()
             .chain(network)
             .chain(activities.problems())
-            .chain(activities.missed(bus, runs, zone))
+            .chain(activities.missed(bus, runs, zone, *now))
             .collect();
         Self {
             bus: bus

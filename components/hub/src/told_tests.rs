@@ -237,7 +237,7 @@ fn a_report_counts_only_through_its_repo_s_own_door_and_while_its_run_runs() {
 }
 
 #[test]
-fn missed_reports_are_a_problem_until_the_session_ends() {
+fn missed_reports_are_a_problem_while_they_are_missing() {
     let utsikt = Sandboxed::new();
     let a = utsikt.proven("a");
     utsikt.hub.arrive(&a).unwrap();
@@ -261,7 +261,7 @@ fn missed_reports_are_a_problem_until_the_session_ends() {
         .hub
         .told(&a, working(), 5, missed(3, "14:02"))
         .unwrap();
-    assert_eq!(problem(&utsikt).as_deref(), Some(three), "until it ends");
+    assert_eq!(problem(&utsikt).as_deref(), Some(three), "for a while");
     // 6 came, but its reply was lost: the session counts it, the daemon doesn't.
     utsikt
         .hub
@@ -310,6 +310,113 @@ fn missed_reports_are_a_problem_until_the_session_ends() {
         .unwrap();
     let one = "utsikt: 1 report missed since 14:07";
     assert_eq!(problem(&utsikt).as_deref(), Some(one));
+}
+
+/// Session a of utsikt, which reported 1 at 14:00:01 and missed 2: 3 came at 14:01:01.
+fn one_gap() -> (Sandboxed, Speaker) {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.hub.told(&a, working(), 1, None).unwrap();
+    utsikt.tick(60);
+    utsikt.hub.told(&a, working(), 3, None).unwrap();
+    assert_eq!(problem(&utsikt).as_deref(), Some(ONE_AT_14_01));
+    (utsikt, a)
+}
+
+const ONE_AT_14_01: &str = "utsikt: 1 report missed since 14:01";
+
+fn working() -> Reported {
+    Reported::Doing(Doing::Working)
+}
+
+fn problem(utsikt: &Sandboxed) -> Option<String> {
+    utsikt.view().problem.clone()
+}
+
+#[test]
+fn missed_reports_clear_once_reports_kept_coming_for_10_minutes() {
+    let (utsikt, a) = one_gap();
+    for sequence in 4..=12 {
+        utsikt.tick(60);
+        utsikt.hub.told(&a, working(), sequence, None).unwrap();
+        assert_eq!(problem(&utsikt).as_deref(), Some(ONE_AT_14_01));
+    }
+    utsikt.tick(60);
+    assert_eq!(problem(&utsikt), None);
+}
+
+#[test]
+fn missed_reports_do_not_clear_at_9_59() {
+    let (utsikt, a) = one_gap();
+    utsikt.tick(1);
+    utsikt.hub.told(&a, working(), 4, None).unwrap();
+    utsikt.tick(10 * 60 - 2);
+    assert_eq!(problem(&utsikt).as_deref(), Some(ONE_AT_14_01));
+    utsikt.tick(1);
+    assert_eq!(problem(&utsikt), None);
+}
+
+#[test]
+fn missed_reports_do_not_clear_without_a_report_after_the_gap() {
+    let (utsikt, a) = one_gap();
+    utsikt.tick(60 * 60);
+    assert_eq!(problem(&utsikt).as_deref(), Some(ONE_AT_14_01));
+    utsikt.hub.told(&a, working(), 3, None).unwrap();
+    assert_eq!(
+        problem(&utsikt).as_deref(),
+        Some(ONE_AT_14_01),
+        "nor with one sent twice"
+    );
+    utsikt.hub.told(&a, working(), 4, None).unwrap();
+    assert_eq!(problem(&utsikt), None);
+}
+
+#[test]
+fn what_a_session_counted_clears_10_minutes_after_its_since() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    let since = "2026-12-22T14:00:00Z".parse().unwrap();
+    let missed = Some(Missed { count: 2, since });
+    utsikt.tick(5 * 60);
+    utsikt.hub.told(&a, working(), 3, missed).unwrap();
+    let two = "utsikt: 2 reports missed since 14:00";
+    assert_eq!(problem(&utsikt).as_deref(), Some(two));
+    utsikt.tick(5 * 60);
+    assert_eq!(problem(&utsikt).as_deref(), Some(two), "no report after it");
+    utsikt.hub.told(&a, working(), 4, missed).unwrap();
+    assert_eq!(problem(&utsikt), None);
+}
+
+#[test]
+fn a_new_gap_after_the_line_cleared_brings_a_new_line() {
+    let (utsikt, a) = one_gap();
+    utsikt.tick(60);
+    utsikt.hub.told(&a, working(), 4, None).unwrap();
+    utsikt.tick(10 * 60);
+    assert_eq!(problem(&utsikt), None);
+    // 5 and 6 never came; the session counted them, and 2, since 14:00.
+    let since = "2026-12-22T14:00:30Z".parse().unwrap();
+    let missed = Some(Missed { count: 3, since });
+    utsikt.hub.told(&a, working(), 7, missed).unwrap();
+    let two = "utsikt: 2 reports missed since 14:12";
+    assert_eq!(problem(&utsikt).as_deref(), Some(two));
+    // Another gap while it shows adds to it.
+    utsikt.tick(60);
+    utsikt.hub.told(&a, working(), 9, None).unwrap();
+    let three = "utsikt: 3 reports missed since 14:12";
+    assert_eq!(problem(&utsikt).as_deref(), Some(three));
+}
+
+#[test]
+fn missed_reports_of_a_session_that_ended_are_no_problem() {
+    let (utsikt, a) = one_gap();
+    utsikt.tick(1);
+    utsikt.hub.told(&a, Reported::Ended, 4, None).unwrap();
+    assert_eq!(problem(&utsikt), None);
+    utsikt.tick(60 * 60);
+    assert_eq!(problem(&utsikt), None);
 }
 
 #[test]

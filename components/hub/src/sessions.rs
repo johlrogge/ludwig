@@ -70,8 +70,30 @@ struct Told {
     at: DateTime<Utc>,
     /// The highest sequence that came.
     sequence: u64,
-    /// The reports that didn't come, until the session ends.
-    missed: Option<Missed>,
+    /// The last time that reports didn't come.
+    gap: Option<Gap>,
+}
+
+/// For how long reports must keep coming after a gap before it is no longer shown.
+const MENDED: TimeDelta = TimeDelta::minutes(10);
+
+/// Reports that didn't come.
+#[derive(Clone, Copy)]
+struct Gap {
+    /// Those that didn't come since the line on the page began.
+    missed: Missed,
+    /// When the last of them was seen: when the report that revealed it came, or the
+    /// session's own `since` for what it counted.
+    at: DateTime<Utc>,
+    /// The report that revealed it.
+    sequence: u64,
+}
+
+impl Gap {
+    /// Shown, unless it is [`MENDED`] before `now` and a report came after it.
+    fn shown(&self, sequence: u64, now: DateTime<Utc>) -> bool {
+        now - self.at < MENDED || sequence <= self.sequence
+    }
 }
 
 impl Told {
@@ -92,30 +114,48 @@ fn counts(runs: &Runs, repo: &RepoName, at: DateTime<Utc>) -> bool {
 /// What didn't come before this report: from the first report that came, what the session
 /// counted; after that, the reports skipped in the sequence. A report that the session
 /// counted as missed because its reply was lost, and one that it sends twice, are no gap.
-fn missed(before: Option<&Told>, report: &Report, at: DateTime<Utc>) -> Option<Missed> {
+/// A gap while the last one is shown adds to it; after that one is no longer shown, it
+/// begins a new one.
+fn gap(before: Option<&Told>, report: &Report, at: DateTime<Utc>) -> Option<Gap> {
     let Some(before) = before else {
-        return report.missed;
+        return report.missed.map(|missed| Gap {
+            missed,
+            at: missed.since,
+            sequence: report.sequence,
+        });
     };
     let gap = report
         .sequence
         .saturating_sub(before.sequence)
         .saturating_sub(1);
     let Ok(gap) = u32::try_from(gap) else {
-        return before.missed;
+        return before.gap;
     };
     if gap == 0 {
-        return before.missed;
+        return before.gap;
     }
-    let since = report.missed.map_or(at, |missed| missed.since);
-    Some(match before.missed {
-        Some(Missed {
-            count,
-            since: first,
-        }) => Missed {
-            count: count.saturating_add(gap),
-            since: first.min(since),
+    let counted = report.missed.map_or(at, |missed| missed.since);
+    let shown = before.gap.filter(|last| last.shown(before.sequence, at));
+    let missed = match (shown, before.gap) {
+        (Some(Gap { missed, .. }), _) => Missed {
+            count: missed.count.saturating_add(gap),
+            since: missed.since.min(counted),
         },
-        None => Missed { count: gap, since },
+        (None, None) => Missed {
+            count: gap,
+            since: counted,
+        },
+        // The session's `since` is that of the first report that it missed: of a gap
+        // before the one that is no longer shown.
+        (None, Some(_)) => Missed {
+            count: gap,
+            since: at,
+        },
+    };
+    Some(Gap {
+        missed,
+        at,
+        sequence: report.sequence,
     })
 }
 
@@ -160,7 +200,7 @@ impl Activities {
         let key = (repo.clone(), id.clone());
         let before = self.told.remove(&key);
         let told = Told {
-            missed: missed(before.as_ref(), &report, at),
+            gap: gap(before.as_ref(), &report, at),
             sequence: before.map_or(0, |b| b.sequence).max(report.sequence),
             reported: report.reported,
             at,
@@ -177,16 +217,23 @@ impl Activities {
         });
     }
 
-    /// "mdma: 3 reports missed since 14:02", for each session that hasn't ended.
-    pub fn missed<Z: TimeZone>(&self, bus: &Bus, runs: &Runs, zone: &Z) -> Vec<String>
+    /// "mdma: 3 reports missed since 14:02", for each session that hasn't ended, until
+    /// reports have kept coming for [`MENDED`] after the last gap.
+    pub fn missed<Z: TimeZone>(
+        &self,
+        bus: &Bus,
+        runs: &Runs,
+        zone: &Z,
+        now: DateTime<Utc>,
+    ) -> Vec<String>
     where
         Z::Offset: Display,
     {
         let missed = self.told.iter().filter_map(|((repo, id), told)| {
-            let missed = told.missed?;
+            let gap = told.gap.filter(|gap| gap.shown(told.sequence, now))?;
             let goes_on =
                 counts(runs, repo, told.at) && self.activity(id, bus, runs) != Activity::Ended;
-            goes_on.then_some((repo, missed))
+            goes_on.then_some((repo, gap.missed))
         });
         let line = |(repo, Missed { count, since }): (&RepoName, Missed)| {
             let reports = if count == 1 { "report" } else { "reports" };
