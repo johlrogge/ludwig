@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::calls::Calls;
 use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
-use crate::progress::Progress;
+use crate::progress::{self, Progress};
 use crate::runs::{Runs, Stale};
 use crate::sessions::{Activities, Activity};
 
@@ -162,12 +162,16 @@ impl Sources<'_> {
         block.filter(|block| !self.runs.ended_after(repo, block.at))
     }
 
-    /// What a session of the repo does now: one that ended, or whose run ended, does nothing.
+    /// Whether a session goes on with what it said it does: not once it ended, or its run
+    /// ended after it said it.
+    pub fn goes_on(&self, (repo, id): &progress::Key, said: &progress::Said) -> bool {
+        let ended = self.activities.activity(id, self.bus, self.runs) == Activity::Ended;
+        !ended && !self.runs.ended_after(repo, said.at)
+    }
+
+    /// What a session of the repo does now.
     fn doing_of(&self, repo: &RepoName) -> Option<NowDoing> {
-        let goes_on = |id: &_, said: &crate::progress::Said| {
-            let ended = self.activities.activity(id, self.bus, self.runs) == Activity::Ended;
-            !ended && !self.runs.ended_after(repo, said.at)
-        };
+        let goes_on = |key: &_, said: &_| self.goes_on(key, said);
         let said = self.progress.of(repo, goes_on)?;
         Some(NowDoing {
             text: said.text.clone(),

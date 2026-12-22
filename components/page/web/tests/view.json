@@ -326,7 +326,11 @@
         "issue": 13,
         "proven": true
       },
-      "doing": null,
+      "doing": {
+        "text": "Writing the probe",
+        "minutes": 0,
+        "proven": true
+      },
       "ssh": [],
       "issues": {
         "state": "read",
@@ -382,11 +386,7 @@
       "forYou": 0,
       "untaken": 1,
       "blocked": null,
-      "doing": {
-        "text": "Reading the README",
-        "minutes": 0,
-        "proven": true
-      },
+      "doing": null,
       "ssh": [],
       "issues": {
         "state": "read",

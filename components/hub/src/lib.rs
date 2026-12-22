@@ -212,6 +212,7 @@ impl Hub {
         let mut owner = self.owner();
         if owner.runs_turn == turn {
             owner.runs.take_in(look, began);
+            owner.keep_progress();
             owner.publish();
         }
     }
@@ -240,6 +241,7 @@ impl Hub {
         let mut owner = self.owner();
         if owner.sessions_turn == turn {
             owner.activities.take_in(look, began);
+            owner.keep_progress();
             owner.publish();
         }
     }
@@ -406,8 +408,11 @@ impl Hub {
     pub fn doing(&self, speaker: &Speaker, text: String) -> Result<(), HubError> {
         let text = check_doing(&text)?;
         let mut owner = self.owner();
+        if owner.bus.last_seen(speaker.session()).is_none() {
+            return Err(DoingError::NotHeardFrom.into());
+        }
         let now = (owner.now)();
-        owner.progress.set(speaker, text, now);
+        owner.progress.set(speaker, text, now)?;
         owner.publish();
         Ok(())
     }
@@ -509,6 +514,7 @@ impl Hub {
         let mut owner = self.owner();
         let now = (owner.now)();
         owner.calls.next_message(speaker.repo(), now);
+        owner.progress.polls(speaker, now);
         owner.publish();
         // A message from the future was handed out before the clock was set back.
         owner
@@ -684,6 +690,14 @@ impl Owner {
         self.bus.apply(facts);
         self.publish();
         Ok(())
+    }
+
+    /// What a session that ended said it does is gone for good.
+    fn keep_progress(&mut self) {
+        let mut progress = std::mem::take(&mut self.progress);
+        let sources = self.sources();
+        progress.keep(|key, said| sources.goes_on(key, said));
+        self.progress = progress;
     }
 
     fn sources(&self) -> Sources<'_> {
@@ -1219,7 +1233,8 @@ mod tests {
         hub.refresh();
         hub.refresh_sessions();
         hub.refresh_issues();
-        // A session of utsikt waits in `ludwig inbox` and says what it does, and one of ludwig for its answer to 3.
+        // A session of utsikt waits in `ludwig inbox`, and one of ludwig says what it does and
+        // waits for its answer to 3.
         let of = |repo: &RepoName, id: &str| {
             let claim = Sender {
                 repo: repo.clone(),
@@ -1228,8 +1243,8 @@ mod tests {
             hub.admit(&Door::Of(repo.clone()), claim).unwrap()
         };
         hub.next_message(&of(&utsikt, "session-c"));
-        let reading = "Reading the README".into();
-        hub.doing(&of(&utsikt, "session-c"), reading).unwrap();
+        let probing = "Writing the probe".into();
+        hub.doing(&of(&ludwig, "session-a"), probing).unwrap();
         hub.answer_to(&of(&ludwig, "session-a"), "3".parse().unwrap())
             .unwrap();
 
@@ -1480,6 +1495,71 @@ mod tests {
         assert_eq!(view(&open(log)).decks[0].doing, None);
     }
 
+    fn doing_of(hub: &Hub, repo: &str) -> Option<(String, bool)> {
+        let decks = view(hub).decks.clone();
+        let deck = decks.into_iter().find(|deck| deck.repo == name(repo));
+        deck.and_then(|deck| deck.doing)
+            .map(|now| (now.text, now.proven))
+    }
+
+    #[test]
+    fn only_a_session_that_was_heard_from_says_what_it_does() {
+        let hub = open(MemoryLog::default());
+        let refused = hub.doing(&sender(), "Writing".into());
+        assert!(matches!(
+            refused,
+            Err(HubError::Doing(DoingError::NotHeardFrom))
+        ));
+        hub.arrive(&sender()).unwrap();
+        hub.doing(&sender(), "Writing".into()).unwrap();
+        assert_eq!(doing_of(&hub, "ludwig"), Some(("Writing".into(), false)));
+    }
+
+    #[test]
+    fn a_claim_never_replaces_or_ends_what_a_proven_session_does() {
+        let hub = open(MemoryLog::default());
+        let door = Door::Of(name("ludwig"));
+        let proven = hub.admit(&door, claim("session-a")).unwrap();
+        hub.arrive(&proven).unwrap();
+        hub.doing(&proven, "Writing".into()).unwrap();
+        let claimed = sender();
+        let refused = hub.doing(&claimed, "Nothing".into());
+        assert!(matches!(refused, Err(HubError::Doing(DoingError::Proven))));
+        hub.say(&claimed, None, "Done".into(), None).unwrap();
+        hub.blocked(&claimed, "No network".into(), None).unwrap();
+        hub.next_message(&claimed);
+        assert_eq!(doing_of(&hub, "ludwig"), Some(("Writing".into(), true)));
+        hub.doing(&proven, "Testing".into()).unwrap();
+        assert_eq!(doing_of(&hub, "ludwig"), Some(("Testing".into(), true)));
+        hub.say(&proven, None, "Tested".into(), None).unwrap();
+        assert_eq!(doing_of(&hub, "ludwig"), None);
+    }
+
+    #[test]
+    fn a_session_that_begins_to_wait_in_its_inbox_is_idle() {
+        let (hub, [a, b], tick) = two_sessions(MemoryLog::default());
+        for session in [&a, &b] {
+            hub.arrive(session).unwrap();
+        }
+        hub.doing(&a, "Writing".into()).unwrap();
+        hub.next_message(&a);
+        assert_eq!(doing_of(&hub, "ludwig"), None, "it waits now");
+        hub.doing(&a, "Answering".into()).unwrap();
+        tick(TimeDelta::seconds(1));
+        hub.next_message(&a);
+        let answering = Some(("Answering".into(), false));
+        assert_eq!(
+            doing_of(&hub, "ludwig"),
+            answering,
+            "an inbox in the background"
+        );
+        hub.next_message(&b);
+        assert_eq!(doing_of(&hub, "ludwig"), answering, "another session");
+        tick(TimeDelta::seconds(6));
+        hub.next_message(&a);
+        assert_eq!(doing_of(&hub, "ludwig"), None, "a new wait");
+    }
+
     #[test]
     fn a_deck_shows_what_its_latest_session_does_until_a_status_a_block_or_the_end() {
         let sessions = MemorySessions::default();
@@ -1518,6 +1598,9 @@ mod tests {
         sessions.now_run(listed(vec![]));
         hub.refresh_sessions();
         assert_eq!(doing(&hub), None, "a ended");
+        sessions.now_run(listed(vec![running("a", "ludwig", Doing::Working)]));
+        hub.refresh_sessions();
+        assert_eq!(doing(&hub), None, "forgotten once it ended");
     }
 
     #[test]

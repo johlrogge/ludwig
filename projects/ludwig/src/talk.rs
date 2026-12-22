@@ -96,11 +96,15 @@ pub fn say(
 ///
 /// One line of at most 200 characters, without control or format characters. Its repo's
 /// deck shows "now: …" with its age, until this session says a status with `ludwig say`,
-/// is blocked, or ends. Never stored: it is gone when Ludwig restarts.
+/// is blocked, begins to wait in `ludwig inbox`, or ends. Never stored: it is gone when
+/// Ludwig restarts.
 #[command]
 pub fn doing(session: Session, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let text = hub::check_doing(&text.0)?;
-    Ok(client(ctx)?.doing(sender(session)?, text)?)
+    let (client, sender) = (client(ctx)?, sender(session)?);
+    // Only a session that Ludwig knows may say what it does.
+    client.arrive(sender.clone())?;
+    Ok(client.doing(sender, text)?)
 }
 
 /// Why the session can't go on, as one argument

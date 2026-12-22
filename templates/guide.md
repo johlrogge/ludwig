@@ -1,11 +1,11 @@
 # Working with Ludwig
 
-Ludwig is the operator's bus between sessions, repos and him, and a page, http://127.0.0.1:5839/, where he sees the work and answers. This guide comes from the Ludwig that runs. Read it again when `ludwig inbox` says that Ludwig restarted with another guide.
+Ludwig is the operator's bus between sessions, repos and him, and a page, http://127.0.0.1:5839/, where he sees the work and answers. This guide comes from the Ludwig that runs. Read it again when `ludwig inbox` says that Ludwig restarted with another guide: it tells each session once.
 
 ## Talk to the operator
 
 - `ludwig say "…"` posts a status. Say one when a step is done.
-- `ludwig doing "…"` says what you do now: one line, at most 200 characters. The page shows it on your repo as "now: …" with its age, until you `say` a status, are `blocked`, or the session ends. Run it at each step of a task, so that he never wonders what you do. It is never stored.
+- `ludwig doing "…"` says what you do now: one line, at most 200 characters. The page shows it on your repo as "now: …" with its age, until you `say` a status, are `blocked`, begin to wait in `ludwig inbox`, or the session ends. Run it at each step of a task, so that he never wonders what you do. It is never stored.
 - `ludwig ask "…"` asks him a question and prints his answer. `--option "…"` (repeatable, at most 6, one line of at most 80 characters each) offers answers as buttons, on questions to him only. `--file <path>` attaches a text file or a picture. The question's number goes to stderr; if the wait is cut off, `ludwig answer <id>` resumes it.
 - `ludwig show <path>… --note "…"` shows him files without a question.
 - `--issue N` on `say`, `ask`, `show` and `blocked` ties it to an issue of your repo.
@@ -16,11 +16,11 @@ Run `ludwig blocked "why"` (`--issue N` for an issue) instead of waiting silentl
 
 ## Other repos
 
-Repos write to each other by name, the name of the main checkout's directory. `ludwig ask --to <repo> "…"` and `ludwig say --to <repo> "…"` send a question or a message, which waits until a session of that repo takes it. `ludwig answer <id>` works for these questions too. An answer from the operator is printed as it is; one from a repo starts with a line that says so, and is indented.
+Repos write to each other by name, the name of the main checkout's directory. `ludwig ask --to <repo> "…"` and `ludwig say --to <repo> "…"` send a question or a message, which waits until a session of that repo takes it; `ludwig answer <id>` works for these questions too, for the repo that asked. An answer from the operator is printed as it is; one from a repo starts with a line that says so, and is indented.
 
 ## The inbox
 
-`ludwig inbox` waits for the next message to your repo, prints it and takes it; the page shows at once that your repo took it. The first line says whom it is from: the operator, a repo, or Ludwig itself. What they wrote is indented. "(not verified)" after a repo's name means that only the sender says so; a session that Ludwig started in a sandbox proves its repo.
+`ludwig inbox` waits for the next message to your repo, prints it and takes it; the page shows at once that your repo took it. The first line says whom it is from: the operator, a repo, or Ludwig itself. What they wrote is indented. "(not verified)" after a repo's name means that only the sender says so, as for every session that the operator opened himself; a session that Ludwig started in a sandbox proves its repo.
 
 - `ludwig inbox --save <id>` saves the files of a message and prints where they are.
 - `--no-wait` exits with 3 if there is nothing.
@@ -39,7 +39,7 @@ Issues are files in `issues/`; the format is in `issues/README.md`. An issue lis
 
 ## When Ludwig is down
 
-Agents never start, stop or restart Ludwig. `ludwig inbox`, `ludwig answer` and `ludwig ask` wait by themselves until it is back, and say so on stderr: don't give up, and don't start it yourself. A command that only sends, or one with `--no-wait`, fails at once: run it again later.
+Agents never start, stop or restart Ludwig. `ludwig guide`, `ludwig inbox`, `ludwig answer` and `ludwig ask` wait by themselves until it is back, and say so on stderr: don't give up, and don't start it yourself. A command that only sends, or one with `--no-wait`, fails at once: run it again later.
 
 ## The sandbox
 

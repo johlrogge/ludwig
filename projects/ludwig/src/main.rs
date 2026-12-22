@@ -5,6 +5,7 @@ mod inbox;
 mod paths;
 mod patience;
 mod quote;
+mod seen;
 mod serve;
 mod sessions;
 mod talk;

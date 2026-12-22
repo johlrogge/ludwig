@@ -8,6 +8,9 @@ use hicli::command;
 use ipc::{Client, ClientError};
 
 use crate::Ctx;
+use crate::inbox::seen_files;
+use crate::patience::Patience;
+use crate::seen::GuideSeen;
 use crate::talk::{Session, client, sender};
 
 const TEXT: &str = include_str!("../../../templates/guide.md");
@@ -32,13 +35,28 @@ fn version_of(text: &str) -> String {
 /// Print how a session works with Ludwig, as the daemon that runs has it
 ///
 /// Run it at the start of a session, and again when `ludwig inbox` says that Ludwig
-/// restarted with another guide. Its version goes to stderr.
+/// restarted with another guide. Its version goes to stderr, and the session's commands
+/// keep it. While Ludwig is down, it waits.
 #[command]
 pub fn guide(session: Session, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    let guide = client(ctx)?.guide(sender(session)?)?;
-    eprintln!("guide {}", guide.version);
-    print!("{}", guide.text);
+    let (client, sender) = (client(ctx)?, sender(session)?);
+    let seen = seen_files(ctx)?;
+    let text = read(&client, &sender, &seen, &mut Patience::real())?;
+    print!("{text}");
     Ok(())
+}
+
+/// The guide's text, once the version is kept as the one the session saw.
+fn read(
+    client: &Client,
+    sender: &bus::Sender,
+    seen: &dyn GuideSeen,
+    patience: &mut Patience,
+) -> Result<String, Box<dyn Error>> {
+    let guide = patience.call(|| client.guide(sender.clone()))?;
+    seen.set(&sender.id, &guide.version)?;
+    eprintln!("guide {}", guide.version);
+    Ok(guide.text)
 }
 
 /// The version of the guide that the daemon serves; `None` for a daemon from before guides.
@@ -60,6 +78,32 @@ mod tests {
         assert_eq!(version.len(), VERSION_LENGTH);
         assert_eq!(version, version_of(TEXT));
         assert_ne!(version, version_of(&format!("{TEXT}\n")));
+    }
+
+    #[test]
+    fn reading_the_guide_waits_for_ludwig_and_keeps_its_version() {
+        use crate::patience::tests::Seen;
+        use crate::patience::{BACK, DOWN};
+        use crate::seen::MemorySeen;
+        use crate::test_daemon::{Counted, daemon, sender};
+        use std::sync::Arc;
+
+        let address = "inproc://guide-read";
+        let counted = Arc::new(Counted::default());
+        let mut running = None;
+        let paused = Seen::default();
+        let mut patience = paused.patience_and(|| {
+            let answer = bus::Answer::Open { later: false };
+            running.get_or_insert_with(|| daemon(address, &answer, &counted));
+        });
+        let seen = MemorySeen::default();
+        let client = Client::new(address);
+        let text = read(&client, &sender(), &seen, &mut patience).unwrap();
+        drop(patience);
+        assert_eq!(text, "# Guide\n");
+        assert_eq!(paused.take(), [DOWN, "500ms", BACK]);
+        assert_eq!(seen.get(&sender().id).unwrap().as_deref(), Some("1"));
+        running.take().unwrap().stop();
     }
 
     #[test]

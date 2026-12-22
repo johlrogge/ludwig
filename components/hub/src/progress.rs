@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use bus::text::{is_format, is_unprintable};
 use bus::{RepoName, SessionId, Speaker};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 
 /// The most characters it may have.
 pub const LONGEST_DOING: usize = 200;
@@ -17,6 +17,13 @@ pub enum DoingError {
     Empty,
     #[error("the text is {0} characters, longer than {LONGEST_DOING}")]
     TooLong(usize),
+    #[error(
+        "a session that came through its repo's own door said what it does; only that \
+         door may change it"
+    )]
+    Proven,
+    #[error("Ludwig hasn't heard from this session yet")]
+    NotHeardFrom,
     #[error("the text must be one line, without control or format characters: {0:?}")]
     Unprintable(String),
 }
@@ -41,42 +48,85 @@ pub fn check_doing(text: &str) -> Result<String, DoingError> {
 /// What a session said it does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Said {
-    pub repo: RepoName,
     pub text: String,
     pub at: DateTime<Utc>,
     /// Whether it came through its repo's own door.
     pub proven: bool,
 }
 
+/// A session of a repo: the same id may be claimed for another repo.
+pub type Key = (RepoName, SessionId);
+
+/// For how long a session that polls `ludwig inbox` counts as still waiting there. Waiting
+/// sessions poll every second.
+const POLLING: TimeDelta = TimeDelta::seconds(5);
+
 #[derive(Default)]
-pub struct Progress(BTreeMap<SessionId, Said>);
+pub struct Progress {
+    said: BTreeMap<Key, Said>,
+    /// When each session last asked for its next message.
+    polled: BTreeMap<Key, DateTime<Utc>>,
+}
+
+fn key(speaker: &Speaker) -> Key {
+    (speaker.repo().clone(), speaker.session().clone())
+}
 
 impl Progress {
-    /// It replaces what the session said before.
-    pub fn set(&mut self, speaker: &Speaker, text: String, at: DateTime<Utc>) {
-        let said = Said {
-            repo: speaker.repo().clone(),
-            text,
-            at,
-            proven: speaker.is_proven(),
-        };
-        self.0.insert(speaker.session().clone(), said);
+    /// It replaces what the session said before, unless only its own word says that it is
+    /// of the repo and the session proved that before.
+    pub fn set(
+        &mut self,
+        speaker: &Speaker,
+        text: String,
+        at: DateTime<Utc>,
+    ) -> Result<(), DoingError> {
+        let key = key(speaker);
+        if !self.may_change(&key, speaker) {
+            return Err(DoingError::Proven);
+        }
+        let proven = speaker.is_proven();
+        self.said.insert(key, Said { text, at, proven });
+        Ok(())
     }
 
+    /// The session says a status or is blocked: it no longer does what it said. A claim
+    /// never ends what was proven.
     pub fn clear(&mut self, speaker: &Speaker) {
-        self.0.remove(speaker.session());
+        let key = key(speaker);
+        if self.may_change(&key, speaker) {
+            self.said.remove(&key);
+        }
+    }
+
+    /// The session asks for its next message. If it didn't just before, it begins to wait in
+    /// `ludwig inbox`: it is idle, and no longer does what it said before. What it says
+    /// while an inbox waits in the background stays.
+    pub fn polls(&mut self, speaker: &Speaker, now: DateTime<Utc>) {
+        let key = key(speaker);
+        let polling = |at: &DateTime<Utc>| *at <= now && now - *at <= POLLING;
+        self.polled.retain(|_, at| polling(at));
+        let began = !self.polled.contains_key(&key);
+        self.polled.insert(key, now);
+        if began {
+            self.clear(speaker);
+        }
+    }
+
+    fn may_change(&self, key: &Key, speaker: &Speaker) -> bool {
+        let proven = self.said.get(key).is_some_and(|said| said.proven);
+        speaker.is_proven() || !proven
+    }
+
+    /// Forget every session that doesn't go on.
+    pub fn keep(&mut self, goes_on: impl Fn(&Key, &Said) -> bool) {
+        self.said.retain(|key, said| goes_on(key, said));
     }
 
     /// The latest of a repo's sessions that `goes_on`.
-    pub fn of(
-        &self,
-        repo: &RepoName,
-        goes_on: impl Fn(&SessionId, &Said) -> bool,
-    ) -> Option<&Said> {
-        let said = self
-            .0
-            .iter()
-            .filter(|(id, said)| said.repo == *repo && goes_on(id, said));
+    pub fn of(&self, repo: &RepoName, goes_on: impl Fn(&Key, &Said) -> bool) -> Option<&Said> {
+        let said = self.said.iter();
+        let said = said.filter(|(key, said)| key.0 == *repo && goes_on(key, said));
         said.map(|(_, said)| said).max_by_key(|said| said.at)
     }
 }
