@@ -301,7 +301,8 @@ pub(crate) struct Found {
     pub written: PathBuf,
     /// Where it is run from: the first place on the way to `real` that can't change, so
     /// that a program that is more than one, as coreutils is, knows which by its name.
-    pub kept: PathBuf,
+    /// `None` if there is none: an errand's box couldn't see it.
+    pub kept: Option<PathBuf>,
     pub real: PathBuf,
 }
 
@@ -312,7 +313,7 @@ impl Lookup for OnPath<'_> {
     fn program(&self, name: &str) -> Option<Found> {
         let written = program::on_path(name, self.0)?;
         let real = written.canonicalize().ok()?;
-        let kept = program::unchanging(&written).unwrap_or_else(|| real.clone());
+        let kept = program::unchanging(&written);
         Some(Found {
             written,
             kept,
@@ -414,7 +415,7 @@ fn command(
         kept,
         real,
     } = found.ok_or_else(|| format!("{program} is not on the PATH of the ludwig daemon"))?;
-    for path in [&written, &kept, &real] {
+    for path in [&written, &real].into_iter().chain(&kept) {
         if let Some(dir) = guarded.iter().find(|dir| path.starts_with(dir)) {
             let (path, dir) = (path.display(), dir.display());
             return Err(format!(
@@ -428,6 +429,10 @@ fn command(
     if !(1..=MAX_TIMEOUT).contains(&timeout) {
         return Err(format!("timeout is 1 to {MAX_TIMEOUT} seconds"));
     }
+    let kept = kept.ok_or_else(|| {
+        let (real, fixed) = (real.display(), program::FIXED.join(" or "));
+        format!("{program} is {real}, outside {fixed}, which is all that a command's box sees")
+    })?;
     Ok(Command {
         program: kept,
         args,
@@ -503,7 +508,10 @@ pub(crate) mod tests {
         fn program(&self, name: &str) -> Option<Found> {
             let found = self.programs.iter().find(|(n, ..)| *n == name);
             found.map(|(_, written, real)| Found {
-                kept: real.clone(),
+                kept: program::FIXED
+                    .iter()
+                    .any(|fixed| real.starts_with(fixed))
+                    .then(|| real.clone()),
                 written: written.clone(),
                 real: real.clone(),
             })

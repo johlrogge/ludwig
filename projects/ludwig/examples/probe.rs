@@ -531,8 +531,8 @@ fn errands(checks: &mut Checks, daemon: &Daemon, secret: &Secret) -> Result<(), 
 }
 
 /// A program that a session could change is refused when the list is read: one in a repo,
-/// one in what the list gives a repo to read, and one in a session's home. One elsewhere,
-/// as the operator's own, is taken.
+/// one in what the list gives a repo to read, and one in a session's home. One of the
+/// operator's own, in the store or /usr, is taken.
 fn programs_on_the_list(places: &Temporary, home: &Path, path: &OsStr) -> Result<usize, Failure> {
     println!("\nPrograms of commands, as the list is read");
     let tool = |dir: &Path, name: &str| -> Result<PathBuf, Failure> {
@@ -547,7 +547,6 @@ fn programs_on_the_list(places: &Temporary, home: &Path, path: &OsStr) -> Result
         tool(&places.repo("local").join("bin"), "local-tool")?,
         tool(&places.repo("given").join("bin"), "given-tool")?,
         tool(&data.join("homes/homed/bin"), "home-tool")?,
-        tool(&places.tools(), "fine-tool")?,
     ];
     for repo in ["local", "homed", "fine"] {
         fs::create_dir_all(places.repo(repo))?;
@@ -566,7 +565,7 @@ fn programs_on_the_list(places: &Temporary, home: &Path, path: &OsStr) -> Result
         entry("local", "local-tool", ""),
         entry("homed", "given-tool", &given),
         entry("homed", "home-tool", ""),
-        entry("fine", "fine-tool", ""),
+        entry("fine", "echo", ""),
     );
     let file = places.root.join("list.json");
     fs::write(&file, list)?;

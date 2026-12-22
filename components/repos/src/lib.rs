@@ -650,11 +650,17 @@ mod tests {
                 r#""program": "given", "secret": "s", "env": "T""#.into(),
                 "entry 1: commands: c: given is /srv/given/given, in /srv/given,",
             ),
+            (
+                r#""program": "opt", "secret": "s", "env": "T""#.into(),
+                "entry 1: commands: c: opt is /opt/tools/opt, outside /nix/store or /usr, \
+                 which is all that a command's box sees",
+            ),
         ] {
             let twin = Twin::default()
                 .with("gh", "/nix/store/x-gh/bin/gh")
                 .with("two", "/x/two/bin/two")
-                .with("given", "/srv/given/given");
+                .with("given", "/srv/given/given")
+                .with("opt", "/opt/tools/opt");
             let list = parse_with(&command(&fields), &twin).unwrap();
             let names: Vec<_> = list.repos.iter().map(|r| r.name.to_string()).collect();
             assert_eq!(names, ["two"], "{fields}");
