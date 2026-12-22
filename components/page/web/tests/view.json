@@ -310,6 +310,7 @@
         "issue": 13,
         "proven": true
       },
+      "ssh": [],
       "issues": {
         "state": "read",
         "cards": [
@@ -348,6 +349,7 @@
       "forYou": 0,
       "untaken": 1,
       "blocked": null,
+      "ssh": [],
       "issues": {
         "state": "read",
         "cards": [
@@ -373,6 +375,9 @@
       "forYou": 0,
       "untaken": 0,
       "blocked": null,
+      "ssh": [
+        "admin@mdma-stage2.local"
+      ],
       "issues": {
         "state": "none",
         "why": "no issues directory"
@@ -387,6 +392,7 @@
       "forYou": 0,
       "untaken": 1,
       "blocked": null,
+      "ssh": [],
       "issues": {
         "state": "read",
         "cards": [
@@ -435,6 +441,7 @@
       "forYou": 0,
       "untaken": 0,
       "blocked": null,
+      "ssh": [],
       "issues": {
         "state": "bad",
         "problem": "issues/0007-screen.md: missing the title"

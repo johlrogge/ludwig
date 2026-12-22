@@ -1076,7 +1076,12 @@ mod tests {
             ("beacon", 8),
             ("kiosk", 8),
         ];
-        let repos = repos.map(|(name, gb)| repo(name, Bytes::gb(gb)));
+        let mut repos = repos.map(|(name, gb)| repo(name, Bytes::gb(gb)));
+        repos[2].ssh = Some(repos::Ssh {
+            key: "be8e0ad8-d545".parse().unwrap(),
+            hosts: vec!["admin@mdma-stage2.local".parse().unwrap()],
+            known_hosts: "/home/n/.ssh/known_hosts".into(),
+        });
         let sessions = MemorySessions::default();
         let what = Some("permission prompt".into());
         sessions.now_run(listed(vec![
@@ -1159,6 +1164,8 @@ mod tests {
 
         let shown = serde_json::to_value(&*view(&hub)).unwrap();
         assert_eq!(shown, sample);
+        let text = shown.to_string();
+        assert!(!text.contains("be8e0ad8") && !text.contains("known_hosts"));
     }
 
     /// In the sample, the question 3 to the operator and the question 7 to mdma are about

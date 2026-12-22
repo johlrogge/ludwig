@@ -235,6 +235,11 @@ export interface Deck {
    * status, or the run that the session was of ends; null if none did.
    */
   readonly blocked: Blocked | null;
+  /**
+   * The hosts that its session may reach by SSH, as `user@name`, through an ssh agent
+   * that has the key. Empty if none. Never the key or its id.
+   */
+  readonly ssh: readonly string[];
   readonly issues: Issues;
 }
 
