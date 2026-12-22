@@ -507,6 +507,17 @@ mod tests {
         let view = hub.subscribe().unwrap().borrow().clone();
         let doing = view.decks[0].doing.as_ref().map(|now| now.text.as_str());
         assert_eq!(doing, Some("Writing the guide"));
+
+        let told = || Request::Told {
+            reported: sessions::Reported::Doing(sessions::Doing::Working),
+            missed: None,
+        };
+        let Reply::Refused(why) = send(told()) else {
+            panic!("a report through the shared socket was taken");
+        };
+        assert!(why.contains("its repo's own door"), "{why}");
+        let door = Door::Of(sender.repo.clone());
+        assert_eq!(reply(&hub, &door, call(&sender, told())), Reply::Done);
     }
 
     #[test]
