@@ -73,11 +73,13 @@ Each repo gets **a home of its own**, `~/.local/share/ludwig/homes/<repo>`, moun
       {
         "dir": "~/projects/utsikt",
         "read": ["~/projects/modular-digital-music-array"],
-        "memory": "8G"
+        "memory": "8G",
+        "color": "teal"
       }
     ]
   }
   ```
+  `color` is optional, one of `red`, `blue`, `green`, `orange`, `violet`, `teal`, `pink`, `olive`, `sky`, `amber` (#35). The first repo in the list to name a color gets it; the others get the colors still free, in list order.
 - **When something is refused:** the session is told at the start what it can see, and to ask him with `ludwig ask` for more.
 
 **What it doesn't stop:**

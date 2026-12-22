@@ -646,6 +646,14 @@ name = "page"
 version = "0.1.0"
 
 [[package]]
+name = "palette"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "parking_lot"
 version = "0.12.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -728,6 +736,7 @@ name = "repos"
 version = "0.1.0"
 dependencies = [
  "bus",
+ "palette",
  "program",
  "secrets",
  "serde",

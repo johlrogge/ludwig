@@ -461,6 +461,7 @@ mod tests {
             read: vec![],
             memory: repos::Bytes::gb(8),
             ssh: None,
+            color: None,
         };
         let places = Places {
             home: home.join("home"),

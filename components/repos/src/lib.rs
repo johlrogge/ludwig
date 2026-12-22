@@ -11,6 +11,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use bus::RepoName;
+use palette::Color;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -33,6 +34,8 @@ pub struct Repo {
     pub memory: Bytes,
     /// What its session may reach by SSH, if anything.
     pub ssh: Option<Ssh>,
+    /// The color that the operator wishes for it; another repo may have it first.
+    pub color: Option<Color>,
 }
 
 /// The operator's list, without the entries that are of no use.
@@ -107,6 +110,7 @@ struct Entry {
     read: Vec<String>,
     memory: Option<Bytes>,
     ssh: Option<ssh::SshEntry>,
+    color: Option<Color>,
 }
 
 /// The operator's list; an empty one if there is no file.
@@ -175,6 +179,7 @@ fn repo(
         read,
         memory,
         ssh,
+        color,
     } = entry;
     let dir = absolute(dir, home)?;
     let name = name_of(&dir)?;
@@ -203,6 +208,7 @@ fn repo(
         read,
         memory,
         ssh: ssh.transpose()?,
+        color,
     })
 }
 
@@ -244,6 +250,7 @@ mod tests {
             read: Vec::new(),
             memory,
             ssh: None,
+            color: None,
         }
     }
 
@@ -310,6 +317,14 @@ mod tests {
                 "entry 2: \"~b/a\" is neither an absolute path",
             ),
             (
+                r#"{ "dir": "/a", "color": "mauve" }"#,
+                "entry 2: /a: unknown variant `mauve`, expected one of `red`",
+            ),
+            (
+                r##"{ "dir": "/a", "color": "#ff0000" }"##,
+                "entry 2: /a: unknown variant `#ff0000`",
+            ),
+            (
                 r#"{ "dir": "/y/one" }"#,
                 "entry 2: /y/one is the repo one, and so is /x/one",
             ),
@@ -325,6 +340,15 @@ mod tests {
             };
             assert!(problem.starts_with(why), "{problem}");
         }
+    }
+
+    #[test]
+    fn a_repo_may_wish_for_a_color() {
+        let list = r#"{ "repos": [{ "dir": "/a", "color": "teal" }, { "dir": "/b" }] }"#;
+        let list = parse_plain(list).unwrap();
+        assert!(list.problems.is_empty(), "{:?}", problems(&list));
+        let colors: Vec<_> = list.repos.iter().map(|repo| repo.color).collect();
+        assert_eq!(colors, [Some(Color::Teal), None]);
     }
 
     #[test]

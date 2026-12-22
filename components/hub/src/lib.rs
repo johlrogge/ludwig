@@ -1042,6 +1042,7 @@ mod tests {
             read: vec![],
             memory,
             ssh: None,
+            color: None,
         }
     }
 

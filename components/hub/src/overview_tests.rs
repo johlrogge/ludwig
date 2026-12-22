@@ -49,6 +49,7 @@ impl Overview {
             read: vec![],
             memory: Bytes::gb(8),
             ssh: None,
+            color: None,
         });
         let sessions = MemorySessions::default();
         let watch = Watch::new(sessions.clone(), |dir| {

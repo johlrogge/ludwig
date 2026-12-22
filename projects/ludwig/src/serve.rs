@@ -579,6 +579,7 @@ mod tests {
             read: vec![],
             memory: Bytes::gb(8),
             ssh: None,
+            color: None,
         };
         let hub = Hub::open(
             MemoryLog::default(),
@@ -766,6 +767,7 @@ mod tests {
             read: vec![],
             memory: Bytes::gb(8),
             ssh: None,
+            color: None,
         };
         let (go_on, wait) = channel();
         let units = SlowStart(MemoryUnits::new(now), Mutex::new(wait));

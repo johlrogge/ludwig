@@ -300,6 +300,7 @@ mod tests {
             read: vec![],
             memory: Bytes::gb(8),
             ssh: None,
+            color: None,
         }
     }
 

@@ -22,6 +22,7 @@ ipc = { path = "components/ipc" }
 issue = { path = "components/issue" }
 nng = "1.0"
 page = { path = "components/page" }
+palette = { path = "components/palette" }
 program = { path = "components/program" }
 repos = { path = "components/repos" }
 runner = { path = "components/runner" }
