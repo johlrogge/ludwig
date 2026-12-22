@@ -52,7 +52,7 @@ fn render(issues: &[Issue], include_done: bool) -> String {
 }
 
 fn app() -> App<(), Ctx> {
-    app! { globals: pure(()), commands: [say, ask, show, answer, inbox, reply, start, join, stop, serve, issues] }
+    app! { globals: pure(()), commands: [say, ask, show, blocked, unblocked, answer, inbox, reply, start, join, stop, serve, issues] }
         .about("ludwig: coordinate Claude Code work across repos")
         .version(env!("CARGO_PKG_VERSION"))
 }

@@ -40,6 +40,9 @@ pub use view::{Managed, RunView, View};
 /// after printing it, so this only delays a message whose session died in between.
 const HANDOVER: TimeDelta = TimeDelta::seconds(30);
 
+/// The repo whose session coordinates the others: it hears of every other repo's block.
+const COORDINATOR: &str = "ludwig";
+
 /// Why a look was given up.
 const OVERDUE: &str = "the look takes too long";
 
@@ -430,6 +433,22 @@ impl Hub {
         self.send(Vec::new(), |bus, _, now| {
             bus.write_to(repo, text, None, now)
         })
+    }
+
+    /// The speaker's repo can't go on, and why; the coordinator hears of it at once.
+    pub fn blocked(
+        &self,
+        speaker: &Speaker,
+        reason: String,
+        issue: Option<IssueNumber>,
+    ) -> Result<(), HubError> {
+        let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
+        self.settle(|bus, now| bus.blocked(speaker, reason, issue, &coordinator, now))
+    }
+
+    /// The speaker's repo goes on; with an issue, only a block about that issue ends.
+    pub fn unblocked(&self, speaker: &Speaker, issue: Option<IssueNumber>) -> Result<(), HubError> {
+        self.settle(|bus, now| bus.unblocked(speaker, issue, now))
     }
 
     /// A session is there, though it has nothing to say yet.

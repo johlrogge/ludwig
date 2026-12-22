@@ -86,6 +86,29 @@ pub fn say(
     Ok(())
 }
 
+/// Why the session can't go on, as one argument
+#[derive(Debug, Clone, Arg)]
+#[arg(positional = "WHY")]
+pub struct Why(pub String);
+
+/// Say that this repo can't go on, and why, instead of waiting
+///
+/// Its deck on the page, and the card of the issue if one is named, show BLOCKED with the
+/// reason until `ludwig unblocked`, or a status with `ludwig say`. The coordinator, the
+/// session of the repo ludwig, gets it as a message at once.
+#[command]
+pub fn blocked(session: Session, about: About, why: Why, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+    Ok(client(ctx)?.blocked(sender(session)?, why.0, about.0)?)
+}
+
+/// Say that this repo goes on after `ludwig blocked`
+///
+/// With `--issue`, only a block about that issue ends.
+#[command]
+pub fn unblocked(session: Session, about: About, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+    Ok(client(ctx)?.unblocked(sender(session)?, about.0)?)
+}
+
 /// Ask the operator or a repo a question and print the answer
 ///
 /// The question's number goes to stderr first. If the wait is cut off, `ludwig answer`
@@ -367,6 +390,10 @@ mod tests {
             app().parse(cli! { ask --session a --to utsikt --issue "13" "?" }),
             app().parse(cli! { ask --session a --issue "#13" "?" }),
             app().parse(cli! { show --session a --issue "#13" "a.md" }),
+            app().parse(cli! { blocked --session a --issue "#13" "No network" }),
+            app().parse(cli! { blocked --session a "No network" }),
+            app().parse(cli! { unblocked --session a --issue "13" }),
+            app().parse(cli! { unblocked --session a }),
         ] {
             assert!(parsed.is_ok());
         }

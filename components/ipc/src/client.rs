@@ -102,6 +102,21 @@ impl Client {
         }
     }
 
+    /// The session's repo can't go on, and why.
+    pub fn blocked(
+        &self,
+        sender: Sender,
+        reason: String,
+        issue: Option<IssueNumber>,
+    ) -> Result<(), ClientError> {
+        done(self.request(sender, Request::Blocked { reason, issue })?)
+    }
+
+    /// The session's repo goes on.
+    pub fn unblocked(&self, sender: Sender, issue: Option<IssueNumber>) -> Result<(), ClientError> {
+        done(self.request(sender, Request::Unblocked { issue })?)
+    }
+
     /// Say that the session is there.
     pub fn arrive(&self, sender: Sender) -> Result<(), ClientError> {
         done(self.request(sender, Request::Arrive)?)

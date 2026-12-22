@@ -66,6 +66,19 @@ pub enum Value {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueNumber>,
     },
+    /// The session can't go on, and why. Its repo is blocked until a session of it says
+    /// [`Unblocked`](Self::Unblocked) or a status to the operator.
+    Blocked {
+        reason: String,
+        /// An issue of the repo that the fact is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueNumber>,
+    },
+    /// The session goes on. With an issue, only a block about that issue ends.
+    Unblocked {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        issue: Option<IssueNumber>,
+    },
     /// The session has got a message to its repo.
     Taken { message: MessageId },
     /// From the operator, or from the session that the fact is about. Closes a question

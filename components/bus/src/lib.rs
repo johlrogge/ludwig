@@ -3,6 +3,7 @@
 //! The facts are in [`fact`], [`Bus`] is their one fold, and [`view`] derives what
 //! the page shows. Nothing here reads a clock or does I/O.
 
+mod blocks;
 mod door;
 mod fact;
 mod repo;
@@ -19,6 +20,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
+pub use blocks::Block;
 pub use door::{Door, Speaker};
 pub use fact::{
     EmptySessionId, Fact, Files, MessageId, NoFiles, Sender, SessionId, Source, Subject, Value,
@@ -67,6 +69,11 @@ pub enum Refusal {
     OperatorOnly(RepoName),
     #[error("{item} is not from the repo {repo}, so its answer isn't for it")]
     NotFrom { item: MessageId, repo: RepoName },
+    #[error(
+        "the repo {repo} is not blocked on {issue}; `ludwig unblocked` without --issue ends its \
+         block"
+    )]
+    NotBlockedOn { repo: RepoName, issue: IssueNumber },
     #[error("{item} is neither from nor to the repo {repo}, so its files aren't for it")]
     NotAParty { item: MessageId, repo: RepoName },
 }
@@ -102,6 +109,8 @@ pub struct Bus {
     repo_messages: BTreeMap<MessageId, RepoMessage>,
     /// Statuses and closed items, in the order they became so.
     history: Vec<MessageId>,
+    /// The repos that can't go on.
+    blocks: BTreeMap<RepoName, Block>,
     latest: Option<DateTime<Utc>>,
 }
 
@@ -259,6 +268,7 @@ impl Bus {
                 self.heard_from(&session, place_of(&value), proven, at)
             }
         };
+        self.fold_block(repo.as_ref(), &value, at);
         let message = |session, repo, text, kind, issue| Message {
             session,
             repo,
@@ -364,7 +374,8 @@ impl Bus {
                     Some(Kind::Status) | None => {}
                 }
             }
-            Value::Message { .. } => {}
+            // Folded in above.
+            Value::Message { .. } | Value::Blocked { .. } | Value::Unblocked { .. } => {}
         }
     }
 
