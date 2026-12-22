@@ -43,16 +43,14 @@ pub fn read(files: &dyn GoalFiles, repo: &Path) -> Ledger {
             Err(e) => return Ledger::Bad(format!("tests/{name}: {e}")),
         };
         let findings = format!("{target}{FINDINGS}");
-        let record = texts
-            .get(findings.as_str())
-            .map(|text| parse_record(text, target));
+        let record = texts.get(findings.as_str()).map(|text| parse_record(text));
         let record = match record.transpose() {
             Ok(record) => record,
             Err(e) => return Ledger::Bad(format!("tests/{findings}: {e}")),
         };
         targets.push(Target {
             name: target.to_owned(),
-            fresh: freshness(&goals, record.as_ref()),
+            fresh: freshness(&goals, record.as_ref(), target),
             goals: goals.goals,
         });
     }
@@ -158,7 +156,10 @@ mod tests {
         let Ledger::Read(targets) = read(&files, repo) else {
             panic!("not read");
         };
-        let read: Vec<_> = targets.iter().map(|t| (t.name.as_str(), t.fresh)).collect();
+        let read: Vec<_> = targets
+            .iter()
+            .map(|t| (t.name.as_str(), t.fresh.clone()))
+            .collect();
         assert_eq!(
             read,
             [
@@ -171,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn a_bad_goals_file_or_record_is_named() {
+    fn a_bad_goals_file_or_record_is_named_and_a_copied_record_is_not_fresh() {
         let files = MemoryFiles::default();
         let repo = Path::new("/projects/a");
         files.put(repo, &[("spec.goals", "{}\n")]);
@@ -180,13 +181,29 @@ mod tests {
         files.put(repo, &[("spec.goals", &goals()), ("spec.findings", "x\n")]);
         let problem = "tests/spec.findings: not a record of mikado-test findings";
         assert_eq!(read(&files, repo), Ledger::Bad(problem.into()));
-        let copied = RECORD.replace("target spec", "target roadmap");
+        let roadmap = RECORD.replace("target spec", "target roadmap");
+        let goals = goals();
         files.put(
             repo,
-            &[("spec.goals", &goals()), ("spec.findings", &copied)],
+            &[
+                ("spec.goals", &goals),
+                ("spec.findings", &roadmap),
+                ("roadmap.goals", &goals),
+                ("roadmap.findings", &roadmap),
+            ],
         );
-        let problem = "tests/spec.findings: the record is of target `roadmap`, not `spec`";
-        assert_eq!(read(&files, repo), Ledger::Bad(problem.into()));
+        let Ledger::Read(targets) = read(&files, repo) else {
+            panic!("not read");
+        };
+        let fresh: Vec<_> = targets
+            .iter()
+            .map(|t| (t.name.as_str(), t.fresh.clone()))
+            .collect();
+        let copied = Stale::OtherTarget(Some("roadmap".into()));
+        assert_eq!(
+            fresh,
+            [("roadmap", Fresh::Fresh), ("spec", Fresh::NotFresh(copied))]
+        );
     }
 
     #[test]

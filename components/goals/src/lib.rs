@@ -36,15 +36,18 @@ pub struct Target {
 }
 
 /// Whether a target's goals come from the run that its findings record is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fresh {
     Fresh,
     NotFresh(Stale),
 }
 
 /// Why goals are not fresh.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stale {
+    /// The record is of the target named, or names none: it was copied or renamed, and
+    /// doesn't tell of this target's run (mikado-test's ADR-026).
+    OtherTarget(Option<String>),
     /// The goals and the record name different sources.
     OtherRun,
     /// There is no `<target>.findings`.
@@ -55,22 +58,30 @@ pub enum Stale {
 
 impl fmt::Display for Stale {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Stale::OtherRun => "another run than the record",
-            Stale::NoRecord => "no record",
-            Stale::NoSource => "no source",
-        })
+        match self {
+            Stale::OtherTarget(Some(other)) => write!(f, "the record is of target `{other}`"),
+            Stale::OtherTarget(None) => f.write_str("the record names no target"),
+            Stale::OtherRun => f.write_str("another run than the record"),
+            Stale::NoRecord => f.write_str("no record"),
+            Stale::NoSource => f.write_str("no source"),
+        }
     }
 }
 
-/// Whether `goals` come from the run that `record` is of; `None` if there is no record.
-pub fn freshness(goals: &Goals, record: Option<&Record>) -> Fresh {
-    let stale = match (&goals.source, record.map(|record| &record.source)) {
-        (None, _) => Stale::NoSource,
-        (Some(_), None) => Stale::NoRecord,
-        (Some(_), Some(None)) => Stale::NoSource,
-        (Some(goals), Some(Some(record))) if goals == record => return Fresh::Fresh,
-        (Some(_), Some(Some(_))) => Stale::OtherRun,
+/// Whether the goals of `target` come from the run that `record` is of; `None` if there
+/// is no record. As mikado-test reads a record: whether there is one, its target, then its
+/// source.
+pub fn freshness(goals: &Goals, record: Option<&Record>, target: &str) -> Fresh {
+    let Some(record) = record else {
+        return Fresh::NotFresh(Stale::NoRecord);
+    };
+    if record.target.as_deref() != Some(target) {
+        return Fresh::NotFresh(Stale::OtherTarget(record.target.clone()));
+    }
+    let stale = match (&goals.source, &record.source) {
+        (Some(goals), Some(record)) if goals == record => return Fresh::Fresh,
+        (Some(_), Some(_)) => Stale::OtherRun,
+        (None, _) | (_, None) => Stale::NoSource,
     };
     Fresh::NotFresh(stale)
 }
@@ -174,16 +185,14 @@ fn object(line: &str) -> Result<serde_json::Map<String, Value>, String> {
 /// What the header of a `<target>.findings` record says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-    /// Its `target` line: the spec target that it is the record of.
-    pub target: String,
+    /// Its `target` line: the spec target that it is the record of, if it names one.
+    pub target: Option<String>,
     /// Its `source` line's fingerprint, if it has one.
     pub source: Option<String>,
 }
 
-/// The header of the findings record of `target`, version 1: the lines up to the first
-/// blank one. A record of another target is refused, as mikado-test refuses it (its
-/// ADR-026): it was copied or renamed, and doesn't tell of this target's run.
-pub fn parse_record(text: &str, target: &str) -> Result<Record, String> {
+/// The header of a findings record, version 1: the lines up to the first blank one.
+pub fn parse_record(text: &str) -> Result<Record, String> {
     let mut header = text.lines().take_while(|line| !line.trim().is_empty());
     match header
         .next()
@@ -203,13 +212,8 @@ pub fn parse_record(text: &str, target: &str) -> Result<Record, String> {
         of = of.or_else(|| value("target "));
         source = source.or_else(|| value("source "));
     }
-    let of = of.ok_or("the record names no target")?;
-    if of != target {
-        let error = format!("the record is of target `{of}`, not `{target}`");
-        return Err(error);
-    }
     Ok(Record {
-        target: of.to_owned(),
+        target: of.map(str::to_owned),
         source: source.map(str::to_owned),
     })
 }
@@ -307,37 +311,47 @@ mod tests {
 
     #[test]
     fn a_records_header_is_read() {
-        let record = parse_record(RECORD, "spec").unwrap();
+        let record = parse_record(RECORD).unwrap();
         let want = Record {
-            target: "spec".into(),
+            target: Some("spec".into()),
             source: Some("0123456789abcdef".into()),
         };
         assert_eq!(record, want);
         let without = RECORD.replace("source 0123456789abcdef\n", "");
-        assert_eq!(parse_record(&without, "spec").unwrap().source, None);
+        assert_eq!(parse_record(&without).unwrap().source, None);
         let below = format!("{without}source 0123\n");
-        assert_eq!(parse_record(&below, "spec").unwrap().source, None);
+        assert_eq!(parse_record(&below).unwrap().source, None);
         assert_eq!(
-            parse_record(&RECORD.replace("findings 1", "findings 2"), "spec"),
+            parse_record(&RECORD.replace("findings 1", "findings 2")),
             Err("line 1: unknown version 2: Ludwig reads 1".into())
         );
         assert_eq!(
-            parse_record("passing  example  spec::livable\n", "spec"),
+            parse_record("passing  example  spec::livable\n"),
             Err("not a record of mikado-test findings".into())
         );
     }
 
     #[test]
-    fn a_record_of_another_target_is_refused() {
+    fn a_record_of_another_target_or_of_none_tells_nothing_of_this_ones_run() {
+        let goals = Goals {
+            source: Some("0123456789abcdef".into()),
+            goals: vec![],
+        };
+        let record = parse_record(RECORD).unwrap();
+        assert_eq!(freshness(&goals, Some(&record), "spec"), Fresh::Fresh);
+        let copied = Stale::OtherTarget(Some("spec".into()));
         assert_eq!(
-            parse_record(RECORD, "roadmap"),
-            Err("the record is of target `spec`, not `roadmap`".into())
+            freshness(&goals, Some(&record), "roadmap"),
+            Fresh::NotFresh(copied.clone())
         );
-        let without = RECORD.replace("target spec\n", "");
+        assert_eq!(copied.to_string(), "the record is of target `spec`");
+        let none = parse_record(&RECORD.replace("target spec\n", "")).unwrap();
+        let unnamed = Stale::OtherTarget(None);
         assert_eq!(
-            parse_record(&without, "spec"),
-            Err("the record names no target".into())
+            freshness(&goals, Some(&none), "spec"),
+            Fresh::NotFresh(unnamed.clone())
         );
+        assert_eq!(unnamed.to_string(), "the record names no target");
     }
 
     #[test]
@@ -347,20 +361,23 @@ mod tests {
             goals: vec![],
         };
         let record = |source: Option<&str>| Record {
-            target: "spec".into(),
+            target: Some("spec".into()),
             source: source.map(str::to_owned),
         };
         let stale = Fresh::NotFresh;
         let a = Some("a");
-        assert_eq!(freshness(&goals(a), Some(&record(a))), Fresh::Fresh);
-        let other = freshness(&goals(a), Some(&record(Some("b"))));
+        assert_eq!(freshness(&goals(a), Some(&record(a)), "spec"), Fresh::Fresh);
+        let other = freshness(&goals(a), Some(&record(Some("b"))), "spec");
         assert_eq!(other, stale(Stale::OtherRun));
-        assert_eq!(freshness(&goals(a), None), stale(Stale::NoRecord));
-        let none = freshness(&goals(a), Some(&record(None)));
+        assert_eq!(freshness(&goals(a), None, "spec"), stale(Stale::NoRecord));
+        let none = freshness(&goals(a), Some(&record(None)), "spec");
         assert_eq!(none, stale(Stale::NoSource));
-        let none = freshness(&goals(None), Some(&record(a)));
+        let none = freshness(&goals(None), Some(&record(a)), "spec");
         assert_eq!(none, stale(Stale::NoSource));
-        assert_eq!(freshness(&goals(None), None), stale(Stale::NoSource));
+        assert_eq!(
+            freshness(&goals(None), None, "spec"),
+            stale(Stale::NoRecord)
+        );
         assert_eq!(Stale::OtherRun.to_string(), "another run than the record");
     }
 }

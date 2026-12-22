@@ -171,7 +171,7 @@ fn doing_goal(issues: Option<&Shelf>) -> Option<&str> {
 fn freshness(targets: &[Target]) -> Freshness {
     let stale: Vec<_> = targets
         .iter()
-        .filter_map(|target| match target.fresh {
+        .filter_map(|target| match &target.fresh {
             Fresh::Fresh => None,
             Fresh::NotFresh(why) => Some(format!("{why} (tests/{}.goals)", short(&target.name))),
         })
