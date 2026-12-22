@@ -14,3 +14,15 @@ Joakim, question 369, from #30's plan (`docs/secrets.md`, "Not in slice 1"): API
 Done when a session runs a listed command that needs a secret, gets its output, and `just probe-sandbox` can't get the secret: not in the session's files, environment or the output, and not by naming a command that isn't listed or passing arguments the entry doesn't allow.
 
 Needs a plan Joakim has OK'd before it is built.
+
+## Design (architect, 2026-12-22; not yet OK'd)
+
+- `ludwig run <name> [values]` through the repo's own door; only that repo's `commands` in `repos.json`.
+- An entry: `program` (resolved on the daemon's PATH when the list is read; refused inside any repo or `read` dir), `args` of fixed strings and typed slots (`{"number": label}`, `{"choice": [..]}`; no free text, no value starting with `-`, one argv element each, no shell), `secret`, `env` (not PATH, HOME, LD_*, BASH_ENV, ENV), `standing` (default false), `timeout` (default 60 s, at most 600). No working dir.
+- It runs in a box of its own (bubblewrap, own user namespace): read-only `/nix/store`, `/usr`, a few files of `/etc`; tmpfs home and cwd; no checkout, no `~/.config/gh`, no nix-daemon, runtime dir, D-Bus, ssh agent or door; internet only through pasta. Environment cleared, then PATH, HOME, LANG and the secret's variable, never in an argv. The secret is fetched per run and wiped.
+- Output: stdout and stderr together, capped at 1 MiB; withheld whole if it holds the secret raw, base64 (standard, URL-safe, padded or not, every alignment), hex or percent-encoded. The args rule is the boundary; matching is a backstop.
+- Approval: a run card from Ludwig with the exact argv, Run and Refuse, answerable only through the operator door; the argv is frozen when asked; an answer after 30 minutes is refused as expired. One run per repo at a time.
+- Facts: `RunAsked{id, name, argv}`, `RunAnswered{id, run}`, `RunEnded{id, outcome}` (from a new source, Ludwig itself). Output is memory, dropped once fetched or after 10 minutes.
+- Exit code: the command's own; 125 with `ludwig: <why>` for every failure on Ludwig's side.
+- Owners: `repos` (Command, bind), `sandbox` (the box's arguments), a new `components/errand` (one run, behind an `Errands` trait with a memory twin), `hub` (the run fold), `bus`, `page`, the CLI. `just probe-sandbox` tries env-printing commands, extra or flag-like values, `--jq`, a repo-local program, approving through the session's door and answering late.
+- Not in the first slice: free-text slots, `gh api`, working dirs, extra env, per-host network filters, several secrets per command, streaming.
