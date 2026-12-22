@@ -4,6 +4,7 @@
 //! A session in a sandbox with a home of its own is not among them.
 
 mod claude;
+pub mod hook;
 mod memory;
 
 use std::collections::BTreeMap;
