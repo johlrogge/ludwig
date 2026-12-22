@@ -174,8 +174,6 @@ fn object(line: &str) -> Result<serde_json::Map<String, Value>, String> {
 /// What the header of a `<target>.findings` record says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-    /// Its `crate` line: the crate's name and version, as `thermostat 0.1.0`.
-    pub krate: Option<String>,
     /// Its `target` line: the spec target that it is the record of.
     pub target: String,
     /// Its `source` line's fingerprint, if it has one.
@@ -207,7 +205,6 @@ pub fn parse_record(text: &str, target: &str) -> Result<Record, String> {
         return Err(error);
     }
     Ok(Record {
-        krate: value("crate "),
         target: of,
         source: value("source "),
     })
@@ -308,7 +305,6 @@ mod tests {
     fn a_records_header_is_read() {
         let record = parse_record(RECORD, "spec").unwrap();
         let want = Record {
-            krate: Some("thermostat 0.1.0".into()),
             target: "spec".into(),
             source: Some("0123456789abcdef".into()),
         };
@@ -347,7 +343,6 @@ mod tests {
             goals: vec![],
         };
         let record = |source: Option<&str>| Record {
-            krate: None,
             target: "spec".into(),
             source: source.map(str::to_owned),
         };
