@@ -23,10 +23,13 @@ Interviewed: mikado-test (331), hicli (332), moniker (333). MDMA is cutting over
 
 ## New needs, beyond MDMA's decisions
 
-- hicli: read access to mdma-cli and ctx (a hole in its sandbox: Joakim's call).
-- hicli and moniker: CI on GitHub that a session can see (#21, GitHub from a sandbox).
-- moniker: a headless browser in its own devenv for its web tests.
+Joakim's answers (question 340):
+
+- hicli reads no other repo: mdma-cli, ctx and moniker are its consumers, and it has studied them already.
+- moniker gets a headless browser in its own `devenv.nix`, for its web tests.
+- CI on GitHub for hicli and moniker waits on #21 (GitHub from a sandbox).
 - mikado-test: `ludwig doing --issue N`; a `VISION.md` drawn out of Joakim.
+- Every Rust repo (hicli, moniker, MDMA and later ones) plans with mikado-test and tests the plan with it, and Ludwig shows the goals being worked on. So mikado-test's own cut-over also writes down how another repo adopts it.
 
 ## Order
 
