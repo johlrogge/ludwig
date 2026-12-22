@@ -483,6 +483,7 @@ dependencies = [
  "runner",
  "serde",
  "serde_json",
+ "sessions",
  "tempfile",
  "thiserror 2.0.21",
 ]
@@ -873,6 +874,7 @@ name = "sessions"
 version = "0.1.0"
 dependencies = [
  "bus",
+ "chrono",
  "program",
  "serde",
  "serde_json",

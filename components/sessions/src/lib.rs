@@ -11,13 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use bus::{RepoName, SessionId};
-use serde::Serialize;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
 
 pub use claude::ClaudeCode;
 pub use memory::MemorySessions;
 
 /// What a session that runs does, the most pressing first. The page gets it like this.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Doing {
     /// It is stuck until the operator does something in its terminal.
@@ -28,6 +29,25 @@ pub enum Doing {
     },
     Working,
     Idle,
+}
+
+/// What a session in a sandbox reports of itself, through Claude Code's hooks: Claude Code
+/// outside can't see into a sandbox. Never a fact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reported {
+    /// It began, or began again.
+    Started,
+    Doing(Doing),
+    Ended,
+}
+
+/// Reports of a session that didn't get through, since the last one that did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Missed {
+    pub count: u32,
+    /// When the first of them was missed.
+    pub since: DateTime<Utc>,
 }
 
 /// A session that runs.

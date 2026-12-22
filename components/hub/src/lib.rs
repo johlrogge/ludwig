@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use ::sessions::{SessionsError, Watch};
+use ::sessions::{Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{Answer, Ask, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
@@ -412,6 +412,21 @@ impl Hub {
         owner.progress.set(speaker, text, now)?;
         owner.publish();
         Ok(())
+    }
+
+    /// What Claude Code's hooks tell of a session in a sandbox, and how many reports of it
+    /// didn't get through before. Only through its repo's own door. Never stored.
+    pub fn told(
+        &self,
+        speaker: &Speaker,
+        reported: Reported,
+        missed: Option<Missed>,
+    ) -> Result<(), HubError> {
+        if !speaker.is_proven() {
+            return Err(DoingError::NotOwnDoor.into());
+        }
+        let _ = (reported, missed);
+        Err(DoingError::NotOwnDoor.into())
     }
 
     fn done_doing(&self, speaker: &Speaker) {

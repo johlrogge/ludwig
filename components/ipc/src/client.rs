@@ -7,6 +7,7 @@ use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
 use nng::{Error, Protocol, Socket};
 use runner::{Conversation, RunId};
+use sessions::{Missed, Reported};
 
 use crate::{Call, Command, Guide, MAX_MESSAGE, Reply, Request, RunNow, Sent, UNREADABLE};
 
@@ -59,13 +60,22 @@ impl ClientError {
 /// Connects anew for every request, so a daemon that is gone is noticed at once.
 pub struct Client {
     address: String,
+    /// For each request of a session.
+    limit: Duration,
 }
 
 impl Client {
     pub fn new(address: impl Into<String>) -> Self {
         Self {
             address: address.into(),
+            limit: TIMEOUT,
         }
+    }
+
+    /// The same, but a session's request is given up if sending it, or then its reply,
+    /// takes longer than `limit`.
+    pub fn within(self, limit: Duration) -> Self {
+        Self { limit, ..self }
     }
 
     /// To the operator, unless `to` names a repo. `issue` is one of the sender's repo,
@@ -155,6 +165,16 @@ impl Client {
         done(self.request(sender, Request::Doing(text))?)
     }
 
+    /// What Claude Code's hooks tell of the session, and what didn't get through before.
+    pub fn told(
+        &self,
+        sender: Sender,
+        reported: Reported,
+        missed: Option<Missed>,
+    ) -> Result<(), ClientError> {
+        done(self.request(sender, Request::Told { reported, missed })?)
+    }
+
     /// The next message to the sender's repo, if there is one. The session that got it
     /// [takes](Self::take) it once it has printed it.
     pub fn next_message(&self, sender: Sender) -> Result<Option<Incoming>, ClientError> {
@@ -212,7 +232,7 @@ impl Client {
     }
 
     fn request(&self, from: Sender, what: Request) -> Result<Reply, ClientError> {
-        self.call(TIMEOUT, &Call::Session { from, what })
+        self.call(self.limit, &Call::Session { from, what })
     }
 
     fn command(&self, command: Command) -> Result<Reply, ClientError> {
@@ -241,7 +261,7 @@ impl Client {
         socket
             .set_opt::<ResendTime>(None)
             .and_then(|()| socket.set_opt::<RecvMaxSize>(MAX_MESSAGE))
-            .and_then(|()| socket.set_opt::<SendTimeout>(Some(TIMEOUT)))
+            .and_then(|()| socket.set_opt::<SendTimeout>(Some(TIMEOUT.min(limit))))
             .and_then(|()| socket.set_opt::<RecvTimeout>(Some(limit)))
             .map_err(ClientError::Transport)?;
         socket.dial(&self.address).map_err(|e| match e {

@@ -22,6 +22,11 @@ pub enum DoingError {
          door may change it"
     )]
     Proven,
+    #[error(
+        "only a session in a sandbox reports through Claude Code's hooks, through its repo's \
+         own door; this came through the shared socket"
+    )]
+    NotOwnDoor,
     #[error("the text must be one line, without control or format characters: {0:?}")]
     Unprintable(String),
 }
