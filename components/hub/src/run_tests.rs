@@ -105,7 +105,21 @@ impl Fixture {
     }
 
     fn with(log: MemoryLog, script: Vec<Scripted>, secrets: MemorySecrets) -> Self {
-        let clock = Arc::new(Mutex::new("2026-12-22T14:00:00Z".parse().unwrap()));
+        Self::at(
+            "2026-12-22T14:00:00Z".parse().unwrap(),
+            log,
+            script,
+            secrets,
+        )
+    }
+
+    fn at(
+        start: DateTime<Utc>,
+        log: MemoryLog,
+        script: Vec<Scripted>,
+        secrets: MemorySecrets,
+    ) -> Self {
+        let clock = Arc::new(Mutex::new(start));
         let read = clock.clone();
         let now = move || *read.lock().unwrap();
         let units = MemoryUnits::new(now.clone());
@@ -146,9 +160,9 @@ impl Fixture {
 
     /// The same log, as a daemon that starts again sees it.
     fn restart(self) -> Self {
-        let log = self.log.clone();
+        let (log, now) = (self.log.clone(), *self.clock.lock().unwrap());
         drop(self);
-        Self::with(log, vec![], MemorySecrets::default())
+        Self::at(now, log, vec![], MemorySecrets::default())
     }
 
     fn tick(&self, by: TimeDelta) {
@@ -608,4 +622,27 @@ fn a_run_that_ludwig_fails_at_ends_and_says_so() {
         .panics
         .store(false, std::sync::atomic::Ordering::SeqCst);
     assert!(fixture.run("status", &[]).is_ok(), "the next one runs");
+}
+
+#[test]
+fn a_run_that_expired_before_a_restart_stays_expired() {
+    let fixture = Fixture::new(vec![]);
+    let late = fixture.run("ci", &["1"]).unwrap();
+    fixture.tick(ANSWER_WITHIN);
+    let expired = failed("the operator did not answer within 30 minutes, so it did not run");
+    assert_eq!(fixture.result(late), expired);
+    let fixture = fixture.restart();
+    assert_eq!(fixture.result(late), expired);
+    assert_eq!(fixture.deck(), [RunState::Expired]);
+
+    let waiting = fixture.run("ci", &["2"]).unwrap();
+    fixture.tick(ANSWER_WITHIN - TimeDelta::seconds(1));
+    let fixture = fixture.restart();
+    fixture.tick(TimeDelta::seconds(1));
+    let unanswered = failed("not run: Ludwig restarted before it was answered");
+    assert_eq!(
+        fixture.result(waiting),
+        unanswered,
+        "its wait ended with the restart"
+    );
 }

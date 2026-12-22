@@ -46,8 +46,9 @@ pub struct Errand {
     pub asked: DateTime<Utc>,
     answer: Option<bool>,
     ended: Option<RunOutcome>,
-    /// Asked of a daemon before this one.
-    before: bool,
+    /// When this daemon began, if the run was asked of one before it: that one's end
+    /// ended the run's wait too.
+    before: Option<DateTime<Utc>>,
 }
 
 /// Where a run stands.
@@ -77,23 +78,27 @@ impl Errand {
             return Stage::Lost(why);
         }
         let approved = self.standing || self.answer == Some(true);
-        match (self.answer, approved, self.before) {
+        let waited = self.before.unwrap_or(now) - self.asked >= ANSWER_WITHIN;
+        match (self.answer, approved, self.before.is_some()) {
             (Some(false), _, _) => Stage::Refused,
             (_, true, true) => Stage::Unknown,
-            (_, false, true) => Stage::Unanswered,
             (_, true, false) => Stage::Running,
-            _ if now - self.asked >= ANSWER_WITHIN => Stage::Expired,
+            _ if waited => Stage::Expired,
+            (_, false, true) => Stage::Unanswered,
             _ => Stage::Waiting,
         }
     }
 }
 
 impl Errands {
-    /// The runs as the log has them, each from a daemon before this one.
-    pub fn replay<'a>(facts: impl IntoIterator<Item = &'a Fact>) -> Self {
+    /// The runs as the log has them, each from a daemon before this one, which began `now`.
+    pub fn replay<'a>(facts: impl IntoIterator<Item = &'a Fact>, now: DateTime<Utc>) -> Self {
         let mut errands = Self::default();
         facts.into_iter().for_each(|fact| errands.apply(fact));
-        errands.runs.values_mut().for_each(|run| run.before = true);
+        errands
+            .runs
+            .values_mut()
+            .for_each(|run| run.before = Some(now));
         errands
     }
 
@@ -124,7 +129,7 @@ impl Errands {
                     asked: *fact.timestamp(),
                     answer: None,
                     ended: None,
-                    before: false,
+                    before: None,
                 };
                 self.runs.entry(*id).or_insert(run);
             }

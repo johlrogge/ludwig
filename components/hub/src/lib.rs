@@ -201,7 +201,7 @@ impl Hub {
             .iter()
             .filter_map(bus::device_fact)
             .for_each(|fact| devices.apply(fact));
-        let errands = Errands::replay(&facts);
+        let errands = Errands::replay(&facts, now());
         let mut owner = Owner {
             bus: Bus::replay(facts),
             log: Box::new(log),
