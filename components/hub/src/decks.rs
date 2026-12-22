@@ -73,7 +73,7 @@ pub enum Issues {
     Bad {
         problem: String,
     },
-    /// Its issues that aren't done, by number.
+    /// Its issues that aren't done, by stage, then by number.
     Read {
         cards: Vec<Card>,
     },
@@ -84,6 +84,8 @@ pub enum Issues {
 pub struct Card {
     pub number: IssueNumber,
     pub title: String,
+    /// The issue file's text after its title, trimmed; Markdown, not rendered.
+    pub body: String,
     pub stage: Stage,
     /// Its open questions and documents, put off or not.
     pub for_you: usize,
@@ -102,6 +104,17 @@ pub enum Stage {
     Handed { message: MessageId, taken: bool },
     /// The only one that can be handed over.
     Next,
+}
+
+impl Stage {
+    /// Where its cards go in a deck: work in hand first, then what is next.
+    fn rank(&self) -> u8 {
+        match self {
+            Stage::Doing { .. } => 0,
+            Stage::Handed { .. } => 1,
+            Stage::Next => 2,
+        }
+    }
 }
 
 /// What is known, for the decks.
@@ -158,12 +171,14 @@ where
         Some(Some(Shelf::Bad(problem))) => Issues::Bad {
             problem: problem.clone(),
         },
-        Some(Some(Shelf::Read(issues))) => Issues::Read {
-            cards: issues
+        Some(Some(Shelf::Read(issues))) => {
+            let mut cards: Vec<_> = issues
                 .iter()
                 .filter_map(|issue| card(issue, &threads, session, block))
-                .collect(),
-        },
+                .collect();
+            cards.sort_by_key(|card| (card.stage.rank(), card.number));
+            Issues::Read { cards }
+        }
     };
     Deck {
         repo: repo.clone(),
@@ -213,6 +228,7 @@ fn card(
     Some(Card {
         number: issue.number,
         title: issue.title.clone(),
+        body: issue.body.clone(),
         stage,
         for_you: thread.for_you,
         waits_for: thread.waits_for.into_iter().collect(),

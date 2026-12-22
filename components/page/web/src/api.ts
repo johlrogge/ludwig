@@ -266,13 +266,15 @@ export type Issues =
   | { readonly state: "unread" }
   /** A file can't be read, and no cards are shown; `problem` names the file. */
   | { readonly state: "bad"; readonly problem: string }
-  /** Its open issues, by number. */
+  /** Its open issues: doing, then handed, then next; within a stage by number. */
   | { readonly state: "read"; readonly cards: readonly Card[] };
 
 /** An issue that isn't done. */
 export interface Card {
   readonly number: number;
   readonly title: string;
+  /** The issue file's text after its title, trimmed: Markdown, shown as plain text. */
+  readonly body: string;
   readonly stage: Stage;
   /** Open questions and documents that name it. */
   readonly forYou: number;

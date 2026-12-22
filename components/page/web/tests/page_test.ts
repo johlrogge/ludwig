@@ -4,7 +4,7 @@ import { start } from "../src/app.ts";
 import { page } from "../src/page.ts";
 import { renderer } from "../src/reconcile.ts";
 import { type Action, type Effect, init, update } from "../src/state.ts";
-import { FakeDocument, type FakeElement } from "./dom.ts";
+import { FakeDocument, FakeElement } from "./dom.ts";
 import {
   question,
   running,
@@ -38,6 +38,17 @@ function open(...actions: Action[]) {
 
 const arrived = (view = sample): Action => ({ type: "view", view });
 const texts = (nodes: FakeElement[]) => nodes.map((node) => node.text);
+
+/** The paragraphs and the headlines that open cards, in document order. */
+const linesIn = (node: FakeElement): FakeElement[] =>
+  node.children.flatMap((child) =>
+    child instanceof FakeElement
+      ? [
+        ...(["p", "summary"].includes(child.tag) ? [child] : []),
+        ...linesIn(child),
+      ]
+      : []
+  );
 
 const button = (node: FakeElement, label: string) => {
   const found = node.all("button").find(({ text }) => text === label);
@@ -306,7 +317,7 @@ Deno.test("what isn't told of a session isn't made up", () => {
       "It ran at the last look. Not known what it does now",
     ],
   );
-  assert.deepEqual(root.all("details"), []);
+  assert.deepEqual(section(root, "sessions").all("details"), []);
 });
 
 Deno.test("a session that is stuck doesn't count as an item in the title", () => {
@@ -317,7 +328,7 @@ Deno.test("a session that is stuck doesn't count as an item in the title", () =>
 Deno.test("ended sessions are folded away until the user opens them", () => {
   const { doc, root, dispatch } = open(doing(ENDED));
   assert.match(root.text, /No session runs\./);
-  const [fold] = root.all("details");
+  const [fold] = section(root, "sessions").all("details");
   assert.equal(fold!.getAttribute("open"), null);
   const summary = fold!.all("summary")[0]!;
   assert.equal(summary.text, "Ended: 1");
@@ -328,7 +339,7 @@ Deno.test("ended sessions are folded away until the user opens them", () => {
   doc.activeElement = summary;
   dispatch(doing({ state: "working" }, ENDED, ENDED));
   assert.equal(summary.text, "Ended: 2");
-  assert.equal(root.all("details")[0], fold);
+  assert.equal(section(root, "sessions").all("details")[0], fold);
   assert.equal(fold!.getAttribute("open"), "");
   assert.equal(doc.activeElement, summary);
   assert.equal(fold!.all("li").length, 2);
@@ -336,7 +347,7 @@ Deno.test("ended sessions are folded away until the user opens them", () => {
   // A look that failed, and the next one that didn't.
   dispatch(doing(RAN, NOT_SEEN, NOT_SEEN));
   assert.equal(summary.text, "Not known to run: 2");
-  assert.equal(root.all("details")[0], fold);
+  assert.equal(section(root, "sessions").all("details")[0], fold);
   assert.equal(fold!.getAttribute("open"), "");
   assert.equal(doc.activeElement, summary);
   dispatch(doing({ state: "working" }, ENDED, ENDED));
@@ -345,9 +356,9 @@ Deno.test("ended sessions are folded away until the user opens them", () => {
 
   // It stays open even if there was nothing to fold for a while.
   dispatch(doing({ state: "working" }));
-  assert.deepEqual(root.all("details"), []);
+  assert.deepEqual(section(root, "sessions").all("details"), []);
   dispatch(doing(ENDED));
-  const [again] = root.all("details");
+  const [again] = section(root, "sessions").all("details");
   assert.equal(again!.getAttribute("open"), "");
   again!.fire("toggle", { currentTarget: { open: false } });
   assert.equal(again!.getAttribute("open"), null);
@@ -719,7 +730,7 @@ Deno.test("focus on a repo's button survives repos and memory that change", () =
 
 const decks = (root: FakeElement) =>
   section(root, "overview").all("section").map((deck) => ({
-    lines: texts(deck.all("p")),
+    lines: texts(linesIn(deck)),
     buttons: texts(deck.all("button")),
   }));
 
@@ -810,7 +821,7 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
   assert.equal(card.all("p")[0]!.text, `BLOCKED: ${reason}`);
   assert.deepEqual([deck.all("b"), deck.all("img")], [[], []]);
   assert.deepEqual(
-    deck.all("li").map((li) => li.all("p")[0]!.getAttribute("class")),
+    deck.all("li").map((li) => linesIn(li)[0]!.getAttribute("class")),
     ["title", "blocked", "title"],
   );
 
@@ -831,7 +842,7 @@ Deno.test("each deck is named by its repo, and each button by its card", () => {
   const { root } = open(arrived());
   const overview = section(root, "overview");
   const byId = (id: string | null) =>
-    overview.all("p").find((p) => p.getAttribute("id") === id)?.text;
+    linesIn(overview).find((p) => p.getAttribute("id") === id)?.text;
   assert.deepEqual(
     overview.all("section").map((deck) =>
       byId(deck.getAttribute("aria-labelledby"))
@@ -870,7 +881,7 @@ Deno.test("work on this sends the card, and waits until the view shows it handed
   );
   assert.equal(overview.all("button").length, 2);
   assert.equal(
-    texts(overview.all("li").at(-1)!.all("p")).join(" / "),
+    texts(linesIn(overview.all("li").at(-1)!)).join(" / "),
     "#3 Show the battery / Taken, no reply yet",
   );
 });
@@ -907,7 +918,7 @@ Deno.test("a failed start on a handed card says why until dismissed", () => {
     error: "beacon couldn't be started",
   });
   const card = () => overview.all("li").at(-1)!;
-  assert.deepEqual(texts(card().all("p")), [
+  assert.deepEqual(texts(linesIn(card())), [
     "#3 Show the battery",
     "Not taken yet",
     "beacon couldn't be started",
@@ -915,7 +926,7 @@ Deno.test("a failed start on a handed card says why until dismissed", () => {
   const dismiss = card().all("button").at(-1)!;
   assert.equal(dismiss.text, "Dismiss");
   dismiss.fire("click");
-  assert.deepEqual(texts(card().all("p")), [
+  assert.deepEqual(texts(linesIn(card())), [
     "#3 Show the battery",
     "Not taken yet",
   ]);
@@ -926,7 +937,7 @@ Deno.test("a card worked on where nothing runs, or nobody knows, says so", () =>
   const notes = (session: "runs" | "none" | "unknown") => {
     const view = withStage(3, { state: "doing", session });
     const { root } = open(arrived(view));
-    return texts(section(root, "overview").all("li").at(-1)!.all("p"));
+    return texts(linesIn(section(root, "overview").all("li").at(-1)!));
   };
   assert.deepEqual(notes("runs"), ["#3 Show the battery"]);
   assert.deepEqual(notes("none"), [
@@ -937,6 +948,53 @@ Deno.test("a card worked on where nothing runs, or nobody knows, says so", () =>
     "#3 Show the battery",
     "Marked as being worked on; not known whether a session runs",
   ]);
+});
+
+Deno.test("a card opens to show its text as it is, and stays open", () => {
+  const { root, dispatch } = open(arrived());
+  const overview = section(root, "overview");
+  const card = () => overview.all("li")[0]!;
+  const fold = () => card().all("details")[0]!;
+  assert.equal(fold().getAttribute("open"), null);
+  assert.deepEqual(texts(linesIn(card())), [
+    "BLOCKED: The sandbox has no network, so the probe can't run",
+    "#13 Overview of decks and cards",
+    "Waiting for you: 1",
+    "Waits for repo mdma",
+  ]);
+
+  // What the browser does when the user opens it, by a click or the keyboard.
+  const opened = fold();
+  opened.setAttribute("open", "");
+  opened.fire("toggle", { currentTarget: { open: true } });
+  const body = () =>
+    card().all("p").find((p) => p.getAttribute("class") === "body");
+  assert.equal(body()?.text, "One deck per repo.\n\nA card <b>per</b> issue.");
+  assert.deepEqual([card().all("b"), body()!.children.length], [[], 1]);
+
+  dispatch(arrived());
+  assert.equal(fold(), opened);
+  assert.equal(fold().getAttribute("open"), "");
+  assert.ok(body());
+  // Only this card: utsikt's and beacon's stay closed.
+  assert.equal(
+    overview.all("p").filter((p) => p.getAttribute("class") === "body").length,
+    1,
+  );
+
+  fold().fire("toggle", { currentTarget: { open: false } });
+  assert.equal(fold().getAttribute("open"), null);
+  assert.equal(body(), undefined);
+});
+
+Deno.test("a card with no text below its title says so when opened", () => {
+  const { root } = open(arrived());
+  const card = section(root, "overview").all("li")[2]!;
+  card.all("details")[0]!.fire("toggle", { currentTarget: { open: true } });
+  assert.equal(
+    texts(linesIn(card))[1],
+    "No text below the title.",
+  );
 });
 
 Deno.test("a deck says when its issues aren't read yet, or none are open", () => {

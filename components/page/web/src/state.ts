@@ -33,6 +33,8 @@ export interface State {
   readonly unfolded: boolean;
   /** Issues being handed to their repo with "work on this", by `cardKey`. */
   readonly handing: ReadonlyMap<string, Handing>;
+  /** The cards opened to show their text, by `cardKey`; the page's own, kept across views. */
+  readonly opened: ReadonlySet<string>;
 }
 
 /** What can be answered: an item for the operator, or a message between repos. */
@@ -151,7 +153,13 @@ export type Action =
   | { readonly type: "dismiss"; readonly item: number }
   /** Takes away a card's failed attempt, once the operator has read it. */
   | { readonly type: "dismissHanding"; readonly card: CardSubject }
-  | { readonly type: "unfolded"; readonly open: boolean };
+  | { readonly type: "unfolded"; readonly open: boolean }
+  /** Opens a card to show its text, or closes it. */
+  | {
+    readonly type: "opened";
+    readonly card: CardSubject;
+    readonly open: boolean;
+  };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
@@ -179,6 +187,7 @@ export const init: Step<State, Effect> = {
     runs: new Map(),
     unfolded: false,
     handing: new Map(),
+    opened: new Set(),
   },
   effects: [{ type: "connect", delayMs: 0 }],
 };
@@ -313,6 +322,11 @@ export function cardKey({ repo, issue }: CardSubject): string {
   return `${issue} ${repo}`;
 }
 
+/** Whether the card is open to show its text. */
+export function isOpened(state: State, card: CardSubject): boolean {
+  return state.opened.has(cardKey(card));
+}
+
 /** The attempt to hand this card to its repo, until it is over. */
 export function handingOf(state: State, card: CardSubject): Pending | null {
   return state.handing.get(cardKey(card))?.attempt ?? null;
@@ -394,6 +408,13 @@ export function update(state: State, action: Action): Step<State, Effect> {
     }
     case "unfolded":
       return still({ ...state, unfolded: action.open });
+    case "opened": {
+      const opened = new Set(state.opened);
+      const key = cardKey(action.card);
+      if (action.open) opened.add(key);
+      else opened.delete(key);
+      return still({ ...state, opened });
+    }
     case "askStop": {
       const { repo, asking } = action;
       const canAsk = runOf(state.view, repo)?.state === "running" &&

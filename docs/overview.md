@@ -46,7 +46,7 @@ export type Issues =
   | { readonly state: "none"; readonly why: string }    // "not on the list", "no issues directory"
   | { readonly state: "unread" }                        // before the first look
   | { readonly state: "bad"; readonly problem: string } // "issues/0007-x.md: missing …"; no cards
-  | { readonly state: "read"; readonly cards: readonly Card[] }; // by number
+  | { readonly state: "read"; readonly cards: readonly Card[] }; // doing, handed, next; then by number
 export interface Card {
   readonly number: number;
   readonly title: string;
@@ -68,6 +68,8 @@ CLI: `--issue <N>` (`13` or `#13`) on `say`, `ask` and `show`, with or without `
 Settled while writing the contract: `forYou`, on decks and cards, counts open items in `waiting` and in `later`. `asking` lists every question that a session of the repo waits on, to the operator or to a repo. The sample has message 10, "work on #2 (Read the sensors)" from the operator to beacon, behind the handed card; the server must produce it.
 
 Extended for #25 (a blocked status): `Deck` gets `blocked: { reason, at, issue, proven } | null`, the latest block of the repo (`proven` when it came through the repo's own door; the page says "(not verified)" otherwise), ended by `ludwig unblocked`, by a status to the operator from the same repo, or when the run of that repo which ran when it was said ends (stopped, failed, gone, or another run started; derived in the hub from what it saw run, not a fact); `Card` gets `blocked: string | null`, the reason when the block names its issue. A block is a fact (`Blocked`, `Unblocked`); one from a repo other than `ludwig` also sends a message from it to `ludwig`, so the coordinator hears of it at once.
+
+Extended for #27 (expand an issue): `Card` gets `body: string`, the issue file's text after its `# Title` line, trimmed, from the same capped read as the title. It is Markdown, kept raw; the page shows it as plain text with its line breaks when the card is opened, which is page state only (#28 renders it).
 
 ## Where each part lives
 

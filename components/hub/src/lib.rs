@@ -1095,7 +1095,8 @@ mod tests {
         let open = |title: &str| format!("---\nstatus: open\n---\n\n# {title}\n");
         let readme = ("README.md", "# Local issues\n");
         let done = ("0001-bus.md", "---\nstatus: done\n---\n\n# Kick bike bus\n");
-        let overview = doing("Overview of decks and cards");
+        let overview = doing("Overview of decks and cards")
+            + "\nOne deck per repo.\n\nA card <b>per</b> issue.\n";
         let measure = open("Measure sessions opened by hand");
         let files = [
             readme,

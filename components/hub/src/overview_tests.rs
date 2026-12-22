@@ -147,8 +147,31 @@ fn doing(session: Presence) -> Stage {
 fn a_card_for_each_issue_that_isnt_done() {
     let overview = Overview::new();
     let titles: Vec<_> = overview.cards().into_iter().map(|c| c.title).collect();
-    assert_eq!(titles, ["Start sessions", "Hooks"]);
+    assert_eq!(titles, ["Hooks", "Start sessions"]);
     assert_eq!(overview.stage("10"), Stage::Next);
+}
+
+#[test]
+fn cards_go_by_stage_doing_handed_next_then_by_number() {
+    let overview = Overview::new();
+    overview.issues.put(
+        "/projects/ludwig/issues",
+        &[
+            ("0001-a.md", "---\nstatus: open\n---\n# One\n"),
+            ("0002-b.md", "---\nstatus: open\n---\n# Two\n"),
+            ("0003-c.md", "---\nstatus: doing\n---\n# Three\n"),
+            ("0004-d.md", "---\nstatus: open\n---\n# Four\n"),
+            ("0005-e.md", "---\nstatus: doing\n---\n# Five\n"),
+            ("0006-f.md", "---\nstatus: open\n---\n# Six\n"),
+        ],
+    );
+    overview.hub.refresh_issues();
+    overview.listed(&[]);
+    overview.work_on("6").unwrap();
+    overview.work_on("4").unwrap();
+    let numbers: Vec<_> = overview.cards().into_iter().map(|c| c.number).collect();
+    let expected: Vec<_> = ["3", "5", "4", "6", "1", "2"].map(number).into();
+    assert_eq!(numbers, expected);
 }
 
 #[test]
@@ -529,13 +552,13 @@ fn a_block_shows_on_the_deck_and_on_the_card_of_its_issue_until_it_ends() {
         proven: true,
     });
     assert_eq!(overview.deck().blocked, shown);
-    let cards = vec![(number("10"), None), (number("11"), Some(reason.into()))];
+    let cards = vec![(number("11"), Some(reason.into())), (number("10"), None)];
     assert_eq!(overview.blocked_cards(), cards);
     assert_eq!(hub.next_message(&ludwig), None, "the coordinator's own");
 
     assert!(hub.unblocked(&ludwig, None).unwrap());
     assert_eq!(overview.deck().blocked, None);
-    assert_eq!(overview.blocked_cards()[1], (number("11"), None));
+    assert_eq!(overview.blocked_cards()[0], (number("11"), None));
 
     overview.tick(60);
     hub.refresh_issues();
