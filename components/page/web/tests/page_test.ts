@@ -416,6 +416,67 @@ Deno.test("who it is from is marked where nothing proves it, and only there", ()
   assert.equal(marks(false), 4);
 });
 
+Deno.test("what is a repo's has a band in its color, and its name too, by class only", () => {
+  const { root } = open(arrived(sample));
+  const colorOf = (node: FakeElement) =>
+    (node.getAttribute("class") ?? "").split(" ")
+      .filter((name) => name === "band" || name.startsWith("color-"));
+  const banded = (tag: string) =>
+    root.all(tag).filter((node) => colorOf(node).includes("band"));
+  const named = (node: FakeElement) =>
+    node.all("span").concat(node.all("p"))
+      .filter((n) =>
+        (n.getAttribute("class") ?? "").split(" ").includes("named")
+      )
+      .map((n) => n.text);
+
+  const decks = banded("section");
+  assert.deepEqual(
+    decks.map((deck) => [colorOf(deck), named(deck)]),
+    sample.decks.map(({ repo, color }) => [["band", `color-${color}`], [repo]]),
+  );
+  const items = banded("article");
+  assert.deepEqual(
+    items.map(colorOf),
+    sample.waiting.map(({ color }) => ["band", `color-${color}`]),
+  );
+  assert.deepEqual(
+    items.map(named),
+    sample.waiting.map(({ session }) => [session]),
+  );
+  const lis = banded("li").map(colorOf);
+  for (
+    const { color } of [...sample.later, ...sample.history, ...sample.sessions]
+  ) {
+    assert.ok(lis.some((c) => c[1] === `color-${color}`), String(color));
+  }
+  assert.ok(lis.some((c) => c[1] === "color-none"), "the operator's messages");
+  const every = (node: FakeElement): FakeElement[] => [
+    node,
+    ...node.children.flatMap((c) => c instanceof FakeElement ? every(c) : []),
+  ];
+  assert.ok(every(root).length > 100);
+  const styled = every(root).filter((n) => n.getAttribute("style") !== null);
+  assert.deepEqual(styled, [], "no CSS comes with the view");
+});
+
+Deno.test("a repo off the list, or the operator, has the neutral band", () => {
+  const { root } = open(arrived({
+    ...withItems([{ ...question(1), color: null }]),
+    decks: [{ ...sample.decks[0]!, color: null }],
+  }));
+  for (const tag of ["article", "section"]) {
+    const node = root.all(tag).find((n) =>
+      (n.getAttribute("class") ?? "").includes("band")
+    );
+    assert.ok(node, tag);
+    assert.ok(
+      node.getAttribute("class")!.split(" ").includes("color-none"),
+      tag,
+    );
+  }
+});
+
 /** The sample with sessions that do this, called "0", "1" and so on. */
 const doing = (...activities: Activity[]): Action =>
   arrived({

@@ -4,6 +4,7 @@
 import type {
   Activity,
   Card,
+  Color,
   Deck,
   FileLink,
   HeldUp,
@@ -160,11 +161,11 @@ function overview(state: State, { decks }: Data): View<Action>[] {
 
 /** Ids come from the position: a repo's name may have spaces, which split a reference. */
 function deckOf(state: State, deck: Deck, position: number): View<Action> {
-  const { repo, forYou, untaken, blocked, ssh } = deck;
+  const { repo, color, forYou, untaken, blocked, ssh } = deck;
   const id = `deck-${position}`;
   return h(
     "section",
-    { key: repo, class: "deck", "aria-labelledby": id },
+    { key: repo, class: `deck ${band(color)}`, "aria-labelledby": id },
     h(
       "div",
       { class: "headline" },
@@ -176,7 +177,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
         blocked.reason,
         blocked.proven,
       ),
-      h("p", { id, class: "repo" }, repo),
+      h("p", { id, class: "repo named" }, repo),
       h("p", { class: "heard" }, headline(deck)),
       ssh.length === 0
         ? null
@@ -414,12 +415,12 @@ function waiting(state: State, { waiting }: Data): View<Action> {
 }
 
 function waitingItem(state: State, item: Item): View<Action> {
-  const { id, session, proven, at, kind, options } = item;
+  const { id, session, color, proven, at, kind, options } = item;
   const { box, acts } = KINDS[kind];
   return h(
     "article",
-    { key: id, class: "item" },
-    byline(sender(session, proven), at),
+    { key: id, class: `item ${band(color)}` },
+    byline(sender(named(session), proven), at),
     h("div", { id: `item-${id}`, class: "content" }, content(state, item)),
     answerBox(id, box, acts, workOn(state, id), options),
   );
@@ -738,14 +739,14 @@ function laterItem(state: State, item: Item): View<Action> {
   const work = workOn(state, item.id);
   return h(
     "li",
-    { key: item.id },
+    { key: item.id, class: band(item.color) },
     h(
       "div",
       { class: "put-off" },
       h(
         "div",
         {},
-        byline(sender(item.session, item.proven), item.at),
+        byline(sender(named(item.session), item.proven), item.at),
         content(state, item),
       ),
       actButton(item.id, ["takeBack", "Take back"], work),
@@ -1020,12 +1021,12 @@ function mayRun({ activity }: Session): boolean {
 }
 
 function session(
-  { id, name, dir, lastSeen, status, waiting, activity }: Session,
+  { id, name, color, dir, lastSeen, status, waiting, activity }: Session,
 ): View<Action> {
   return h(
     "li",
-    { key: id },
-    byline(name, lastSeen ?? "Never wrote to Ludwig"),
+    { key: id, class: band(color) },
+    byline(named(name), lastSeen ?? "Never wrote to Ludwig"),
     doing(activity),
     status === null
       ? h("p", { class: "empty" }, "No status yet")
@@ -1076,15 +1077,15 @@ function messages(state: State, { messages }: Data): View<Action> {
 }
 
 function message(state: State, message: Message): View<Action> {
-  const { id, from, proven, to, at, taken, open, reply } = message;
+  const { id, from, color, proven, to, at, taken, open, reply } = message;
   const work = workOn(state, id);
   return h(
     "li",
-    { key: id },
+    { key: id, class: band(color) },
     h(
       "div",
       { class: "sent" },
-      byline([...sender(party(from), proven), ` to ${party(to)}`], at),
+      byline([...sender(named(party(from)), proven), ` to ${party(to)}`], at),
       taken ? null : h("p", { class: "untaken" }, "Not taken yet"),
     ),
     h("div", { id: `item-${id}`, class: "content" }, content(state, message)),
@@ -1125,8 +1126,8 @@ function history(state: State, { history }: Data): View<Action> {
 function historyEntry(state: State, entry: HistoryEntry): View<Action> {
   return h(
     "li",
-    { key: entry.id },
-    byline(entry.session, entry.at),
+    { key: entry.id, class: band(entry.color) },
+    byline(named(entry.session), entry.at),
     content(state, entry),
     outcome(entry),
   );
@@ -1144,8 +1145,21 @@ function outcome({ kind, reply }: HistoryEntry): View<Action> | null {
   return kind === "document" ? h("p", { class: "quote" }, "Read") : null;
 }
 
+/**
+ * A band in the repo's color beside what is the repo's, as a class: the palette's shades are
+ * the style sheet's, for each theme. Without a color, a neutral one.
+ */
+function band(color: Color | null): string {
+  return `band color-${color ?? "none"}`;
+}
+
+/** A repo's name, in the color of the band it is in. */
+function named(name: string): View<Action> {
+  return h("span", { class: "named" }, name);
+}
+
 /** Who something is from, and whether that is only what they say themselves. */
-function sender(name: string, proven: boolean): View<Action>[] {
+function sender(name: View<Action>, proven: boolean): View<Action>[] {
   return [
     name,
     ...(proven ? [] : [h("span", { class: "claimed" }, " (not verified)")]),
