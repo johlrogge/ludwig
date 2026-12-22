@@ -319,14 +319,17 @@
             "title": "Overview of decks and cards",
             "body": "One deck per repo.\n\nA card <b>per</b> issue.",
             "stage": {
-              "state": "doing",
-              "session": "runs"
+              "session": "runs",
+              "state": "doing"
             },
             "forYou": 1,
             "waitsFor": [
               "mdma"
             ],
-            "blocked": "The sandbox has no network, so the probe can't run"
+            "blocked": "The sandbox has no network, so the probe can't run",
+            "needs": [],
+            "holdsUp": [],
+            "cycle": false
           },
           {
             "number": 20,
@@ -337,7 +340,17 @@
             },
             "forYou": 0,
             "waitsFor": [],
-            "blocked": null
+            "blocked": null,
+            "needs": [
+              {
+                "repo": "ludwig",
+                "number": 1,
+                "title": "Kick bike bus",
+                "state": "done"
+              }
+            ],
+            "holdsUp": [],
+            "cycle": false
           }
         ]
       }
@@ -364,7 +377,16 @@
             },
             "forYou": 0,
             "waitsFor": [],
-            "blocked": null
+            "blocked": null,
+            "needs": [],
+            "holdsUp": [
+              {
+                "repo": "beacon",
+                "number": 3,
+                "title": "Show the battery"
+              }
+            ],
+            "cycle": false
           }
         ]
       }
@@ -404,36 +426,70 @@
             "title": "Measure the memory",
             "body": "",
             "stage": {
-              "state": "doing",
-              "session": "none"
+              "session": "none",
+              "state": "doing"
             },
             "forYou": 0,
             "waitsFor": [],
-            "blocked": null
+            "blocked": null,
+            "needs": [],
+            "holdsUp": [],
+            "cycle": false
           },
           {
             "number": 2,
             "title": "Read the sensors",
             "body": "",
             "stage": {
-              "state": "handed",
               "message": 10,
+              "state": "handed",
               "taken": false
             },
             "forYou": 0,
             "waitsFor": [],
-            "blocked": null
+            "blocked": null,
+            "needs": [],
+            "holdsUp": [
+              {
+                "repo": "beacon",
+                "number": 3,
+                "title": "Show the battery"
+              }
+            ],
+            "cycle": false
           },
           {
             "number": 3,
             "title": "Show the battery",
             "body": "",
             "stage": {
-              "state": "next"
+              "state": "waiting"
             },
             "forYou": 0,
             "waitsFor": [],
-            "blocked": null
+            "blocked": null,
+            "needs": [
+              {
+                "repo": "beacon",
+                "number": 2,
+                "title": "Read the sensors",
+                "state": "open"
+              },
+              {
+                "repo": "utsikt",
+                "number": 8,
+                "title": "Typed events",
+                "state": "open"
+              },
+              {
+                "repo": "mdma",
+                "number": 4,
+                "title": null,
+                "state": "unknown"
+              }
+            ],
+            "holdsUp": [],
+            "cycle": false
           }
         ]
       }

@@ -11,6 +11,7 @@ use runner::Run;
 use serde::Serialize;
 
 use crate::calls::Calls;
+use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
 use crate::runs::{Runs, Stale};
 use crate::sessions::Activities;
@@ -73,7 +74,7 @@ pub enum Issues {
     Bad {
         problem: String,
     },
-    /// Its issues that aren't done, by stage, then by number.
+    /// Its issues that aren't done: doing, handed, next, waiting; then by number.
     Read {
         cards: Vec<Card>,
     },
@@ -93,6 +94,12 @@ pub struct Card {
     pub waits_for: Vec<RepoName>,
     /// The reason of the repo's block, if the block is about it.
     pub blocked: Option<String>,
+    /// The issues it waits for, as its `needs:` lists them.
+    pub needs: Vec<Need>,
+    /// The issues, not done, of the listed repos that wait for it.
+    pub holds_up: Vec<HeldUp>,
+    /// Whether it waits for itself, through issues that aren't done.
+    pub cycle: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -102,8 +109,10 @@ pub enum Stage {
     Doing { session: Presence },
     /// Handed to the repo in this message, which has no reply yet.
     Handed { message: MessageId, taken: bool },
-    /// The only one that can be handed over.
+    /// Open, and all it waits for is done.
     Next,
+    /// Open, and waits for an issue that isn't done or isn't known.
+    Waiting,
 }
 
 impl Stage {
@@ -113,6 +122,7 @@ impl Stage {
             Stage::Doing { .. } => 0,
             Stage::Handed { .. } => 1,
             Stage::Next => 2,
+            Stage::Waiting => 3,
         }
     }
 }
@@ -143,13 +153,14 @@ where
     let listed: Vec<_> = sources.shelves.repos().collect();
     let others = sources.bus.repos().filter(|repo| !listed.contains(repo));
     let repos: Vec<_> = listed.iter().copied().chain(others).collect();
+    let graph = Graph::of(sources.shelves);
     repos
         .into_iter()
-        .map(|repo| deck(sources, repo, zone))
+        .map(|repo| deck(sources, &graph, repo, zone))
         .collect()
 }
 
-fn deck<Z: TimeZone>(sources: &Sources, repo: &RepoName, zone: &Z) -> Deck
+fn deck<Z: TimeZone>(sources: &Sources, graph: &Graph, repo: &RepoName, zone: &Z) -> Deck
 where
     Z::Offset: Display,
 {
@@ -174,7 +185,7 @@ where
         Some(Some(Shelf::Read(issues))) => {
             let mut cards: Vec<_> = issues
                 .iter()
-                .filter_map(|issue| card(issue, &threads, session, block))
+                .filter_map(|issue| card(repo, issue, graph, &threads, session, block))
                 .collect();
             cards.sort_by_key(|card| (card.stage.rank(), card.number));
             Issues::Read { cards }
@@ -209,7 +220,9 @@ fn ssh_hosts(sources: &Sources, repo: &RepoName) -> Vec<String> {
 
 /// `None` for one that is done.
 fn card(
+    repo: &RepoName,
     issue: &Issue,
+    graph: &Graph,
     threads: &bus::Threads,
     session: Presence,
     block: Option<&bus::Block>,
@@ -223,7 +236,8 @@ fn card(
         (Status::Done, _) => return None,
         (Status::Doing, _) => Stage::Doing { session },
         (Status::Open, Some((message, taken))) => Stage::Handed { message, taken },
-        (Status::Open, None) => Stage::Next,
+        (Status::Open, None) if graph.ready(repo, issue.number) => Stage::Next,
+        (Status::Open, None) => Stage::Waiting,
     };
     Some(Card {
         number: issue.number,
@@ -235,6 +249,9 @@ fn card(
         blocked: block
             .filter(|block| block.issue == Some(issue.number))
             .map(|block| block.reason.clone()),
+        needs: graph.needs(repo, issue.number),
+        holds_up: graph.holds_up(repo, issue.number),
+        cycle: graph.in_cycle(repo, issue.number),
     })
 }
 
