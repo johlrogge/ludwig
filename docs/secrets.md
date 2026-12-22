@@ -19,7 +19,8 @@ Joakim, 2026-12-22 (message 158): "let agents use secrets via the secrets manage
 
 Slice 1, SSH for MDMA's stage Pi:
 
-- Joakim keeps the key in Bitwarden Secrets Manager, in a project of its own for Ludwig, with a machine account that may only read that project. He puts its access token in a file that only Ludwig's daemon reads (`~/.config/ludwig/bws-token`, mode 600). Agents and the coordinator never open it.
+- One Bitwarden Secrets Manager project per repo, each with a machine account of its own that may only read that project (Joakim, question 161: "each repo should have its own token"). A token then opens only its own repo's secrets. Joakim puts each token in a file that only Ludwig's daemon reads, `~/.config/ludwig/tokens/<repo>` (mode 600), outside every sandbox: the session never holds its token either, since with it, it could read every secret of its project. Agents and the coordinator never open these files.
+- The free plan allows 3 projects and 3 machine accounts, enough for MDMA and two more repos; more needs Teams ($6 per user per month, 20 machine accounts).
 - `repos.json` says what a repo may use, so Joakim decides each hole:
   `"ssh": {"key": "<secret id>", "hosts": ["admin@mdma-stage2.local"]}`
 - When Ludwig starts that repo's session, the daemon fetches the key with the token, starts an ssh-agent of that session's own, loads the key into it from memory (never written to disk), and passes only the agent's socket into the sandbox (`SSH_AUTH_SOCK`). The agent ends with the session.
