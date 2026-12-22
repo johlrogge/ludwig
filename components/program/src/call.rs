@@ -1,4 +1,4 @@
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
@@ -25,6 +25,18 @@ pub enum CallError {
 /// Starting it is not in the limit, so don't give it a [directory](Command::current_dir):
 /// entering one on a disk that doesn't answer takes for ever.
 pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError> {
+    let output = call_with(command, &[], limit)?;
+    Ok(String::from_utf8_lossy(&output).into_owned())
+}
+
+/// The same with `input` on the program's standard input, and what it printed as it was.
+/// The input is written before the limit counts, so it must fit in a pipe: a few
+/// kilobytes. What it printed is never in an error, so it may be a secret.
+pub fn call_with(
+    command: &mut Command,
+    input: &[u8],
+    limit: Duration,
+) -> Result<Vec<u8>, CallError> {
     /// How often to look whether a program is gone that has closed its output.
     const PAUSE: Duration = Duration::from_millis(5);
 
@@ -36,8 +48,13 @@ pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError>
         name: name.clone(),
         cause,
     };
+    let stdin = if input.is_empty() {
+        Stdio::null()
+    } else {
+        Stdio::piped()
+    };
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .process_group(0)
@@ -45,6 +62,10 @@ pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError>
         .map_err(not_run)?;
     let output = read_all(child.stdout.take());
     let errors = read_all(child.stderr.take());
+    if let Some(mut stdin) = child.stdin.take() {
+        // A program that doesn't read it says so itself.
+        let _ = stdin.write_all(input);
+    }
     let left = || deadline.saturating_duration_since(Instant::now());
     let mut answer = || {
         let output = output.recv_timeout(left()).ok()?;
@@ -66,6 +87,7 @@ pub fn call(command: &mut Command, limit: Duration) -> Result<String, CallError>
     if status.success() {
         return Ok(output);
     }
+    let errors = String::from_utf8_lossy(&errors);
     let why = match errors.trim() {
         "" => status.to_string(),
         errors => errors.to_owned(),
@@ -83,7 +105,7 @@ fn end(mut child: Child) {
 
 /// On a thread of its own, because a process that the program left behind can hold the
 /// output open.
-fn read_all(from: Option<impl Read + Send + 'static>) -> Receiver<String> {
+fn read_all(from: Option<impl Read + Send + 'static>) -> Receiver<Vec<u8>> {
     let (all, receiver) = mpsc::channel();
     thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -91,7 +113,7 @@ fn read_all(from: Option<impl Read + Send + 'static>) -> Receiver<String> {
             // What came before an error is all there is.
             let _ = from.read_to_end(&mut bytes);
         }
-        let _ = all.send(String::from_utf8_lossy(&bytes).into_owned());
+        let _ = all.send(bytes);
     });
     receiver
 }
@@ -117,6 +139,17 @@ mod tests {
         }
         let missing = call(&mut Command::new("/no/such/thing"), LONG).unwrap_err();
         assert!(missing.to_string().starts_with("cannot run thing: "));
+    }
+
+    #[test]
+    fn input_goes_in_and_output_comes_out_as_it_is() {
+        let mut cat = Command::new("cat");
+        let output = call_with(&mut cat, b"\xffkey\n", LONG).unwrap();
+        assert_eq!(output, b"\xffkey\n");
+        let mut refuse = Command::new("/bin/sh");
+        refuse.args(["-c", "cat; echo no >&2; exit 1"]);
+        let error = call_with(&mut refuse, b"secret", LONG).unwrap_err();
+        assert_eq!(error.to_string(), "sh failed: no");
     }
 
     #[test]
