@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Sessions run a command with a secret, never see it
@@ -26,3 +26,5 @@ Needs a plan Joakim has OK'd before it is built.
 - Exit code: the command's own; 125 with `ludwig: <why>` for every failure on Ludwig's side.
 - Owners: `repos` (Command, bind), `sandbox` (the box's arguments), a new `components/errand` (one run, behind an `Errands` trait with a memory twin), `hub` (the run fold), `bus`, `page`, the CLI. `just probe-sandbox` tries env-printing commands, extra or flag-like values, `--jq`, a repo-local program, approving through the session's door and answering late.
 - Not in the first slice: free-text slots, `gh api`, working dirs, extra env, per-host network filters, several secrets per command, streaming.
+
+Done 2026-12-22: merged into develop (319a860) after two security reviews; `just probe-sandbox` holds. Its first use waits for Joakim to list a command in `repos.json`.
