@@ -28,6 +28,11 @@ pub enum ClientError {
         "lost the ludwig daemon before it replied ({0}); once it is back, `ludwig answer <id>` or `ludwig inbox` resumes a wait"
     )]
     Lost(Error),
+    /// It is there, but stuck: it may or may not have done what was asked.
+    #[error(
+        "the ludwig daemon didn't reply in time ({0}), so it may or may not have done what was asked; it is up, but stuck: tell the operator"
+    )]
+    NoReply(Error),
     #[error("cannot talk to the ludwig daemon: {0}")]
     Transport(Error),
     #[error("the message is too large: at most {} MiB, files included", MAX_MESSAGE >> 20)]
@@ -45,7 +50,7 @@ pub enum ClientError {
 
 impl ClientError {
     /// The daemon isn't there to reply, now: it is down, or went away before it replied.
-    /// It may be back in a while.
+    /// It may be back in a while. One that is there but doesn't reply isn't down.
     pub fn is_down(&self) -> bool {
         matches!(self, Self::NotRunning | Self::Lost(_))
     }
@@ -267,9 +272,10 @@ fn unexpected(reply: Reply) -> ClientError {
     }
 }
 
-fn lost(error: Error) -> ClientError {
+pub(crate) fn lost(error: Error) -> ClientError {
     match error {
-        Error::TimedOut | Error::ConnectionReset | Error::Closed => ClientError::Lost(error),
+        Error::ConnectionReset | Error::Closed => ClientError::Lost(error),
+        Error::TimedOut => ClientError::NoReply(error),
         other => ClientError::Transport(other),
     }
 }

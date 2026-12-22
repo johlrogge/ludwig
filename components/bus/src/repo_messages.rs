@@ -20,7 +20,8 @@ pub(crate) struct RepoMessage {
     pub at: DateTime<Utc>,
     pub text: String,
     pub files: Vec<Attachment>,
-    pub taken: bool,
+    /// The session that took it, if one has.
+    pub taken_by: Option<SessionId>,
     pub reply: Option<RepoReply>,
     /// An issue of the sending repo; for the operator's message, of the receiving one.
     pub issue: Option<IssueNumber>,
@@ -73,7 +74,7 @@ impl RepoMessage {
             at,
             text,
             files: Vec::new(),
-            taken: false,
+            taken_by: None,
             reply: None,
             issue,
         }
@@ -97,6 +98,10 @@ impl RepoMessage {
 
     pub fn is_question(&self) -> bool {
         matches!(self.from, Author::Session { question: true, .. })
+    }
+
+    pub fn is_taken(&self) -> bool {
+        self.taken_by.is_some()
     }
 
     /// Whether it is a question without an answer.
@@ -198,10 +203,12 @@ impl Bus {
         message: MessageId,
         now: DateTime<Utc>,
     ) -> Result<Vec<Fact>, Refusal> {
-        if self.message_for(speaker.repo(), message)?.taken {
-            return Err(Refusal::AlreadyTaken(message));
+        // A session that takes it again didn't hear that it had: it still has it.
+        match &self.message_for(speaker.repo(), message)?.taken_by {
+            None => Ok(self.by_session(speaker, [Value::Taken { message }], now)),
+            Some(session) if *session == speaker.who().id => Ok(Vec::new()),
+            Some(_) => Err(Refusal::AlreadyTaken(message)),
         }
-        Ok(self.by_session(speaker, [Value::Taken { message }], now))
     }
 
     /// The facts that record a session's reply to a message to its repo: an answer to a
@@ -228,7 +235,7 @@ impl Bus {
         if message.reply.is_some() {
             return Err(Refusal::AlreadyClosed(item));
         }
-        let taken = (!message.taken).then_some(Value::Taken { message: item });
+        let taken = (!message.is_taken()).then_some(Value::Taken { message: item });
         let values = taken.into_iter().chain([Value::Reply { item, text }]);
         Ok(self.by_session(speaker, values, now))
     }
@@ -249,7 +256,7 @@ impl Bus {
     /// The messages to the speaker's repo that no session has taken, oldest first.
     pub fn untaken(&self, speaker: &Speaker) -> impl Iterator<Item = Incoming> {
         incoming(&self.repo_messages, speaker.repo(), |message| {
-            !message.taken
+            !message.is_taken()
         })
     }
 
@@ -257,7 +264,7 @@ impl Bus {
     /// messages from the operator.
     pub fn unanswered(&self, speaker: &Speaker) -> impl Iterator<Item = Incoming> {
         incoming(&self.repo_messages, speaker.repo(), |m| {
-            m.taken && m.awaits_repo()
+            m.is_taken() && m.awaits_repo()
         })
     }
 
@@ -378,10 +385,13 @@ mod tests {
 
         bus.takes("b", question);
         assert_eq!(bus.untaken_ids("b"), [status, message]);
+        let other = through(&Door::Shared, "b2", "b");
         assert_eq!(
-            bus.take(&of("b"), question, at(2)),
+            bus.take(&other, question, at(2)),
             Err(Refusal::AlreadyTaken(question))
         );
+        // The session that took it may not have heard: taking it again records nothing.
+        assert_eq!(bus.take(&of("b"), question, at(2)), Ok(vec![]));
         bus.takes("b", status);
         bus.takes("b", message);
         assert_eq!(bus.untaken_ids("b"), []);

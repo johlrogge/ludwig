@@ -203,10 +203,10 @@ fn post_once(
         None => post(),
     };
     sent.map_err(|error| match error {
-        ClientError::Lost(cause) => format!(
-            "lost the ludwig daemon after it was sent the question ({cause}), so it may or may \
-             not have it; it was not sent again: look on the page, or ask the operator, \
-             before asking again"
+        maybe @ (ClientError::Lost(_) | ClientError::NoReply(_)) => format!(
+            "the question was sent, but no reply came, so Ludwig may or may not have it; it \
+             was not sent again: look on the page, or ask the operator, before asking again. \
+             {maybe}"
         )
         .into(),
         other => other.into(),
@@ -246,12 +246,22 @@ pub fn answer(
 ) -> Result<Success, Box<dyn Error>> {
     let sender = sender(session)?;
     let client = client(ctx)?;
-    let answer = if no_wait.0 {
-        client.answer_to(sender, item.0)?
-    } else {
-        wait_for_answer(&client, &sender, item.0, &mut Patience::real())?
-    };
+    let answer = answer_of(&client, &sender, item.0, no_wait, &mut Patience::real())?;
     Ok(report(item.0, &answer)?)
+}
+
+fn answer_of(
+    client: &Client,
+    sender: &Sender,
+    item: MessageId,
+    no_wait: NoWait,
+    patience: &mut Patience,
+) -> Result<Answer, ClientError> {
+    if no_wait.0 {
+        client.answer_to(sender.clone(), item)
+    } else {
+        wait_for_answer(client, sender, item, patience)
+    }
 }
 
 /// A message to a repo that was never heard from waits there, but it may be a typo.
@@ -371,11 +381,9 @@ mod tests {
     use crate::app;
     use crate::patience::tests::Seen;
     use crate::patience::{BACK, DOWN};
+    use crate::test_daemon::{Counted, daemon, sender};
     use hicli::{Stop, cli};
-    use ipc::{Call, Reply, Request, Server, Stopper};
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::thread;
 
     #[test]
     fn a_wait_ends_when_the_item_is_closed() {
@@ -422,56 +430,12 @@ mod tests {
         assert_eq!(end.unwrap_err().to_string(), "not yours");
     }
 
-    fn sender() -> Sender {
-        Sender {
-            id: "a".parse().unwrap(),
-            repo: "ludwig".parse().unwrap(),
-            dir: "/projects/ludwig".into(),
-        }
-    }
-
-    /// A daemon at `address` until it is stopped: it gives question 7 to every question,
-    /// and the same answer to every wait for it. It counts the questions.
-    fn daemon(address: &str, answer: &Answer, asked: &Arc<AtomicUsize>) -> Daemon {
-        let server = Server::listen(address).unwrap();
-        let stopper = server.stopper();
-        let (answer, asked) = (answer.clone(), asked.clone());
-        let serving = thread::spawn(move || {
-            server.run(|call, responder| {
-                let Call::Session { what, .. } = call else {
-                    panic!("{call:?}")
-                };
-                responder.reply(&match what {
-                    Request::Ask { .. } => {
-                        asked.fetch_add(1, Ordering::SeqCst);
-                        Reply::Posted("7".parse().unwrap())
-                    }
-                    Request::AnswerTo(_) => Reply::Answer(answer.clone()),
-                    other => panic!("{other:?}"),
-                })
-            })
-        });
-        Daemon { stopper, serving }
-    }
-
-    struct Daemon {
-        stopper: Stopper,
-        serving: thread::JoinHandle<Result<(), ipc::ServerError>>,
-    }
-
-    impl Daemon {
-        fn stop(self) {
-            self.stopper.stop();
-            self.serving.join().unwrap().unwrap();
-        }
-    }
-
     /// A question asked of a daemon that goes away during the wait, and comes back, is
     /// asked once and answered.
     #[test]
     fn a_question_is_posted_once_and_its_answer_waited_for_through_a_restart() {
         let address = "inproc://restarted";
-        let asked = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(Counted::default());
         let open = Answer::Open { later: false };
         let closed = Answer::Closed {
             reply: Some("Yes".into()),
@@ -492,14 +456,14 @@ mod tests {
         drop(patience);
         assert_eq!((question, answer), ("7".parse().unwrap(), Some(closed)));
         assert_eq!(seen.take(), ["1s", DOWN, "500ms", BACK]);
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(asked.asked(), 1);
         running.take().unwrap().stop();
     }
 
     #[test]
     fn a_wait_starts_while_the_daemon_is_absent_and_ends_once_it_is_there() {
         let address = "inproc://absent";
-        let asked = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(Counted::default());
         let closed = Answer::Closed { reply: None };
         let mut running = None;
         let seen = Seen::default();
@@ -530,7 +494,7 @@ mod tests {
     #[test]
     fn a_question_waits_for_a_daemon_that_is_absent_before_it_is_posted() {
         let address = "inproc://absent-at-first";
-        let asked = Arc::new(AtomicUsize::new(0));
+        let asked = Arc::new(Counted::default());
         let closed = Answer::Closed { reply: None };
         let mut running = None;
         let seen = Seen::default();
@@ -543,7 +507,7 @@ mod tests {
         drop(patience);
         assert_eq!(answer, Some(closed));
         assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
-        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        assert_eq!(asked.asked(), 1);
         running.take().unwrap().stop();
     }
 
@@ -555,21 +519,49 @@ mod tests {
                 known_repos: vec![],
             })
         };
-        let lost = || Err(ClientError::Lost(nng::Error::TimedOut));
-        let mut posts = [Err(ClientError::NotRunning), lost(), sent()].into_iter();
-        let mut posted = 0;
-        let seen = Seen::default();
-        let failed = post_once(Some(&mut seen.patience()), || {
-            posted += 1;
-            posts.next().unwrap()
-        })
-        .unwrap_err();
-        assert_eq!(posted, 2);
+        for unanswered in [
+            ClientError::Lost(nng::Error::ConnectionReset),
+            ClientError::NoReply(nng::Error::TimedOut),
+        ] {
+            let mut posts = [Err(ClientError::NotRunning), Err(unanswered), sent()].into_iter();
+            let mut posted = 0;
+            let seen = Seen::default();
+            let failed = post_once(Some(&mut seen.patience()), || {
+                posted += 1;
+                posts.next().unwrap()
+            })
+            .unwrap_err();
+            assert_eq!(posted, 2);
+            assert!(failed.to_string().contains("not sent again"), "{failed}");
+            assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+        }
+    }
+
+    #[test]
+    fn an_answer_without_a_wait_fails_at_once_and_with_one_waits() {
+        let address = "inproc://answer-glue";
+        let client = Client::new(address);
+        let item = "7".parse().unwrap();
+        let mut patience = Patience::new(|_| panic!("waited"), |line| panic!("{line}"));
+        let at_once = answer_of(&client, &sender(), item, NoWait(true), &mut patience);
         assert!(
-            failed.to_string().contains("it was not sent again"),
-            "{failed}"
+            matches!(at_once, Err(ClientError::NotRunning)),
+            "{at_once:?}"
         );
+
+        let seen = Seen::default();
+
+        let asked = Arc::new(Counted::default());
+        let closed = Answer::Closed { reply: None };
+        let mut running = None;
+        let mut patience = seen.patience_and(|| {
+            running.get_or_insert_with(|| daemon(address, &closed, &asked));
+        });
+        let waited = answer_of(&client, &sender(), item, NoWait(false), &mut patience);
+        drop(patience);
+        assert_eq!(waited.unwrap(), closed);
         assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+        running.take().unwrap().stop();
     }
 
     #[test]

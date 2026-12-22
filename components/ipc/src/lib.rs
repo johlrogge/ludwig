@@ -162,6 +162,7 @@ pub enum RunNow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::client::lost;
     use bus::Ask;
     use std::sync::mpsc;
     use std::thread;
@@ -491,6 +492,7 @@ mod tests {
             assert!(result.unwrap_err().is_down());
         }
         assert!(ClientError::Lost(nng::Error::ConnectionReset).is_down());
+        assert!(!lost(nng::Error::TimedOut).is_down());
     }
 
     #[test]

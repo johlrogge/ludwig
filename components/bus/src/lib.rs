@@ -360,7 +360,7 @@ impl Bus {
             }
             Value::Taken { message } => {
                 if let Some(message) = self.repo_messages.get_mut(&message) {
-                    message.taken = true;
+                    message.taken_by.get_or_insert(session);
                 }
             }
             Value::Reply { item, text } if self.repo_messages.contains_key(&item) => {
