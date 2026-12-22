@@ -6,3 +6,4 @@
 [{"repo":"utsikt"},{"t":"Message","v":{"id":9,"text":"Start with the README"}},"2026-12-21T11:10:00Z","operator","Assert"]
 ["session-a",{"t":"Taken","v":{"message":8}},"2026-12-21T11:10:00Z","session","Assert"]
 ["session-a",{"t":"Reply","v":{"item":8,"text":"0.1.0"}},"2026-12-21T11:11:00Z","session","Assert"]
+["session-a",{"t":"Blocked","v":{"reason":"The sandbox has no network, so the probe can't run","issue":13}},"2026-12-21T11:11:00Z","session","Assert"]

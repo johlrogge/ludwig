@@ -182,6 +182,11 @@ mod tests {
             let say = |repo| through(root.path(), repo).say(sender(repo), None, "Up".into(), None);
             say("utsikt").unwrap();
             say("ludwig").unwrap();
+            let utsikt = through(root.path(), "utsikt");
+            utsikt
+                .blocked(sender("utsikt"), "Stuck".into(), None)
+                .unwrap();
+            utsikt.unblocked(sender("utsikt"), None).unwrap();
             drop(doors);
             assert!(door.is_dir(), "a sandbox may have it mounted");
             assert!(matches!(say("utsikt"), Err(ClientError::NotRunning)));
@@ -227,6 +232,8 @@ mod tests {
             let who = || as_other.clone();
             [
                 client.say(who(), None, "Hi".into(), None).map(drop),
+                client.blocked(who(), "Stuck".into(), None),
+                client.unblocked(who(), None).map(drop),
                 client.ask(who(), None, "?".into(), vec![], None).map(drop),
                 client.arrive(who()),
                 client.next_message(who()).map(drop),

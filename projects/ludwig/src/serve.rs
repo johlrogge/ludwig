@@ -281,6 +281,10 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
         Request::Show { text, files, issue } => {
             Reply::Posted(hub.show(speaker, text, files, issue)?)
         }
+        Request::Blocked { reason, issue } => done(hub.blocked(speaker, reason, issue)?),
+        Request::Unblocked { issue } => Reply::Unblocked {
+            ended: hub.unblocked(speaker, issue)?,
+        },
         Request::AnswerTo(item) => Reply::Answer(hub.answer_to(speaker, item)?),
         Request::Arrive => done(hub.arrive(speaker)?),
         Request::NextMessage => Reply::Inbox(hub.next_message(speaker).into_iter().collect()),
@@ -420,6 +424,26 @@ mod tests {
             send(show(vec![b'a'; LIMIT + 1])),
             refused("the files of one message may be at most 5 MB together")
         );
+
+        let blocked = |reason: &str| Request::Blocked {
+            reason: reason.into(),
+            issue: Some("13".parse().unwrap()),
+        };
+        let unblocked = |issue: &str| Request::Unblocked {
+            issue: Some(issue.parse().unwrap()),
+        };
+        assert_eq!(send(blocked(" ")), refused("the text is empty"));
+        assert_eq!(send(blocked("No network")), Reply::Done);
+        assert_eq!(
+            send(unblocked("14")),
+            refused(
+                "the repo ludwig is not blocked on #14; `ludwig unblocked` without --issue ends \
+                 its block"
+            )
+        );
+        assert_eq!(send(unblocked("13")), Reply::Unblocked { ended: true });
+        let nothing = Reply::Unblocked { ended: false };
+        assert_eq!(send(unblocked("14")), nothing, "nothing to refuse");
     }
 
     #[test]

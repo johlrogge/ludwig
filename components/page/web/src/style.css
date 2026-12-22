@@ -476,6 +476,25 @@ li {
   font-size: 0.8125rem;
 }
 
+/* A repo that can't go on, before anything else on its deck or card. */
+.blocked {
+  margin: 0 0 0.375rem;
+  padding: 0.25rem 0.5rem;
+  background: var(--bad-bg);
+  border-left: 0.25rem solid var(--bad);
+  color: var(--bad);
+  overflow-wrap: anywhere;
+}
+
+.blocked .flag {
+  font-weight: 700;
+}
+
+.card .blocked {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
 /* The stage, the issue, and the button beside them, or below when there is no room. */
 .card {
   display: flex;

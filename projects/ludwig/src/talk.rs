@@ -86,6 +86,41 @@ pub fn say(
     Ok(())
 }
 
+/// Why the session can't go on, as one argument
+#[derive(Debug, Clone, Arg)]
+#[arg(positional = "WHY")]
+pub struct Why(pub String);
+
+/// Say that this repo can't go on, and why, instead of waiting
+///
+/// Its deck on the page, and the card of the issue if one is named, show BLOCKED with the
+/// reason until `ludwig unblocked`, or a status with `ludwig say`. The coordinator, the
+/// session of the repo ludwig, gets it as a message at once.
+#[command]
+pub fn blocked(session: Session, about: About, why: Why, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+    Ok(client(ctx)?.blocked(sender(session)?, why.0, about.0)?)
+}
+
+/// Say that this repo goes on after `ludwig blocked`
+///
+/// With `--issue`, only a block about that issue ends. Prints "unblocked", or "nothing was
+/// blocked"; either way it is so now.
+#[command]
+pub fn unblocked(session: Session, about: About, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+    let ended = client(ctx)?.unblocked(sender(session)?, about.0)?;
+    println!("{}", went_on(ended));
+    Ok(())
+}
+
+/// What `ludwig unblocked` says happened.
+fn went_on(ended: bool) -> &'static str {
+    if ended {
+        "unblocked"
+    } else {
+        "nothing was blocked"
+    }
+}
+
 /// Ask the operator or a repo a question and print the answer
 ///
 /// The question's number goes to stderr first. If the wait is cut off, `ludwig answer`
@@ -367,11 +402,21 @@ mod tests {
             app().parse(cli! { ask --session a --to utsikt --issue "13" "?" }),
             app().parse(cli! { ask --session a --issue "#13" "?" }),
             app().parse(cli! { show --session a --issue "#13" "a.md" }),
+            app().parse(cli! { blocked --session a --issue "#13" "No network" }),
+            app().parse(cli! { blocked --session a "No network" }),
+            app().parse(cli! { unblocked --session a --issue "13" }),
+            app().parse(cli! { unblocked --session a }),
         ] {
             assert!(parsed.is_ok());
         }
         let parsed = app().parse(cli! { say --session a --issue x hello });
         assert!(matches!(parsed, Err(Stop::Usage(_))));
+    }
+
+    #[test]
+    fn going_on_says_whether_anything_was_blocked() {
+        assert_eq!(went_on(true), "unblocked");
+        assert_eq!(went_on(false), "nothing was blocked");
     }
 
     #[test]

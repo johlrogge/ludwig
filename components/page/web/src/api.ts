@@ -224,7 +224,27 @@ export interface Deck {
   readonly forYou: number;
   /** Messages to it that no session has taken. */
   readonly untaken: number;
+  /**
+   * What a session of it said it can't go on with, until one says it goes on or says a
+   * status, or the run that the session was of ends; null if none did.
+   */
+  readonly blocked: Blocked | null;
   readonly issues: Issues;
+}
+
+/** Why a repo can't go on. */
+export interface Blocked {
+  /** As its session wrote it: text, never markup. */
+  readonly reason: string;
+  /** When it was said, ready to show. */
+  readonly at: string;
+  /** An issue of the repo that it is about, or null. */
+  readonly issue: number | null;
+  /**
+   * Whether it is proven that a session of the repo said it: it came through the socket that
+   * only that repo's session has. Otherwise any session may have claimed the repo.
+   */
+  readonly proven: boolean;
 }
 
 /** What is known of a repo's issues. */
@@ -247,6 +267,8 @@ export interface Card {
   readonly forYou: number;
   /** Repos with an unanswered question from this repo that names it. */
   readonly waitsFor: readonly string[];
+  /** The reason of the repo's block, if the block names this issue; otherwise null. */
+  readonly blocked: string | null;
 }
 
 /** Where an issue is. Only `next` can be handed to the repo, with "work on this". */

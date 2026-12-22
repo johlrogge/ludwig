@@ -18,3 +18,5 @@ From the second review of slice 1 of #10 (start sessions from Ludwig). None of i
 - `devenv processes restart ludwig` keeps the environment from when the processes were first started. After a tool was added to `devenv.nix` (here `dtach`), it takes `devenv down` and entering the shell again. Seen on 2026-12-21. The problem line on the page could say so.
 - A stopped repo doesn't say that it has to be started before it can be joined. Joakim asked "where do i join utsikt?" on 2026-12-21. The command itself works in any terminal now.
 - From the review of #17 (show which sessions still run): while a disk hangs, every retry can leave a stuck git behind, so the retries should get further apart; a session whose directory was deleted keeps a problem line on the page; a session that has just started can sit under "Not known to run" for about 5 seconds. A start in a repo on a hung disk still blocks other starts.
+
+- 2026-12-22: the page offered Start for ludwig while its coordinator ran in a terminal, and a second, sandboxed ludwig session was started (stopped, question 148). Start should warn, or refuse, when Claude Code lists a session of that repo already.

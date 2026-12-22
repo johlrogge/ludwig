@@ -28,7 +28,7 @@ use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
 use tokio::sync::{Notify, watch};
 
 use calls::Calls;
-pub use decks::{Card, Deck, Issues, Presence, Stage};
+pub use decks::{Blocked, Card, Deck, Issues, Presence, Stage};
 use decks::{Sources, presence};
 use issues::Shelves;
 use runs::Runs;
@@ -39,6 +39,9 @@ pub use view::{Managed, RunView, View};
 /// How long a session that was handed a message has to take it. Taking it follows at once
 /// after printing it, so this only delays a message whose session died in between.
 const HANDOVER: TimeDelta = TimeDelta::seconds(30);
+
+/// The repo whose session coordinates the others: it hears of every other repo's block.
+const COORDINATOR: &str = "ludwig";
 
 /// Why a look was given up.
 const OVERDUE: &str = "the look takes too long";
@@ -191,11 +194,14 @@ impl Hub {
     /// wait for systemd, and for each other. Nothing else waits for them.
     pub fn refresh(&self) {
         let _looking = self.0.looking.lock().expect("a look at what runs panicked");
-        let turn = self.owner().runs_turn;
+        let (turn, began) = {
+            let owner = self.owner();
+            (owner.runs_turn, (owner.now)())
+        };
         let look = self.0.runner.list();
         let mut owner = self.owner();
         if owner.runs_turn == turn {
-            owner.runs.take_in(look);
+            owner.runs.take_in(look, began);
             owner.publish();
         }
     }
@@ -206,7 +212,8 @@ impl Hub {
         let mut owner = self.owner();
         owner.runs_turn.give_up();
         let error = format!("cannot tell what Ludwig runs: {OVERDUE}");
-        owner.runs.take_in(Err(UnitsError(error)));
+        let now = (owner.now)();
+        owner.runs.take_in(Err(UnitsError(error)), now);
         owner.publish();
     }
 
@@ -430,6 +437,34 @@ impl Hub {
         self.send(Vec::new(), |bus, _, now| {
             bus.write_to(repo, text, None, now)
         })
+    }
+
+    /// The speaker's repo can't go on, and why; the coordinator hears of it at once.
+    pub fn blocked(
+        &self,
+        speaker: &Speaker,
+        reason: String,
+        issue: Option<IssueNumber>,
+    ) -> Result<(), HubError> {
+        let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
+        self.settle(|bus, now| bus.blocked(speaker, reason, issue, &coordinator, now))
+    }
+
+    /// The speaker's repo goes on; with an issue, only a block about that issue ends.
+    /// Whether it was blocked, so that the block ended: a block whose run ended is none.
+    pub fn unblocked(
+        &self,
+        speaker: &Speaker,
+        issue: Option<IssueNumber>,
+    ) -> Result<bool, HubError> {
+        let mut owner = self.owner();
+        if owner.sources().block_of(speaker.repo()).is_none() {
+            return Ok(false);
+        }
+        let facts = owner.bus.unblocked(speaker, issue, (owner.now)())?;
+        let ended = !facts.is_empty();
+        owner.record(facts)?;
+        Ok(ended)
     }
 
     /// A session is there, though it has nothing to say yet.

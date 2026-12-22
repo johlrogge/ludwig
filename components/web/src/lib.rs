@@ -270,7 +270,9 @@ fn status_of(error: &HubError) -> StatusCode {
             Refusal::UnknownItem(_) | Refusal::UnknownMessage(_) | Refusal::UnknownFile(_) => {
                 StatusCode::NOT_FOUND
             }
-            Refusal::AlreadyClosed(_) | Refusal::AlreadyTaken(_) => StatusCode::CONFLICT,
+            Refusal::AlreadyClosed(_) | Refusal::AlreadyTaken(_) | Refusal::NotBlockedOn { .. } => {
+                StatusCode::CONFLICT
+            }
         },
         HubError::Runner(error) => match error {
             RunnerError::NotManaged(_) => StatusCode::NOT_FOUND,
