@@ -43,6 +43,8 @@ export interface Work {
   readonly text: string;
   /** The last thing done with the item, until it is over. */
   readonly attempt: Attempt | null;
+  /** What was typed before a chosen option took its place, while that is sent. */
+  readonly typed: string | null;
 }
 
 /** How far a request has come. */
@@ -210,7 +212,7 @@ const ACTS: Readonly<Record<Act, ActRules>> = {
   },
 };
 
-const UNTOUCHED: Work = { text: "", attempt: null };
+const UNTOUCHED: Work = { text: "", attempt: null, typed: null };
 
 export function workOn(state: State, item: number): Work {
   return state.work[item] ?? UNTOUCHED;
@@ -373,8 +375,12 @@ export function update(state: State, action: Action): Step<State, Effect> {
       const { item, text } = action;
       const work = state.work[item];
       if (!work || isBusy(work)) return still(state);
-      const typed = withWork(state, item, { text });
-      return update(typed, { type: "act", item, act: "reply" });
+      const chosen = withWork(state, item, { text });
+      const step = update(chosen, { type: "act", item, act: "reply" });
+      return {
+        ...step,
+        state: withWork(step.state, item, { typed: work.text }),
+      };
     }
     case "write":
       return still(withOutgoing(state, action.change));
@@ -701,9 +707,16 @@ function withResult(
   const work = state.work[item];
   if (!work?.attempt) return state;
   const attempt: Attempt = { act: work.attempt.act, ...result };
+  // A chosen option that wasn't sent gives the box back what was typed.
+  const back = result.phase === "failed" && work.typed !== null
+    ? { text: work.typed }
+    : {};
   return withWork(
     state,
     item,
-    settled({ ...work, attempt }, placeOf(state.view, item)),
+    settled(
+      { ...work, ...back, attempt, typed: null },
+      placeOf(state.view, item),
+    ),
   );
 }

@@ -118,6 +118,18 @@ Deno.test("an offered answer is sent as it is, in place of what was typed", () =
   assert.deepEqual(update(after(nothingOpen), choose).effects, []);
 });
 
+Deno.test("an offered answer that isn't sent gives back what was typed", () => {
+  const choose: Action = { type: "choose", item: 3, text: "Not yet" };
+  const chosen = after(arrived, draft(3, "half an ans"), choose);
+  const failed: Action = { type: "failed", item: 3, error: "Disk full" };
+  const back = update(chosen, failed).state;
+  assert.equal(workOn(back, 3).text, "half an ans");
+  assert.equal(workOn(back, 3).attempt?.phase, "failed");
+  const sent = update(chosen, { type: "sent", item: 3 }).state;
+  assert.equal(workOn(sent, 3).text, "Not yet");
+  assert.equal(workOn(sent, 3).typed, null);
+});
+
 Deno.test("a blank reply is not sent", () => {
   assert.deepEqual(update(after(arrived), act("reply")).effects, []);
   const blank = after(arrived, draft(3, " \n"));
@@ -136,7 +148,7 @@ Deno.test("a recorded reply can't be sent again before the view shows it", () =>
 Deno.test("an item put off and taken back keeps its draft, in either order of view and response", () => {
   const putOff: Action = { type: "view", view: withItems([], [question(3)]) };
   const back: Action = { type: "view", view: withItems([question(3)]) };
-  const free = { text: "half", attempt: null };
+  const free = { text: "half", attempt: null, typed: null };
   for (
     const order of [
       (view: Action) => [sent, view],
@@ -208,7 +220,11 @@ for (const act of ["putOff", "takeBack"] as const) {
     { type: "act", item: 3, act },
   ];
   const usable = (state: ReturnType<typeof after>) =>
-    assert.deepEqual(workOn(state, 3), { text: "half", attempt: null });
+    assert.deepEqual(workOn(state, 3), {
+      text: "half",
+      attempt: null,
+      typed: null,
+    });
 
   Deno.test(`${act}, undone elsewhere before any view shows it, leaves the item usable`, () => {
     usable(after(...start, sent, { type: "view", view: here }));

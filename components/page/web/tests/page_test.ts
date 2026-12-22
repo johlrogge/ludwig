@@ -179,7 +179,7 @@ Deno.test("an answer the question offers is a button that answers with its text"
   assert.equal(effects.length, sends, "one answer at a time");
 
   dispatch({ type: "failed", item: 3, error: "Disk full" });
-  assert.equal(box!.value, "<b>No</b>");
+  assert.equal(box!.value, "half an ans", "what he had typed is back");
   assert.ok(!isDisabled(button(offering!, "Yes, but\tlater")));
 });
 
