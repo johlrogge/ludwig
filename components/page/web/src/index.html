@@ -5,6 +5,15 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="ludwig-version" content="{{version}}">
     <title>Ludwig</title>
+    <!-- The colors this browser keeps, before the first paint: theme.ts, as stored and apply. -->
+    <script>
+      try {
+        const theme = localStorage.getItem("ludwig.theme");
+        if (theme === "light" || theme === "dark") {
+          document.documentElement.setAttribute("data-theme", theme);
+        }
+      } catch {}
+    </script>
     <link rel="stylesheet" href="/style.css">
     <script type="module" src="/main.js"></script>
   </head>
