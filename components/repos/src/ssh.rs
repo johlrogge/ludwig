@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use std::str::FromStr;
 
 use secrets::SecretId;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::Error as _};
+use serde_json::Value;
 
 /// A key from Secrets Manager, and the hosts that a session may use it on.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,14 +77,45 @@ pub(crate) struct SshEntry {
     pub known_hosts: String,
 }
 
-/// Why the hosts can't be used.
-pub(crate) fn check(hosts: &[SshHost]) -> Result<(), String> {
-    if hosts.is_empty() {
-        return Err("ssh: hosts is empty, so the key would be of no use".into());
+/// One key as an object, or several as a list of them.
+pub(crate) struct SshEntries(pub Vec<SshEntry>);
+
+impl<'de> Deserialize<'de> for SshEntries {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let entries = match Value::deserialize(deserializer)? {
+            many @ Value::Array(_) => Vec::deserialize(many),
+            one => SshEntry::deserialize(one).map(|one| vec![one]),
+        };
+        entries.map(Self).map_err(D::Error::custom)
     }
-    for (i, host) in hosts.iter().enumerate() {
-        if hosts[..i].iter().any(|other| other.name == host.name) {
-            return Err(format!("ssh: {} is listed twice", host.name));
+}
+
+/// Why the keys can't be used. Each host has one key, so that ssh offers it no other.
+pub(crate) fn check(entries: &[SshEntry]) -> Result<(), String> {
+    if entries.is_empty() {
+        return Err("ssh: the list has no key".into());
+    }
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    for (number, entry) in entries.iter().enumerate() {
+        // By number: an id isn't shown.
+        if let Some(first) = entries[..number].iter().position(|e| e.key == entry.key) {
+            let (first, again) = (first + 1, number + 1);
+            return Err(format!("ssh: key {again} is key {first} again"));
+        }
+        if entry.hosts.is_empty() {
+            return Err("ssh: hosts is empty, so the key would be of no use".into());
+        }
+        for host in &entry.hosts {
+            match seen.iter().find(|(name, _)| *name == host.name) {
+                Some((_, at)) if *at == number => {
+                    return Err(format!("ssh: {} is listed twice", host.name));
+                }
+                Some(_) => {
+                    let name = &host.name;
+                    return Err(format!("ssh: {name} is listed under two keys"));
+                }
+                None => seen.push((&host.name, number)),
+            }
         }
     }
     Ok(())
@@ -112,15 +144,36 @@ mod tests {
         }
     }
 
+    fn entry(key: &str, hosts: &[&str]) -> SshEntry {
+        SshEntry {
+            key: key.parse().unwrap(),
+            hosts: hosts.iter().map(|h| h.parse().unwrap()).collect(),
+            known_hosts: "/k".into(),
+        }
+    }
+
     #[test]
     fn each_host_once_and_at_least_one() {
-        let hosts =
-            |all: &[&str]| -> Vec<SshHost> { all.iter().map(|h| h.parse().unwrap()).collect() };
-        assert!(check(&hosts(&["a@x", "a@y"])).is_ok());
+        assert!(check(&[entry("k", &["a@x", "a@y"])]).is_ok());
         assert_eq!(
-            check(&hosts(&["a@x", "b@x"])).unwrap_err(),
+            check(&[entry("k", &["a@x", "b@x"])]).unwrap_err(),
             "ssh: x is listed twice"
         );
-        assert!(check(&[]).is_err());
+        assert!(check(&[entry("k", &[])]).is_err());
+    }
+
+    #[test]
+    fn each_host_has_one_key_and_each_key_is_listed_once() {
+        let two = [entry("k1", &["a@x"]), entry("k2", &["a@y", "b@z"])];
+        assert!(check(&two).is_ok());
+        let shared = [entry("k1", &["a@x"]), entry("k2", &["b@y", "b@x"])];
+        assert_eq!(
+            check(&shared).unwrap_err(),
+            "ssh: x is listed under two keys"
+        );
+        let again = [entry("k1", &["a@x"]), entry("k1", &["a@y"])];
+        assert_eq!(check(&again).unwrap_err(), "ssh: key 2 is key 1 again");
+        assert_eq!(check(&[]).unwrap_err(), "ssh: the list has no key");
+        assert!(check(&[entry("k1", &["a@x"]), entry("k2", &[])]).is_err());
     }
 }

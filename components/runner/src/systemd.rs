@@ -209,11 +209,12 @@ impl Units for SystemdUnits {
             return Err(UnitsError(format!("there is no directory {dir}")));
         }
         // Before anything is made: without it the session would be of no use.
-        let key = repo
+        let keys = repo
             .ssh
-            .as_ref()
+            .iter()
             .map(|ssh| self.secrets.fetch(&repo.name, &ssh.key));
-        let key = key.transpose().map_err(|e| UnitsError(e.to_string()))?;
+        let keys = keys.collect::<Result<Vec<_>, _>>();
+        let keys = keys.map_err(|e| UnitsError(e.to_string()))?;
         let dtach = self.programs.dtach.path()?;
         self.programs.systemd_run.path()?;
         let kickoff = repo.dir.join("KICKOFF.md").exists();
@@ -223,7 +224,7 @@ impl Units for SystemdUnits {
         self.prepare(&repo.name, dtach)
             .map_err(|e| UnitsError(format!("cannot prepare {terminals}: {e}")))?;
         let places = self.instance.places(&repo.name);
-        let sandbox = self.sandboxes.prepare(repo, places, key);
+        let sandbox = self.sandboxes.prepare(repo, places, keys);
         let sandbox = sandbox.map_err(|e| UnitsError(e.to_string()))?;
         let claude = claude(conversation, kickoff, sandbox.told());
         let mut session = ["/bin/sh", "-c", SESSION].map(OsString::from).to_vec();
@@ -464,7 +465,7 @@ mod tests {
             dir: dir.into(),
             read: vec![],
             memory: Bytes::gb(16),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let session = session.iter().map(OsString::from).collect();
@@ -681,7 +682,7 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
             dir: dir.into(),
             read: vec![],
             memory: Bytes::gb(8),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let start = |root: &Path, dir| {
@@ -689,11 +690,11 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
             error.unwrap_err().to_string()
         };
         let keyed = Repo {
-            ssh: Some(repos::Ssh {
+            ssh: vec![repos::Ssh {
                 key: "be8e0ad8".parse().unwrap(),
                 hosts: vec!["admin@stage.local".parse().unwrap()],
                 known_hosts: "/k".into(),
-            }),
+            }],
             ..repo("/")
         };
         let error = units(root.path()).start(&keyed, Conversation::New);

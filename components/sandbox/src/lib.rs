@@ -125,12 +125,14 @@ pub enum SandboxError {
     UnknownHost { name: String, file: PathBuf },
     #[error("cannot read the hosts' keys: {0}")]
     KnownHosts(String),
-    #[error("cannot give the key to the ssh agent: {0}")]
+    #[error("cannot give the keys to the ssh agent: {0}")]
     Agent(String),
-    #[error("the session may use SSH, but its key wasn't given")]
-    NoKey,
-    #[error("a key was given for a session that may not use SSH")]
-    KeyWithoutSsh,
+    #[error("the session may use {wanted} ssh keys, but {given} were given")]
+    Keys { wanted: usize, given: usize },
+    #[error("cannot find the public half of an ssh key: {0}")]
+    BadKey(String),
+    #[error("ssh keys {first} and {again} in repos.json are the same key")]
+    SameKey { first: usize, again: usize },
 }
 
 /// The places of one repo, which nothing else uses.
@@ -171,20 +173,18 @@ impl Sandboxes {
     }
 
     /// Everything that a sandbox for the repo needs, tried out. An error means that no
-    /// session may start. A repo that may use SSH comes with its key, which the sandbox's
-    /// agent gets once the session runs; any other without.
+    /// session may start. A repo that may use SSH comes with its keys, in the order of its
+    /// entry, which the sandbox's agent gets once the session runs; any other without.
     pub fn prepare(
         &self,
         repo: &Repo,
         places: Places,
-        key: Option<Secret>,
+        keys: Vec<Secret>,
     ) -> Result<Sandbox, SandboxError> {
-        let ssh = match (&repo.ssh, key) {
-            (Some(ssh), Some(key)) => Some((ssh, key)),
-            (None, None) => None,
-            (Some(_), None) => return Err(SandboxError::NoKey),
-            (None, Some(_)) => return Err(SandboxError::KeyWithoutSsh),
-        };
+        let (wanted, given) = (repo.ssh.len(), keys.len());
+        if wanted != given {
+            return Err(SandboxError::Keys { wanted, given });
+        }
         if let Some(missing) = self.tools.missing() {
             return Err(missing.into());
         }
@@ -192,7 +192,7 @@ impl Sandboxes {
         let dir = self.private.resolve(&repo.dir)?;
         let read = repo.read.iter().map(|dir| self.private.resolve(dir));
         let read = read.collect::<Result<Vec<_>, _>>()?;
-        let keyed = ssh.map(|(ssh, key)| self.keyed(ssh, &places, key));
+        let keyed = (!keys.is_empty()).then(|| self.keyed(&repo.ssh, &places, keys));
         let keyed = keyed.transpose()?;
         let seen = Seen {
             hooks: hooks(&dir)?,
@@ -212,8 +212,7 @@ impl Sandboxes {
         }
         introduce(&seen.places.home, git_identity)?;
         if let Some(keyed) = &seen.keyed {
-            let known = &keyed.known_hosts;
-            ssh::write(&seen.places.home, &ssh::config(&keyed.hosts), known)?;
+            ssh::write(&seen.places.home, &keyed.identities, &keyed.known_hosts)?;
         }
 
         let agent = self.agent(&seen)?;
@@ -235,17 +234,35 @@ impl Sandboxes {
         Ok(sandbox)
     }
 
-    /// The hosts and their keys, found before anything is written.
-    fn keyed(&self, ssh: &repos::Ssh, places: &Places, key: Secret) -> Result<Keyed, SandboxError> {
+    /// The hosts, their keys and the public half of each of the session's keys, found
+    /// before anything is written.
+    fn keyed(
+        &self,
+        ssh: &[repos::Ssh],
+        places: &Places,
+        keys: Vec<Secret>,
+    ) -> Result<Keyed, SandboxError> {
         if let Some(missing) = self.tools.missing_for_ssh() {
             return Err(missing.into());
         }
-        let hosts = ssh::reach(&ssh.hosts, &Names::new(self.tools.avahi_resolve.clone()))?;
+        let names = Names::new(self.tools.avahi_resolve.clone());
         let keygen = self.tools.ssh_keygen.path()?;
-        let known_hosts = ssh::known_hosts(&hosts, &ssh.known_hosts, keygen)?;
-        let agent = ssh::Agent::prepare(&places.agent, self.tools.ssh_add.path()?, key)?;
+        let mut identities: Vec<ssh::Identity> = Vec::new();
+        let mut known_hosts = String::new();
+        for (entry, key) in ssh.iter().zip(&keys) {
+            let public = ssh::public(key, keygen)?;
+            // The agent holds one of each, and would wait for the other.
+            if let Some(first) = identities.iter().position(|had| had.public == public) {
+                let (first, again) = (first + 1, identities.len() + 1);
+                return Err(SandboxError::SameKey { first, again });
+            }
+            let hosts = ssh::reach(&entry.hosts, &names)?;
+            known_hosts.push_str(&ssh::known_hosts(&hosts, &entry.known_hosts, keygen)?);
+            identities.push(ssh::Identity { public, hosts });
+        }
+        let agent = ssh::Agent::prepare(&places.agent, self.tools.ssh_add.path()?, keys)?;
         Ok(Keyed {
-            hosts,
+            identities,
             known_hosts,
             agent,
         })
@@ -261,6 +278,7 @@ impl Sandboxes {
         args.push(keyed.agent.dir().into());
         args.push(self.tools.ssh_agent.path()?.into());
         args.push(self.tools.ssh_add.path()?.into());
+        args.push(keyed.agent.keys().to_string().into());
         Ok(Some(args))
     }
 
@@ -318,7 +336,7 @@ impl Sandbox {
         self.around.iter().cloned().chain(inside).collect()
     }
 
-    /// Once the command runs, give its ssh agent, if it has one, the key. Without it the
+    /// Once the command runs, give its ssh agent, if it has one, the keys. Without them the
     /// command waits, and then fails.
     pub fn give_key(&self, limit: Duration) -> Result<(), SandboxError> {
         match &self.agent {
@@ -460,7 +478,7 @@ mod tests {
             dir: home.clone(),
             read: vec![],
             memory: repos::Bytes::gb(8),
-            ssh: None,
+            ssh: vec![],
             color: None,
         };
         let places = Places {
@@ -469,27 +487,41 @@ mod tests {
             guard: home.join("guard"),
             agent: home.join("agent"),
         };
-        let error = sandboxes.prepare(&repo, places.clone(), None).unwrap_err();
+        let error = sandboxes
+            .prepare(&repo, places.clone(), vec![])
+            .unwrap_err();
         let expected = "pasta is not on the PATH of the ludwig daemon";
         assert_eq!(error.to_string(), expected);
         assert_eq!(fs::read_dir(&home).unwrap().count(), 0);
 
-        let key = || Some(Secret::new(zeroize::Zeroizing::new(b"key".to_vec())));
+        let key = || vec![Secret::new(zeroize::Zeroizing::new(b"key".to_vec()))];
         let error = sandboxes.prepare(&repo, places.clone(), key()).unwrap_err();
-        let expected = "a key was given for a session that may not use SSH";
+        let expected = "the session may use 0 ssh keys, but 1 were given";
         assert_eq!(error.to_string(), expected);
+        let entry = |key: &str, host: &str| repos::Ssh {
+            key: key.parse().unwrap(),
+            hosts: vec![host.parse().unwrap()],
+            known_hosts: "/k".into(),
+        };
         let keyed = Repo {
-            ssh: Some(repos::Ssh {
-                key: "be8e0ad8".parse().unwrap(),
-                hosts: vec!["admin@stage.local".parse().unwrap()],
-                known_hosts: "/k".into(),
-            }),
+            ssh: vec![
+                entry("k1", "admin@stage.local"),
+                entry("k2", "admin@prod.local"),
+            ],
             ..repo
         };
-        let error = sandboxes.prepare(&keyed, places.clone(), None).unwrap_err();
-        let expected = "the session may use SSH, but its key wasn't given";
+        let error = sandboxes
+            .prepare(&keyed, places.clone(), vec![])
+            .unwrap_err();
+        let expected = "the session may use 2 ssh keys, but 0 were given";
         assert_eq!(error.to_string(), expected);
-        let error = sandboxes.prepare(&keyed, places, key()).unwrap_err();
+        let error = sandboxes
+            .prepare(&keyed, places.clone(), key())
+            .unwrap_err();
+        let expected = "the session may use 2 ssh keys, but 1 were given";
+        assert_eq!(error.to_string(), expected);
+        let two = key().into_iter().chain(key()).collect();
+        let error = sandboxes.prepare(&keyed, places, two).unwrap_err();
         assert_eq!(
             error.to_string(),
             "pasta is not on the PATH of the ludwig daemon"

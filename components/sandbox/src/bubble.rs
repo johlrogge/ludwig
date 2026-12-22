@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
 use crate::network::Addresses;
-use crate::ssh::{self, Agent, Reached};
+use crate::ssh::{self, Agent, Identity, Reached};
 use crate::{Places, guard};
 
 /// What programs need from `/etc`: names of users, hosts and services, how to resolve and
@@ -61,10 +61,18 @@ pub struct Seen {
 
 /// A session with an ssh agent.
 pub struct Keyed {
-    pub hosts: Vec<Reached>,
+    /// Each key with its hosts, in the order of the repo's entry.
+    pub identities: Vec<Identity>,
     /// The hosts' lines of the operator's `known_hosts`.
     pub known_hosts: String,
     pub agent: Agent,
+}
+
+impl Keyed {
+    /// Every key's hosts.
+    pub fn hosts(&self) -> impl Iterator<Item = &Reached> {
+        self.identities.iter().flat_map(|identity| &identity.hosts)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -85,10 +93,11 @@ impl Seen {
         mounts.into_iter()
     }
 
-    /// The only addresses that it may reach on port 22, if it has an ssh agent.
+    /// The only addresses that it may reach on port 22, those of every key's hosts, if it
+    /// has an ssh agent.
     pub fn ssh_addresses(&self) -> Option<Vec<Ipv4Addr>> {
         let keyed = self.keyed.as_ref()?;
-        Some(keyed.hosts.iter().map(|reached| reached.address).collect())
+        Some(keyed.hosts().map(|reached| reached.address).collect())
     }
 
     pub fn told(&self) -> String {
@@ -100,7 +109,7 @@ impl Seen {
         let ssh = match &self.keyed {
             None => String::new(),
             Some(keyed) => {
-                let hosts = keyed.hosts.iter().map(|reached| reached.host.to_string());
+                let hosts = keyed.hosts().map(|reached| reached.host.to_string());
                 format!(
                     " You can `ssh` to {} through an ssh agent, which has the key: you never \
                      get the key itself. Port 22 is closed to other hosts, but that is only a \
@@ -362,13 +371,21 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("agents/utsikt");
         let mut seen = seen(&[]);
-        seen.keyed = Some(Keyed {
+        let identity = |host: &str, address: [u8; 4]| Identity {
+            public: "ssh-ed25519 AAAA".into(),
             hosts: vec![Reached {
-                host: "admin@stage.local".parse().unwrap(),
-                address: [192, 168, 1, 5].into(),
+                host: host.parse().unwrap(),
+                address: address.into(),
             }],
+        };
+        let keys = vec![key(), key()];
+        seen.keyed = Some(Keyed {
+            identities: vec![
+                identity("admin@stage.local", [192, 168, 1, 5]),
+                identity("admin@prod.local", [192, 168, 1, 6]),
+            ],
             known_hosts: String::new(),
-            agent: Agent::prepare(&dir, Path::new("/usr/bin/ssh-add"), key()).unwrap(),
+            agent: Agent::prepare(&dir, Path::new("/usr/bin/ssh-add"), keys).unwrap(),
         });
         let args = args(&seen);
         let dir = dir.to_str().unwrap();
@@ -384,11 +401,14 @@ mod tests {
         assert!(tmpfs < bound, "the runtime directory doesn't cover it");
         assert_eq!(
             seen.ssh_addresses(),
-            Some(vec![Ipv4Addr::new(192, 168, 1, 5)])
+            Some(vec![
+                Ipv4Addr::new(192, 168, 1, 5),
+                Ipv4Addr::new(192, 168, 1, 6)
+            ])
         );
         let told = seen.told();
         assert!(
-            told.contains("`ssh` to admin@stage.local through an ssh agent"),
+            told.contains("`ssh` to admin@stage.local, admin@prod.local through an ssh agent"),
             "{told}"
         );
         assert!(

@@ -1085,7 +1085,7 @@ mod tests {
             dir,
             read: vec![],
             memory,
-            ssh: None,
+            ssh: vec![],
             color: None,
         }
     }
@@ -1149,11 +1149,11 @@ mod tests {
             ("kiosk", 8),
         ];
         let mut repos = repos.map(|(name, gb)| repo(name, Bytes::gb(gb)));
-        repos[2].ssh = Some(repos::Ssh {
+        repos[2].ssh = vec![repos::Ssh {
             key: "be8e0ad8-d545".parse().unwrap(),
             hosts: vec!["admin@mdma-stage2.local".parse().unwrap()],
             known_hosts: "/home/n/.ssh/known_hosts".into(),
-        });
+        }];
         // Beacon wishes for red first, so kiosk gets a color that is still free.
         for at in [3, 4] {
             repos[at].color = Some(palette::Color::Red);
