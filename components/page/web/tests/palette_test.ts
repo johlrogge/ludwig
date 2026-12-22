@@ -18,18 +18,17 @@ const EVERY: Readonly<Record<Color, true>> = {
 };
 const PALETTE = Object.keys(EVERY) as Color[];
 
-/** The custom properties set in the block that starts at `from`, up to its first `}`. */
-function properties(from: number): Map<string, string> {
-  const block = css.slice(from, css.indexOf("}", from));
-  const found = block.matchAll(/(--[\w-]+):\s*(#[0-9a-f]{6});/g);
-  return new Map([...found].map(([, name, value]) => [name!, value!]));
-}
+/** The colors at the top, each `light-dark(<light>, <dark>)`. */
+const ROOT = css.slice(css.indexOf(":root {"), css.indexOf("}"));
+const COLORS = [
+  ...ROOT.matchAll(
+    /(--[\w-]+):\s*light-dark\((#[0-9a-f]{6}), (#[0-9a-f]{6})\);/g,
+  ),
+];
 
 const THEMES = {
-  light: properties(css.indexOf(":root {")),
-  dark: properties(
-    css.indexOf(":root {", css.indexOf("prefers-color-scheme: dark")),
-  ),
+  light: new Map(COLORS.map(([, name, light]) => [name!, light!])),
+  dark: new Map(COLORS.map(([, name, , dark]) => [name!, dark!])),
 };
 
 function luminance(hex: string): number {
@@ -64,5 +63,24 @@ Deno.test("each color of the palette reads as text on every background, in both 
 Deno.test("each color of the palette, and the neutral one, has its class", () => {
   for (const color of [...PALETTE, "none"]) {
     assert.match(css, new RegExp(`\\.color-${color} \\{\\n  --repo: `), color);
+  }
+});
+
+Deno.test("every color is set once at the top, for both themes", () => {
+  const set = [...ROOT.matchAll(/^\s*--[\w-]+:/gm)];
+  assert.equal(COLORS.length, set.length, "a color without both themes");
+  const elsewhere = css.replace(ROOT, "").match(
+    /#[0-9a-f]{3,8}\b|\b(rgba?|hsla?|light-dark)\(/gi,
+  );
+  assert.equal(elsewhere, null, "a color outside the palette at the top");
+  assert.equal(css.match(/prefers-color-scheme/g), null);
+});
+
+Deno.test("what waits for the operator reads as text on what it stands on", () => {
+  for (const [theme, set] of Object.entries(THEMES)) {
+    for (const background of ["--bg", "--field", "--ask-bg"]) {
+      const ratio = contrast(set.get("--ask-ink")!, set.get(background)!);
+      assert.ok(ratio >= 4.5, `${theme} on ${background}: ${ratio.toFixed(2)}`);
+    }
   }
 });

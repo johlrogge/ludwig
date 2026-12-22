@@ -4,6 +4,7 @@ import { reporter } from "./failure.js";
 import { page } from "./page.js";
 import { renderer } from "./reconcile.js";
 import { initWith, update } from "./state.js";
+import { stored } from "./theme.js";
 
 const root = document.getElementById("app")!;
 const failed = document.getElementById("failed")!;
@@ -11,8 +12,13 @@ const failed = document.getElementById("failed")!;
 const version = document
   .querySelector<HTMLMetaElement>('meta[name="ludwig-version"]')!.content;
 const store = () => sessionStorage;
+const preferences = () => localStorage;
 
-start({ init: initWith(version, saved(store)), update, view: page }, {
+start({
+  init: initWith(version, saved(store), stored(preferences)),
+  update,
+  view: page,
+}, {
   mount: (dispatch) => {
     const render = renderer(root, document, dispatch);
     return ({ title, body }) => {
@@ -29,6 +35,8 @@ start({ init: initWith(version, saved(store)), update, view: page }, {
       location.reload();
     },
     unpaired: () => location.assign("/pair"),
+    preferences,
+    root: document.documentElement,
   }),
   // Not requestAnimationFrame: it stops in a background tab, where the title has to
   // keep showing how much is waiting.

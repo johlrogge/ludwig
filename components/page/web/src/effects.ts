@@ -10,6 +10,7 @@ import {
   type Request,
   subjectOf,
 } from "./state.js";
+import { apply, keep, type ThemeRoot, type ThemeStore } from "./theme.js";
 
 /** The part of EventSource in use. */
 export interface EventStream {
@@ -28,6 +29,10 @@ export interface Browser {
   readonly reload: (drafts: Drafts) => void;
   /** Goes to the pairing page: this device is not, or no longer, paired. */
   readonly unpaired: () => void;
+  /** Where this browser keeps the page's own preferences: `localStorage`. */
+  readonly preferences: () => ThemeStore;
+  /** `<html>`, whose attributes the stylesheet follows. */
+  readonly root: ThemeRoot;
 }
 
 /** EventSource.CLOSED: the browser has given up and won't reconnect by itself. */
@@ -53,6 +58,10 @@ export function runner(
         return;
       case "reload":
         browser.reload(effect.drafts);
+        return;
+      case "theme":
+        apply(browser.root, effect.theme);
+        keep(browser.preferences, effect.theme);
         return;
       case "pair":
         pairing(browser).then((pairing) =>

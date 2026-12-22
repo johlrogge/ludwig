@@ -16,8 +16,10 @@ import {
   type Subject,
 } from "../src/state.ts";
 import { sample } from "./sample.ts";
+import type { ThemeRoot } from "../src/theme.ts";
 
 const unused = () => assert.fail("not expected");
+const UNTOUCHED: ThemeRoot = { setAttribute: unused, removeAttribute: unused };
 
 const REPLY: Request = { path: "/replies", body: { item: 3, text: "yes" } };
 const MESSAGE: Request = {
@@ -42,6 +44,8 @@ function sending(
     later,
     reload: unused,
     unpaired: unused,
+    preferences: unused,
+    root: UNTOUCHED,
   };
   return new Promise((resolve) =>
     runner(browser)({ type: "send", request }, resolve)
@@ -132,6 +136,8 @@ Deno.test("an accepted act that is expected to show is overdue after its delay",
     later: (run, delayMs) => timers.push({ run, delayMs }),
     reload: unused,
     unpaired: unused,
+    preferences: unused,
+    root: UNTOUCHED,
   })(
     { type: "expect", item: { repo: "utsikt" }, attempt, delayMs: 500 },
     (action) => actions.push(action),
@@ -167,6 +173,8 @@ Deno.test("the event stream gives the page's version, door and views, and tells 
     later: (run) => run(),
     reload: unused,
     unpaired: () => void unpaired++,
+    preferences: unused,
+    root: UNTOUCHED,
   })({ type: "connect", delayMs: 0 }, (action) => actions.push(action));
 
   const event = (data: string) => new MessageEvent("view", { data });
@@ -206,6 +214,8 @@ Deno.test("a device that isn't paired is sent to pairing", async () => {
     later: (run) => run(),
     reload: unused,
     unpaired: () => void unpaired++,
+    preferences: unused,
+    root: UNTOUCHED,
   };
   const actions: Action[] = [];
   runner(browser)({ type: "connect", delayMs: 0 }, (a) => actions.push(a));
@@ -243,6 +253,8 @@ Deno.test("a pairing code comes back, or why there is none", async () => {
         later: () => {},
         reload: unused,
         unpaired: unused,
+        preferences: unused,
+        root: UNTOUCHED,
       })({ type: "pair" }, resolve)
     );
   assert.deepEqual(
@@ -278,6 +290,8 @@ function loading(
     later,
     reload: unused,
     unpaired: unused,
+    preferences: unused,
+    root: UNTOUCHED,
   };
   return new Promise((resolve) =>
     runner(browser)({ type: "load", url: "/files/3/0" }, resolve)
@@ -339,6 +353,8 @@ Deno.test("a reload takes the drafts with it", () => {
     later: unused,
     reload: (drafts) => void reloaded.push(drafts),
     unpaired: unused,
+    preferences: unused,
+    root: UNTOUCHED,
   })({ type: "reload", drafts }, unused);
   assert.deepEqual(reloaded, [drafts]);
 });

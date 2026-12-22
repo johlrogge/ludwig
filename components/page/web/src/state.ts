@@ -19,6 +19,7 @@ import type {
   WorkRequest,
 } from "./api.js";
 import type { Step } from "./app.js";
+import type { Theme } from "./theme.js";
 
 export interface State {
   /** Null until the first view arrives. */
@@ -60,6 +61,8 @@ export interface State {
    * the view shows them done: revoking a device.
    */
   readonly tracked: ReadonlyMap<string, Progress>;
+  /** How this browser shows the page's colors; its own choice, never the daemon's. */
+  readonly theme: Theme;
 }
 
 /** A pairing code, from asking for one until the operator closes it. */
@@ -236,7 +239,8 @@ export type Action =
     readonly pairing: Extract<Pairing, { state: "shown" | "failed" }>;
   }
   | { readonly type: "closePairing" }
-  | { readonly type: "revoke"; readonly device: number };
+  | { readonly type: "revoke"; readonly device: number }
+  | { readonly type: "theme"; readonly theme: Theme };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
@@ -253,7 +257,9 @@ export type Effect =
   /** Loads the page again, with what was typed. */
   | { readonly type: "reload"; readonly drafts: Drafts }
   /** Gives "pairing". */
-  | { readonly type: "pair" };
+  | { readonly type: "pair" }
+  /** Shows the page in these colors, and keeps the choice in this browser. */
+  | { readonly type: "theme"; readonly theme: Theme };
 
 const UNTOUCHED: Work = { text: "", attempt: null, typed: null };
 
@@ -266,11 +272,12 @@ export const NO_DRAFTS: Drafts = { items: {}, outgoing: { to: "", text: "" } };
 
 /**
  * The start of the page of this version, with what was typed before a reload; it stays
- * for the items still open.
+ * for the items still open. The theme is the one this browser keeps, already shown.
  */
 export function initWith(
   version: string,
   { items, outgoing }: Drafts,
+  theme: Theme,
 ): Step<State, Effect> {
   return {
     state: {
@@ -291,6 +298,7 @@ export function initWith(
       door: null,
       pairing: { state: "closed" },
       tracked: new Map(),
+      theme,
     },
     effects: [{ type: "connect", delayMs: 0 }],
   };
@@ -627,6 +635,14 @@ export function update(state: State, action: Action): Step<State, Effect> {
       return {
         state: withTracked(state, revoking(device), { phase: "sending" }),
         effects: [{ type: "send", request }],
+      };
+    }
+    case "theme": {
+      const { theme } = action;
+      if (theme === state.theme) return still(state);
+      return {
+        state: { ...state, theme },
+        effects: [{ type: "theme", theme }],
       };
     }
     case "sent":
