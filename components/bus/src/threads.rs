@@ -50,13 +50,13 @@ impl Bus {
         let mut untaken = 0;
         for (id, message) in &self.repo_messages {
             let to_repo = message.to == *repo;
-            untaken += usize::from(to_repo && !message.taken);
+            untaken += usize::from(to_repo && !message.is_taken());
             let (Some(issue), None) = (message.issue, &message.reply) else {
                 continue;
             };
             match &message.from {
                 Author::Operator if to_repo => {
-                    issues.entry(issue).or_default().asked = Some((*id, message.taken));
+                    issues.entry(issue).or_default().asked = Some((*id, message.is_taken()));
                 }
                 Author::Session { from, .. } if from.repo == *repo && message.is_question() => {
                     let thread = issues.entry(issue).or_default();

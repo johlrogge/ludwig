@@ -245,7 +245,7 @@ where
             at: show(message.at),
             text: message.text.clone(),
             files: links(*id, &message.files),
-            taken: message.taken,
+            taken: message.is_taken(),
             open: message.is_open(),
             proven: message.is_proven(),
             reply: message.reply.as_ref().map(|reply| MessageReply {
