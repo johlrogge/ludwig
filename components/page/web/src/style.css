@@ -706,7 +706,7 @@ li {
   overflow-wrap: anywhere;
 }
 
-.goals :is(.next, .again, .done) {
+.goals :is(.next, .again, .done, .cut) {
   color: var(--muted);
 }
 
@@ -723,7 +723,7 @@ li {
   color: var(--action);
 }
 
-.goals .done {
+.goals :is(.done, .cut) {
   margin: 0;
   font-size: 0.8125rem;
 }

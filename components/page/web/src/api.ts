@@ -460,6 +460,8 @@ export type Goals =
     readonly total: number;
     /** Its open goals that no open goal names, each with the open goals it names. */
     readonly open: readonly GoalNode[];
+    /** Why the tree doesn't show every open goal, such as "more than 300 goals". */
+    readonly cut: string | null;
     /** The goal of the issue that it is doing, if that names one. */
     readonly marked: Marked | null;
   };
@@ -470,21 +472,28 @@ export type Freshness =
   /** `why` for each target that isn't, such as "no source (tests/spec.goals)". */
   | { readonly state: "notFresh"; readonly why: string };
 
-/** An open goal; its texts are the repo's, never markup. */
-export interface GoalNode {
+/** An open goal in the tree; its texts are the repo's, never markup, and cut short. */
+export type GoalNode =
+  /** The first time it is shown. */
+  | ({ readonly kind: "goal" } & ShownGoal)
+  /** Shown with its subgoals earlier in the tree: several goals name it. */
+  | { readonly kind: "again"; readonly name: string; readonly title: string };
+
+export interface ShownGoal {
   readonly name: string;
   readonly title: string;
   readonly rank: number;
   /** How many nodes under it don't pass. */
   readonly open: number;
-  /** The full names of the failing nodes behind it. */
+  /** The full names of the first few failing nodes behind it. */
   readonly failing: readonly string[];
+  /** How many more fail behind it. */
+  readonly failingMore: number;
   /** Its first few next nodes, hottest first. */
   readonly next: readonly NextNode[];
   /** Whether it is the marked goal. */
   readonly marked: boolean;
-  /** Whether it is shown with its subgoals earlier in the tree; it then has none here. */
-  readonly again: boolean;
+  /** The open goals it names, each once. */
   readonly subgoals: readonly GoalNode[];
 }
 

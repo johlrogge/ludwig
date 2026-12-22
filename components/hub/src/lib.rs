@@ -41,7 +41,10 @@ pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
 use decks::{Sources, presence};
 use errands::Errands;
 pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
-pub use goal_tree::{Freshness, GoalNode, Goals, Marked, NEXT_SHOWN, NextNode};
+pub use goal_tree::{
+    FAILING_SHOWN, Freshness, GoalNode, Goals, LONGEST_TEXT, MOST_DEPTH, MOST_NODES, MOST_TEXT,
+    Marked, NEXT_SHOWN, NextNode, Shown,
+};
 use graph::Graph;
 pub use graph::{HeldUp, Need, NeedState};
 use issues::{Look, Shelves};

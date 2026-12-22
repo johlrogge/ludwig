@@ -1,8 +1,14 @@
 //! A repo's goals on its deck: the open ones as a tree, the done ones as a count, and the
 //! goal of the issue its session is doing. Derived from the files at each look, never
 //! stored.
+//!
+//! The files are the repo's, so the tree is bounded by what is shown, never by what they
+//! say: each goal is shown in full once, a subgoal named twice once, and the tree is cut at
+//! [`MOST_DEPTH`] levels, [`MOST_NODES`] goals or [`MOST_TEXT`] bytes of text, saying so.
+//! Nothing here recurses deeper than [`MOST_DEPTH`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
 
 use goals::{Fresh, Goal, Ledger, State, Target};
 use issue::{Shelf, Status};
@@ -10,6 +16,16 @@ use serde::Serialize;
 
 /// How many of a goal's next nodes are shown.
 pub const NEXT_SHOWN: usize = 3;
+/// How many of the failing nodes behind a goal are named.
+pub const FAILING_SHOWN: usize = 5;
+/// The most levels of goals that a tree shows.
+pub const MOST_DEPTH: usize = 16;
+/// The most goals that a deck's tree shows, those shown again included.
+pub const MOST_NODES: usize = 300;
+/// The most bytes of text that a deck's tree shows.
+pub const MOST_TEXT: usize = 64 * 1024;
+/// The most characters of any one text; a longer one ends in "…".
+pub const LONGEST_TEXT: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
@@ -25,8 +41,11 @@ pub enum Goals {
         /// Its goals that are done, of all.
         done: usize,
         total: usize,
-        /// Its open goals that no open goal names, each with the open goals it names.
+        /// Its open goals that no open goal names, each with the open goals it names; then
+        /// those that none of these reach.
         open: Vec<GoalNode>,
+        /// Why the tree doesn't show every open goal, such as "more than 300 goals".
+        cut: Option<String>,
         /// The goal of the issue that it is doing, if that names one.
         marked: Option<Marked>,
     },
@@ -43,24 +62,34 @@ pub enum Freshness {
     },
 }
 
-/// An open goal.
+/// An open goal in the tree.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GoalNode {
+    /// The first time it is shown.
+    Goal(Shown),
+    /// Shown with its subgoals earlier in the tree: several goals name it.
+    Again { name: String, title: String },
+}
+
+/// An open goal, shown in full.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct GoalNode {
+pub struct Shown {
     pub name: String,
     pub title: String,
     pub rank: u32,
     /// How many nodes under it don't pass.
     pub open: u32,
-    /// The failing nodes behind it.
+    /// The first [`FAILING_SHOWN`] failing nodes behind it.
     pub failing: Vec<String>,
+    /// How many more fail behind it.
+    pub failing_more: usize,
     /// Its first [`NEXT_SHOWN`] next nodes, hottest first.
     pub next: Vec<NextNode>,
     /// Whether it is the marked goal.
     pub marked: bool,
-    /// Whether it is shown, with its subgoals, earlier in the tree: several goals name it.
-    pub again: bool,
-    /// The open goals it names, in its order; none when `again`.
+    /// The open goals it names, each once, in its order.
     pub subgoals: Vec<GoalNode>,
 }
 
@@ -105,22 +134,27 @@ pub fn goals_of(ledger: Option<Option<&Ledger>>, issues: Option<&Shelf>) -> Goal
     let all = || targets.iter().flat_map(|target| &target.goals);
     let marked = doing_goal(issues).map(|name| match all().find(|goal| goal.name == name) {
         Some(goal) => Marked::Known {
-            name: name.to_owned(),
-            title: goal.title.clone(),
+            name: short(name),
+            title: short(&goal.title),
         },
-        None => Marked::Unknown {
-            name: name.to_owned(),
-        },
+        None => Marked::Unknown { name: short(name) },
     });
-    let marked_name = marked.as_ref().map(|marked| match marked {
-        Marked::Known { name, .. } | Marked::Unknown { name } => name.as_str(),
-    });
-    let open = targets.iter().flat_map(|target| tree(target, marked_name));
+    let mut budget = Budget::default();
+    let mut open = Vec::new();
+    for target in targets {
+        open.extend(Tree::of(target, doing_goal(issues), &mut budget).nodes());
+    }
+    let cut = budget
+        .cuts
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
     Goals::Read {
         fresh: freshness(targets),
         done: all().filter(|goal| goal.state == State::Done).count(),
         total: all().count(),
-        open: open.collect(),
+        open,
+        cut: (!cut.is_empty()).then(|| cut.join("; ")),
         marked,
     }
 }
@@ -139,7 +173,7 @@ fn freshness(targets: &[Target]) -> Freshness {
         .iter()
         .filter_map(|target| match target.fresh {
             Fresh::Fresh => None,
-            Fresh::NotFresh(why) => Some(format!("{why} (tests/{}.goals)", target.name)),
+            Fresh::NotFresh(why) => Some(format!("{why} (tests/{}.goals)", short(&target.name))),
         })
         .collect();
     if stale.is_empty() {
@@ -150,68 +184,204 @@ fn freshness(targets: &[Target]) -> Freshness {
     }
 }
 
-/// The target's open goals that no open goal of it names, in the goals' order; then any
-/// open goal not shown under those.
-fn tree(target: &Target, marked: Option<&str>) -> Vec<GoalNode> {
-    let open = |name: &str| {
-        let goal = target.goals.iter().find(|goal| goal.name == name);
-        goal.filter(|goal| goal.state == State::Open)
-    };
-    let roots = target.goals.iter().filter(|goal| {
-        goal.state == State::Open && !goal.parents.iter().any(|parent| open(parent).is_some())
-    });
-    let mut shown = BTreeSet::new();
-    let mut nodes = Vec::new();
-    for goal in roots {
-        nodes.push(node(goal, &open, marked, &mut shown));
+/// At most [`LONGEST_TEXT`] characters of it.
+fn short(text: &str) -> String {
+    match text.char_indices().nth(LONGEST_TEXT) {
+        None => text.to_owned(),
+        Some((end, _)) => format!("{}…", &text[..end]),
     }
-    // Those that only open goals name and that aren't shown yet: in a cycle, or named by
-    // a goal that doesn't list it.
-    let open_goals = target.goals.iter().filter(|goal| goal.state == State::Open);
-    for goal in open_goals {
-        if !shown.contains(goal.name.as_str()) {
-            nodes.push(node(goal, &open, marked, &mut shown));
-        }
-    }
-    nodes
 }
 
-/// A goal and, the first time it is shown, its open subgoals: a goal is shown in full once,
-/// so neither a cycle nor many paths to it make the tree grow without end.
-fn node<'a>(
-    goal: &'a Goal,
-    open: &impl Fn(&str) -> Option<&'a Goal>,
-    marked: Option<&str>,
-    shown: &mut BTreeSet<&'a str>,
-) -> GoalNode {
-    let again = !shown.insert(&goal.name);
-    let subgoals = if again {
-        Vec::new()
-    } else {
-        let subgoals = goal.subgoals.iter().filter_map(|name| open(name));
-        let subgoals: Vec<_> = subgoals.collect();
-        let nodes = subgoals
+/// Why a tree doesn't show every open goal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cut {
+    Depth,
+    Nodes,
+    Text,
+}
+
+impl fmt::Display for Cut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Cut::Depth => write!(f, "deeper than {MOST_DEPTH} levels"),
+            Cut::Nodes => write!(f, "more than {MOST_NODES} goals"),
+            Cut::Text => write!(f, "more than {} KiB of text", MOST_TEXT / 1024),
+        }
+    }
+}
+
+/// What a deck's tree may still show.
+struct Budget {
+    nodes: usize,
+    text: usize,
+    cuts: BTreeSet<Cut>,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        Self {
+            nodes: MOST_NODES,
+            text: MOST_TEXT,
+            cuts: BTreeSet::new(),
+        }
+    }
+}
+
+impl Budget {
+    /// Whether one more node with this much text fits; if not, nothing more does.
+    fn take(&mut self, text: usize) -> bool {
+        let cut = if self.nodes == 0 {
+            Cut::Nodes
+        } else if text > self.text {
+            Cut::Text
+        } else {
+            self.nodes -= 1;
+            self.text -= text;
+            return true;
+        };
+        self.cuts.insert(cut);
+        self.nodes = 0;
+        false
+    }
+}
+
+/// The open goals of a target, and what is shown of them so far.
+struct Tree<'a, 'b> {
+    target: &'a Target,
+    open: HashMap<&'a str, &'a Goal>,
+    marked: Option<&'a str>,
+    shown: HashSet<&'a str>,
+    budget: &'b mut Budget,
+}
+
+impl<'a, 'b> Tree<'a, 'b> {
+    fn of(target: &'a Target, marked: Option<&'a str>, budget: &'b mut Budget) -> Self {
+        let open = target.goals.iter().filter(|goal| goal.state == State::Open);
+        Self {
+            target,
+            open: open.map(|goal| (goal.name.as_str(), goal)).collect(),
+            marked,
+            shown: HashSet::new(),
+            budget,
+        }
+    }
+
+    /// The open goals that no open goal names, in the goals' order; then each that none of
+    /// those reaches, such as one in a cycle.
+    fn nodes(mut self) -> Vec<GoalNode> {
+        let open = || {
+            self.target
+                .goals
+                .iter()
+                .filter(|goal| goal.state == State::Open)
+        };
+        let is_root = |goal: &Goal| {
+            !goal
+                .parents
+                .iter()
+                .any(|p| self.open.contains_key(p.as_str()))
+        };
+        let mut roots: Vec<&Goal> = open().filter(|goal| is_root(goal)).collect();
+        let mut reached = HashSet::new();
+        roots.iter().for_each(|root| self.reach(root, &mut reached));
+        for goal in open() {
+            if !reached.contains(goal.name.as_str()) {
+                roots.push(goal);
+                self.reach(goal, &mut reached);
+            }
+        }
+        let mut nodes = Vec::new();
+        for root in roots {
+            match self.node(root, 1) {
+                Some(node) => nodes.push(node),
+                None => break,
+            }
+        }
+        nodes
+    }
+
+    /// Every open goal under `start`, without recursion.
+    fn reach(&self, start: &'a Goal, reached: &mut HashSet<&'a str>) {
+        let mut stack = vec![start];
+        while let Some(goal) = stack.pop() {
+            if reached.insert(&goal.name) {
+                stack.extend(self.subgoals(goal));
+            }
+        }
+    }
+
+    /// Its open subgoals, each once, in its order.
+    fn subgoals(&self, goal: &'a Goal) -> Vec<&'a Goal> {
+        let mut seen = HashSet::new();
+        let named = goal
+            .subgoals
+            .iter()
+            .filter(|name| seen.insert(name.as_str()));
+        let named: Vec<_> = named.collect();
+        named
             .into_iter()
-            .map(|sub| node(sub, open, marked, shown));
-        nodes.collect()
-    };
-    let next = goal.next.iter().take(NEXT_SHOWN).map(|next| NextNode {
-        name: next.name.clone(),
-        title: next.title.clone(),
-        kind: next.kind.clone(),
-        state: next.state.clone(),
-        rank: next.rank,
-    });
-    GoalNode {
-        name: goal.name.clone(),
-        title: goal.title.clone(),
-        rank: goal.rank,
-        open: goal.open,
-        failing: goal.failing.clone(),
-        next: next.collect(),
-        marked: marked == Some(goal.name.as_str()),
-        again,
-        subgoals,
+            .filter_map(|name| self.open.get(name.as_str()).copied())
+            .collect()
+    }
+
+    /// `None` once the budget is spent: then nothing more is shown.
+    fn node(&mut self, goal: &'a Goal, depth: usize) -> Option<GoalNode> {
+        if self.shown.contains(goal.name.as_str()) {
+            let (name, title) = (short(&goal.name), short(&goal.title));
+            return self
+                .budget
+                .take(name.len() + title.len())
+                .then_some(GoalNode::Again { name, title });
+        }
+        let next = goal.next.iter().take(NEXT_SHOWN).map(|next| NextNode {
+            name: short(&next.name),
+            title: short(&next.title),
+            kind: short(&next.kind),
+            state: short(&next.state),
+            rank: next.rank,
+        });
+        let next: Vec<_> = next.collect();
+        let failing: Vec<_> = goal
+            .failing
+            .iter()
+            .take(FAILING_SHOWN)
+            .map(|f| short(f))
+            .collect();
+        let mut shown = Shown {
+            name: short(&goal.name),
+            title: short(&goal.title),
+            rank: goal.rank,
+            open: goal.open,
+            failing_more: goal.failing.len() - failing.len(),
+            failing,
+            next,
+            marked: self.marked == Some(goal.name.as_str()),
+            subgoals: Vec::new(),
+        };
+        let next_text = shown
+            .next
+            .iter()
+            .map(|n| n.name.len() + n.title.len() + n.kind.len() + n.state.len());
+        let text = shown.name.len()
+            + shown.title.len()
+            + shown.failing.iter().map(String::len).sum::<usize>()
+            + next_text.sum::<usize>();
+        if !self.budget.take(text) {
+            return None;
+        }
+        self.shown.insert(&goal.name);
+        let subgoals = self.subgoals(goal);
+        if depth == MOST_DEPTH && !subgoals.is_empty() {
+            self.budget.cuts.insert(Cut::Depth);
+        } else {
+            for sub in subgoals {
+                match self.node(sub, depth + 1) {
+                    Some(node) => shown.subgoals.push(node),
+                    None => break,
+                }
+            }
+        }
+        Some(GoalNode::Goal(shown))
     }
 }
 
@@ -276,13 +446,14 @@ mod tests {
     fn names(nodes: &[GoalNode]) -> Vec<String> {
         let mut names = Vec::new();
         for node in nodes {
-            let mark = match (node.again, node.marked) {
-                (true, _) => "+",
-                (false, true) => "*",
-                (false, false) => "",
-            };
-            names.push(format!("{}{mark}", node.title));
-            names.extend(names_of(&node.subgoals));
+            match node {
+                GoalNode::Again { title, .. } => names.push(format!("{title}+")),
+                GoalNode::Goal(shown) => {
+                    let mark = if shown.marked { "*" } else { "" };
+                    names.push(format!("{}{mark}", shown.title));
+                    names.extend(names_of(&shown.subgoals));
+                }
+            }
         }
         names
     }
@@ -305,6 +476,7 @@ mod tests {
                 total,
                 open,
                 marked,
+                ..
             } => (fresh, done, total, names(&open), marked),
             other => panic!("{other:?}"),
         }
@@ -327,7 +499,10 @@ mod tests {
         let Goals::Read { open, .. } = goals_of(Some(Some(&ledger)), None) else {
             panic!("not read");
         };
-        let next: Vec<_> = open[0].next.iter().map(|n| n.title.as_str()).collect();
+        let GoalNode::Goal(top) = &open[0] else {
+            panic!("shown again");
+        };
+        let next: Vec<_> = top.next.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(next, ["N1", "N2", "N3"]);
     }
 
@@ -399,5 +574,117 @@ mod tests {
         let bad = Ledger::Bad("tests/spec.goals: x".into());
         let problem = "tests/spec.goals: x".into();
         assert_eq!(goals_of(Some(Some(&bad)), None), Goals::Bad { problem });
+    }
+
+    fn open_goal(name: &str, subgoals: Vec<String>) -> Goal {
+        let mut goal = goal(name, Open, &[], &[]);
+        goal.subgoals = subgoals;
+        goal
+    }
+
+    fn one(goals: Vec<Goal>) -> Ledger {
+        let name = "spec".into();
+        let fresh = Fresh::Fresh;
+        Ledger::Read(vec![Target { name, goals, fresh }])
+    }
+
+    /// The tree's open goals and why it is cut.
+    fn shown(ledger: &Ledger) -> (Vec<GoalNode>, Option<String>) {
+        match goals_of(Some(Some(ledger)), None) {
+            Goals::Read { open, cut, .. } => (open, cut),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn count(nodes: &[GoalNode]) -> usize {
+        let under = |node: &GoalNode| match node {
+            GoalNode::Goal(shown) => count(&shown.subgoals),
+            GoalNode::Again { .. } => 0,
+        };
+        nodes.iter().map(|node| 1 + under(node)).sum()
+    }
+
+    fn depth(nodes: &[GoalNode]) -> usize {
+        let under = |node: &GoalNode| match node {
+            GoalNode::Goal(shown) => depth(&shown.subgoals),
+            GoalNode::Again { .. } => 0,
+        };
+        nodes.iter().map(|node| 1 + under(node)).max().unwrap_or(0)
+    }
+
+    #[test]
+    fn a_subgoal_named_50_000_times_is_shown_once() {
+        let top = open_goal("Top", vec!["spec::X".into(); 50_000]);
+        let ledger = one(vec![top, goal("X", Open, &["Top"], &[])]);
+        let (open, cut) = shown(&ledger);
+        assert_eq!((names(&open), cut), (vec!["Top".into(), "-X".into()], None));
+    }
+
+    #[test]
+    fn a_goal_with_50_000_open_subgoals_is_cut_at_the_most_goals() {
+        let names: Vec<_> = (0..50_000).map(|n| format!("spec::G{n}")).collect();
+        let mut goals = vec![open_goal("Top", names)];
+        goals.extend((0..50_000).map(|n| goal(&format!("G{n}"), Open, &["Top"], &[])));
+        let (open, cut) = shown(&one(goals));
+        assert_eq!(count(&open), MOST_NODES);
+        assert_eq!(cut.as_deref(), Some("more than 300 goals"));
+    }
+
+    #[test]
+    fn a_chain_10_000_deep_is_cut_at_the_most_depth_on_a_small_stack() {
+        let chain = (0..10_000).map(|n| {
+            let mut goal = open_goal(&format!("G{n}"), vec![format!("spec::G{}", n + 1)]);
+            goal.parents = (n > 0)
+                .then(|| format!("spec::G{}", n - 1))
+                .into_iter()
+                .collect();
+            goal
+        });
+        let ledger = one(chain.collect());
+        let shown = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let (open, cut) = shown(&ledger);
+                let json = serde_json::to_string(&open).unwrap();
+                (depth(&open), count(&open), cut, json.len())
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        let (deep, nodes, cut, _) = shown;
+        assert_eq!((deep, nodes), (MOST_DEPTH, MOST_DEPTH));
+        assert_eq!(cut.as_deref(), Some("deeper than 16 levels"));
+    }
+
+    #[test]
+    fn a_huge_failing_list_or_title_is_cut_and_counted() {
+        let mut top = goal("Top", Open, &[], &[]);
+        top.failing = (0..100_000).map(|n| format!("spec::f{n}")).collect();
+        top.title = "t".repeat(1 << 20);
+        let (open, _) = shown(&one(vec![top]));
+        let GoalNode::Goal(top) = &open[0] else {
+            panic!("shown again");
+        };
+        assert_eq!(top.failing.len(), FAILING_SHOWN);
+        assert_eq!(top.failing_more, 100_000 - FAILING_SHOWN);
+        assert_eq!(top.title.chars().count(), LONGEST_TEXT + 1);
+        assert!(top.title.ends_with('…'));
+    }
+
+    #[test]
+    fn the_text_of_a_tree_is_cut_at_the_most_bytes() {
+        let long = |n: usize| {
+            let mut goal = goal(&format!("G{n}"), Open, &[], &[]);
+            goal.title = "t".repeat(LONGEST_TEXT);
+            goal.failing = (0..FAILING_SHOWN)
+                .map(|f| format!("{f}{}", "f".repeat(LONGEST_TEXT)))
+                .collect();
+            goal
+        };
+        let (open, cut) = shown(&one((0..MOST_NODES).map(long).collect()));
+        let json = serde_json::to_string(&open).unwrap();
+        assert!(count(&open) < MOST_NODES, "{}", count(&open));
+        assert!(json.len() < 2 * MOST_TEXT, "{}", json.len());
+        assert_eq!(cut.as_deref(), Some("more than 64 KiB of text"));
     }
 }

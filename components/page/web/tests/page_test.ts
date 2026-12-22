@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Activity, Deck, RunLine } from "../src/api.ts";
+import type { Activity, Deck, GoalNode, RunLine } from "../src/api.ts";
 import { start } from "../src/app.ts";
 import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
 import type { View } from "../src/view.ts";
@@ -1503,33 +1503,50 @@ Deno.test("goals shown again, unknown, unread or absent say so or show nothing",
     const { root } = open(arrived(withDeck({ goals })), ...actions);
     return decks(root)[0]!.lines.filter((line) =>
       line.startsWith("goals") || line.includes("open") ||
-      line.startsWith("not fresh")
+      line.startsWith("not fresh") || line.startsWith("failing") ||
+      line.includes("shown")
     );
   };
-  const node = (name: string, again: boolean) => ({
+  const node = (name: string): GoalNode & { kind: "goal" } => ({
+    kind: "goal",
     name: `spec::${name}`,
     title: name,
     rank: 1,
     open: 1,
     failing: [],
+    failingMore: 0,
     next: [],
     marked: false,
-    again,
     subgoals: [],
   });
+  const again: GoalNode = {
+    kind: "again",
+    name: "spec::Shared",
+    title: "Shared",
+  };
   const unfold: Action = { type: "goalsUnfolded", repo: "beacon", open: true };
   const read: Deck["goals"] = {
     state: "read",
     fresh: { state: "fresh" },
     done: 0,
-    total: 2,
-    open: [{ ...node("Top", false), subgoals: [node("Shared", true)] }],
+    total: 400,
+    open: [
+      {
+        ...node("Top"),
+        failing: ["spec::a"],
+        failingMore: 7,
+        subgoals: [again],
+      },
+    ],
+    cut: "more than 300 goals",
     marked: null,
   };
   assert.deepEqual(lines(read, unfold), [
-    "goals 0/2 done",
+    "goals 0/400 done",
     "Top · 1 open",
-    "Shared · 1 open (shown above)",
+    "failing: spec::a and 7 more",
+    "Shared (shown above)",
+    "Not every open goal is shown: more than 300 goals",
   ]);
   assert.deepEqual(lines({ state: "unread" }), []);
   assert.deepEqual(lines({ state: "none", why: "no goals file" }), []);

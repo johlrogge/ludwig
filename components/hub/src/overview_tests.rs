@@ -461,6 +461,7 @@ fn goals_are_read_in_the_look_at_the_issues_and_marked_by_the_issue_being_done()
         done,
         total,
         open,
+        cut,
         marked,
     } = overview.deck().goals
     else {
@@ -468,7 +469,11 @@ fn goals_are_read_in_the_look_at_the_issues_and_marked_by_the_issue_being_done()
     };
     let why = "no record (tests/spec.goals)".into();
     assert_eq!(fresh, Freshness::NotFresh { why });
-    assert_eq!((done, total, open.len(), open[0].marked), (0, 1, 1, true));
+    let marked_first = matches!(&open[0], GoalNode::Goal(shown) if shown.marked);
+    assert_eq!(
+        (done, total, open.len(), marked_first, cut),
+        (0, 1, 1, true, None)
+    );
     let name = "spec::Hooks".into();
     let title = "Hooks".into();
     assert_eq!(marked, Some(Marked::Known { name, title }));

@@ -401,7 +401,8 @@
         },
         "open": [
           {
-            "again": false,
+            "kind": "goal",
+            "failingMore": 0,
             "failing": ["spec::cards_sort"],
             "marked": false,
             "name": "spec::Overview",
@@ -418,7 +419,8 @@
             "rank": 1,
             "subgoals": [
               {
-                "again": false,
+                "kind": "goal",
+                "failingMore": 0,
                 "failing": [],
                 "marked": true,
                 "name": "spec::DecksShowWork",
@@ -441,7 +443,8 @@
           }
         ],
         "state": "read",
-        "total": 3
+        "total": 3,
+        "cut": null
       }
     },
     {
@@ -599,7 +602,8 @@
         "marked": { "name": "spec::Gone", "state": "unknown" },
         "open": [
           {
-            "again": false,
+            "kind": "goal",
+            "failingMore": 0,
             "failing": [],
             "marked": false,
             "name": "spec::Battery",
@@ -611,7 +615,8 @@
           }
         ],
         "state": "read",
-        "total": 1
+        "total": 1,
+        "cut": null
       }
     },
     {
