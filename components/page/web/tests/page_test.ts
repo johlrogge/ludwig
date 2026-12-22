@@ -1211,6 +1211,48 @@ Deno.test("a repo with nothing worked on shows only the counts, by stage", () =>
   );
 });
 
+Deno.test("a deck where every card is listed has nothing to fold", () => {
+  const view = withStage(3, { state: "doing", session: "runs" });
+  const { root } = open(arrived(view));
+  const deck = section(root, "overview").all("section")[3]!;
+  assert.deepEqual(
+    deck.all("details").filter((d) => d.getAttribute("class") === "rest"),
+    [],
+  );
+  assert.deepEqual(
+    deck.all("li").map((card) => card.all("span")[0]!.text),
+    ["Doing", "Handed", "Doing"],
+  );
+});
+
+Deno.test("a card waiting for the operator, or blocked, stays out of the fold", () => {
+  const cards = sample.decks.find(({ repo }) => repo === "beacon")!.issues;
+  assert.ok(cards.state === "read");
+  const [doing, , waiting] = cards.cards;
+  const next = { state: "next" } as const;
+  const view = withDeck({
+    issues: {
+      state: "read",
+      cards: [
+        { ...doing!, number: 4, stage: next, title: "Plain" },
+        { ...doing!, number: 5, stage: next, title: "Blocked", blocked: "No" },
+        { ...waiting!, number: 6, title: "Asks", forYou: 1 },
+      ],
+    },
+  });
+  const { root } = open(arrived(view));
+  const deck = section(root, "overview").all("section")[0]!;
+  const fold = deck.all("details").find((d) =>
+    d.getAttribute("class") === "rest"
+  )!;
+  assert.equal(fold.all("summary")[0]!.text, "1 next");
+  assert.deepEqual(
+    deck.all("li").map((card) => card.all("summary")[0]!.text),
+    ["#5 Blocked", "#6 Asks"],
+  );
+  assert.deepEqual(texts(deck.all("button")), ["Work on this", "Work on this"]);
+});
+
 Deno.test("each deck is named by its repo, and each button by its card", () => {
   const { root } = open(arrived(), ...UNFOLDED);
   const overview = section(root, "overview");

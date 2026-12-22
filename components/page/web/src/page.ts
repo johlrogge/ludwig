@@ -305,7 +305,7 @@ function cardsOf(
   }
 }
 
-/** Whether a card at this stage is being worked on: those are listed, the rest folded. */
+/** Whether a card at this stage is being worked on. */
 const WORKED_ON: Readonly<Record<Stage["state"], boolean>> = {
   doing: true,
   handed: true,
@@ -313,8 +313,13 @@ const WORKED_ON: Readonly<Record<Stage["state"], boolean>> = {
   waiting: false,
 };
 
+/** Listed, not folded: it is being worked on, waits for the operator, or is blocked. */
+function isListed({ stage, forYou, blocked }: Card): boolean {
+  return WORKED_ON[stage.state] || forYou > 0 || blocked !== null;
+}
+
 /**
- * The cards being worked on, then the rest folded behind a line that counts them by
+ * The cards that are listed, then the rest folded behind a line that counts them by
  * stage, "3 next · 1 blocked by needs"; each list in the order the cards came.
  */
 function cardLists(
@@ -331,11 +336,11 @@ function cardLists(
         cardOf(state, { repo, issue: card.number }, card, deckId)
       ),
     );
-  const worked = cards.filter(({ stage }) => WORKED_ON[stage.state]);
-  const rest = cards.filter(({ stage }) => !WORKED_ON[stage.state]);
+  const listed = cards.filter(isListed);
+  const rest = cards.filter((card) => !isListed(card));
   const open = state.issuesUnfolded.has(repo);
   return [
-    worked.length === 0 ? null : list("worked", worked),
+    listed.length === 0 ? null : list("listed", listed),
     rest.length === 0 ? null : h(
       "details",
       {

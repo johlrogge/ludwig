@@ -567,19 +567,16 @@ export function update(state: State, action: Action): Step<State, Effect> {
     }
     case "unfolded":
       return still({ ...state, unfolded: action.open });
-    case "issuesUnfolded": {
-      const issuesUnfolded = new Set(state.issuesUnfolded);
-      if (action.open) issuesUnfolded.add(action.repo);
-      else issuesUnfolded.delete(action.repo);
-      return still({ ...state, issuesUnfolded });
-    }
-    case "opened": {
-      const opened = new Set(state.opened);
-      const key = cardKey(action.card);
-      if (action.open) opened.add(key);
-      else opened.delete(key);
-      return still({ ...state, opened });
-    }
+    case "issuesUnfolded":
+      return still({
+        ...state,
+        issuesUnfolded: toggled(state.issuesUnfolded, action.repo, action.open),
+      });
+    case "opened":
+      return still({
+        ...state,
+        opened: toggled(state.opened, cardKey(action.card), action.open),
+      });
     case "showFile": {
       const { url, open } = action;
       const shown = state.files.get(url);
@@ -776,6 +773,18 @@ function withTracked(
 function trackedIn(state: State, next: View): State["tracked"] {
   const open = new Set(next.devices.map(({ id }) => revoking(id).tracked));
   return new Map([...state.tracked].filter(([key]) => open.has(key)));
+}
+
+/** The set with the key in it if `open`, without it if not. */
+function toggled(
+  set: ReadonlySet<string>,
+  key: string,
+  open: boolean,
+): ReadonlySet<string> {
+  const next = new Set(set);
+  if (open) next.add(key);
+  else next.delete(key);
+  return next;
 }
 
 /** How a text file is shown; closed and not loaded unless it was opened. */
