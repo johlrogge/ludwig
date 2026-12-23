@@ -1,5 +1,5 @@
 ---
-status: doing
+status: open
 ---
 
 # Bootstrap a repo for Ludwig
