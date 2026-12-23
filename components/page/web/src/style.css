@@ -180,6 +180,7 @@ h2 {
   font-weight: 400;
 }
 
+.amended,
 .at,
 .claimed,
 .dir,
@@ -190,6 +191,8 @@ h2 {
   color: var(--muted);
 }
 
+.amended,
+.warning,
 .at,
 .claimed,
 .dir,
@@ -638,6 +641,17 @@ li {
   margin-top: 0.125rem;
   padding-left: 0.625rem;
   border-left: 2px solid var(--line);
+}
+
+/* Amending an answer tells the session, and undoes nothing it did: said before the box. */
+.warning {
+  margin-top: 0.375rem;
+  color: var(--ask-ink);
+}
+
+.earlier .was {
+  margin-top: 0.25rem;
+  color: var(--muted);
 }
 
 /* All decks at once: side by side where there is room, one under the other if not. */

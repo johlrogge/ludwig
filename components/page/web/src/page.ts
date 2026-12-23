@@ -3,6 +3,7 @@
 
 import type {
   Activity,
+  Amended,
   Card,
   Color,
   Deck,
@@ -31,8 +32,12 @@ import type {
 import {
   type Act,
   type Action,
+  amendingOf,
+  amendKey,
+  amendRequest,
   answeringOf,
   answerRequest,
+  type AnswerSubject,
   boxOf,
   canHand,
   canStart,
@@ -140,6 +145,9 @@ const STALE = "This is the last that was known: the latest look at it failed.";
 const UNLISTED = "Not on the list of repos any more, so it can't be started.";
 
 const SEND_HINT = h("span", { class: "hint" }, "Ctrl+Enter sends");
+
+const AMEND_WARNING = "The session may already have acted on this answer. " +
+  "Amending tells it and records the new text; it undoes nothing it did.";
 
 const THEME_LABELS: Readonly<Record<Theme, string>> = {
   auto: "Auto",
@@ -834,7 +842,7 @@ function waitingItem(state: State, item: Item): View<Action> {
     byline(sender(named(session), proven), at),
     h("div", { id: `item-${id}`, class: "content" }, content(state, item)),
     inParts(item)
-      ? partsForm(id, parts, work)
+      ? partsForm(state, id, parts, work)
       : answerBox(id, box, acts, work, parts[0]?.options),
   );
 }
@@ -844,12 +852,17 @@ function waitingItem(state: State, item: Item): View<Action> {
  * each answer it offers, which fills the box. One submit sends the filled boxes.
  */
 function partsForm(
+  state: State,
   id: number,
   parts: readonly Part[],
   work: Work,
 ): View<Action>[] {
   return [
-    h("ol", { class: "parts" }, parts.map((part) => partOf(id, part, work))),
+    h(
+      "ol",
+      { class: "parts" },
+      parts.map((part) => partOf(state, id, part, work)),
+    ),
     h(
       "div",
       { class: "acts" },
@@ -860,7 +873,12 @@ function partsForm(
   ];
 }
 
-function partOf(item: number, part: Part, work: Work): View<Action> {
+function partOf(
+  state: State,
+  item: number,
+  part: Part,
+  work: Work,
+): View<Action> {
   const { part: n, text, options, answer, answeredAt } = part;
   const asks = `part-${item}-${n}`;
   const box = `answer-${item}-${n}`;
@@ -889,13 +907,119 @@ function partOf(item: number, part: Part, work: Work): View<Action> {
             text,
           }))]),
       ]
-      : h(
-        "div",
-        { class: "quote" },
-        h("p", { class: "reply-label" }, `You, ${answeredAt}:`),
-        written(answer),
-      ),
+      : yourAnswer(state, item, part, `You, ${answeredAt}:`),
   );
+}
+
+/**
+ * The operator's answer to a part, as it is now, and how it was amended; with a button
+ * that opens a box to amend it, if it can be.
+ */
+function yourAnswer(
+  state: State,
+  item: number,
+  part: Part,
+  label: string,
+): View<Action> {
+  const { part: n, answer, amended, amendable } = part;
+  const answering = { item, part: n };
+  const amending = amendingOf(state, answering);
+  return h(
+    "div",
+    { class: "quote" },
+    h("p", { class: "reply-label" }, label),
+    written(answer ?? ""),
+    amended && amendedOf(state, answering, amended),
+    !amendable ? null : amending === null
+      ? h("button", {
+        key: "amend",
+        class: "amend",
+        type: "button",
+        on: { click: { type: "amend", answer: answering, open: true } },
+      }, "Amend")
+      : amendBox(state, answering),
+  );
+}
+
+/** When the answer was amended, the message that told its repo, and what it was. */
+function amendedOf(
+  state: State,
+  answer: AnswerSubject,
+  { at, was, notice }: Amended,
+): View<Action>[] {
+  const open = state.earlier.has(amendKey(answer));
+  return [
+    h(
+      "p",
+      { class: "amended" },
+      `amended ${at} · `,
+      h("a", { href: `#item-${notice}` }, `told in message ${notice}`),
+    ),
+    h(
+      "details",
+      {
+        class: "earlier",
+        open,
+        on: {
+          toggle: ({ currentTarget }) => ({
+            type: "earlier",
+            answer,
+            open: currentTarget.open,
+          }),
+        },
+      },
+      h("summary", {}, "earlier"),
+      was.map(({ text, at }, n) =>
+        h(
+          "div",
+          { key: n, class: "was" },
+          h("p", { class: "at" }, at),
+          written(text),
+        )
+      ),
+    ),
+  ];
+}
+
+/** The box to amend an answer, below what amending does and doesn't do. */
+function amendBox(state: State, answer: AnswerSubject): View<Action>[] {
+  const amending = amendingOf(state, answer);
+  const attempt = amending?.attempt ?? null;
+  const busy = isBusy({ attempt });
+  const box = `amend-${answer.item}-${answer.part}`;
+  const warning = `${box}-warning`;
+  return [
+    h("p", { id: warning, class: "warning" }, AMEND_WARNING),
+    h("label", { for: box }, "Your amended answer"),
+    h("textarea", {
+      id: box,
+      name: amendKey(answer),
+      "aria-describedby": warning,
+      rows: 2,
+      value: amending?.text ?? "",
+      readonly: busy,
+      on: { input: amendTyped, keydown: amendOnModEnter },
+    }),
+    h(
+      "div",
+      { class: "acts" },
+      h("button", {
+        key: "send",
+        class: "amend",
+        type: "button",
+        disabled: amendRequest(state, answer) === null,
+        on: { click: { type: "sendAmend", answer } },
+      }, progressOr("Send amendment", attempt)),
+      h("button", {
+        key: "cancel",
+        type: "button",
+        disabled: busy,
+        on: { click: { type: "amend", answer, open: false } },
+      }, "Cancel"),
+      SEND_HINT,
+    ),
+    ...failure({ attempt }),
+  ];
 }
 
 /**
@@ -1486,6 +1610,27 @@ function submitOnModEnter(
   })(event);
 }
 
+/** The box to amend an answer is named `<item>:<part>`. */
+function answerIn(name: string): AnswerSubject {
+  const [item, part] = name.split(":").map(Number);
+  return { item: item ?? 0, part: part ?? 0 };
+}
+
+function amendTyped({ currentTarget }: EventOn<"textarea", "input">): Action {
+  return {
+    type: "amendText",
+    answer: answerIn(currentTarget.name),
+    text: currentTarget.value,
+  };
+}
+
+function amendOnModEnter(
+  event: EventOn<"textarea", "keydown">,
+): Action | null {
+  const answer = answerIn(event.currentTarget.name);
+  return onKey<Action>({ "Mod+Enter": { type: "sendAmend", answer } })(event);
+}
+
 function replyOnModEnter(
   event: EventOn<"textarea", "keydown">,
 ): Action | null {
@@ -1775,31 +1920,32 @@ function historyEntry(state: State, entry: HistoryEntry): View<Action> {
     { key: entry.id, class: band(entry.color) },
     byline(named(entry.session), entry.at),
     content(state, entry),
-    outcome(entry),
+    outcome(state, entry),
   );
 }
 
+/** What the operator answered, by part; a document's reply, or that it was read. */
 function outcome(
-  { kind, reply, inParts, parts }: HistoryEntry,
+  state: State,
+  { id, kind, reply, inParts, parts }: HistoryEntry,
 ): View<Action> | null {
   if (inParts) {
     return h(
       "ol",
       { class: "parts" },
-      parts.map(({ part, text, answer }) =>
+      parts.map((part) =>
         h(
           "li",
-          { key: part, class: "part answered" },
-          h("div", { class: "asks" }, written(text ?? "")),
-          h(
-            "div",
-            { class: "quote" },
-            h("p", { class: "reply-label" }, "You:"),
-            written(answer ?? ""),
-          ),
+          { key: part.part, class: "part answered" },
+          h("div", { class: "asks" }, written(part.text ?? "")),
+          yourAnswer(state, id, part, "You:"),
         )
       ),
     );
+  }
+  const [one] = parts;
+  if (one !== undefined && one.answer !== null) {
+    return yourAnswer(state, id, one, "You:");
   }
   if (reply !== null) {
     return h(

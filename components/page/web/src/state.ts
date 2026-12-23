@@ -1,6 +1,7 @@
 // The page's state: the daemon's latest view as it came, plus the page's own UI state.
 
 import type {
+  AmendRequest,
   AnswersRequest,
   Door,
   DraftsRequest,
@@ -10,6 +11,7 @@ import type {
   Message,
   MessageRequest,
   PairingResponse,
+  Part,
   ReadRequest,
   ReplyRequest,
   RevokeRequest,
@@ -73,6 +75,23 @@ export interface State {
   readonly tracked: ReadonlyMap<string, Progress>;
   /** How this browser shows the page's colors; its own choice, never the daemon's. */
   readonly theme: Theme;
+  /** The answers whose box to amend them is open, by `amendKey`. */
+  readonly amending: ReadonlyMap<string, Amending>;
+  /** The answers whose earlier texts are unfolded, by `amendKey`; the page's own. */
+  readonly earlier: ReadonlySet<string>;
+}
+
+/** An answer of the operator's that he amends: a part of a question to him. */
+export interface AnswerSubject {
+  readonly item: number;
+  readonly part: number;
+}
+
+/** The box to amend an answer, open. */
+export interface Amending {
+  readonly text: string;
+  /** Until the amendment is recorded, or while its failure says why. */
+  readonly attempt: Progress | null;
 }
 
 /** A pairing code, from asking for one until the operator closes it. */
@@ -184,6 +203,7 @@ export type Act = "reply" | "submit" | "save" | "read" | "putOff" | "takeBack";
 export type Request =
   | { readonly path: "/replies"; readonly body: ReplyRequest }
   | { readonly path: "/answers"; readonly body: AnswersRequest }
+  | { readonly path: "/amendments"; readonly body: AmendRequest }
   | { readonly path: "/drafts"; readonly body: DraftsRequest }
   | { readonly path: "/read"; readonly body: ReadRequest }
   | { readonly path: "/later"; readonly body: LaterRequest }
@@ -213,11 +233,16 @@ export interface Tracked {
   readonly tracked: string;
 }
 
+/** An amendment of an answer, by `amendKey`. */
+export interface Amendment {
+  readonly amendment: string;
+}
+
 /**
- * What a request is about: an open item, the outgoing message, a repo, a card, or what is
- * tracked.
+ * What a request is about: an open item, the outgoing message, a repo, a card, what is
+ * tracked, or an amendment.
  */
-export type Subject = number | "outgoing" | Expected | Tracked;
+export type Subject = number | "outgoing" | Expected | Tracked | Amendment;
 
 export type Action =
   | { readonly type: "view"; readonly view: View }
@@ -295,7 +320,25 @@ export type Action =
   | { readonly type: "revoke"; readonly device: number }
   /** The operator's yes or no to a run of a command with a secret. */
   | { readonly type: "answerRun"; readonly id: number; readonly run: boolean }
-  | { readonly type: "theme"; readonly theme: Theme };
+  | { readonly type: "theme"; readonly theme: Theme }
+  /** Opens the box to amend an answer, with its text, or closes it. */
+  | {
+    readonly type: "amend";
+    readonly answer: AnswerSubject;
+    readonly open: boolean;
+  }
+  | {
+    readonly type: "amendText";
+    readonly answer: AnswerSubject;
+    readonly text: string;
+  }
+  | { readonly type: "sendAmend"; readonly answer: AnswerSubject }
+  /** Unfolds the earlier texts of an amended answer, or folds them. */
+  | {
+    readonly type: "earlier";
+    readonly answer: AnswerSubject;
+    readonly open: boolean;
+  };
 
 export type Effect =
   | { readonly type: "connect"; readonly delayMs: number }
@@ -372,6 +415,8 @@ export function initWith(
       pairing: { state: "closed" },
       tracked: new Map(),
       theme,
+      amending: new Map(),
+      earlier: new Set(),
     },
     effects: [{ type: "connect", delayMs: 0 }],
   };
@@ -605,6 +650,7 @@ export function runRequest(
 
 export function subjectOf({ body }: Request): Subject {
   if ("id" in body) return answering(body.id, body.run);
+  if ("part" in body) return { amendment: amendKey(body) };
   if ("item" in body) return body.item;
   if ("device" in body) return revoking(body.device);
   if ("issue" in body) return { repo: body.repo, issue: body.issue };
@@ -676,6 +722,7 @@ export function update(state: State, action: Action): Step<State, Effect> {
         runs: runsIn(state, action.view),
         handing: handingIn(state, action.view),
         tracked: trackedIn(state, action.view),
+        amending: amendingIn(state, action.view),
       });
     case "disconnected":
       return {
@@ -836,9 +883,50 @@ export function update(state: State, action: Action): Step<State, Effect> {
         effects: [{ type: "theme", theme }],
       };
     }
+    case "amend": {
+      const { answer, open } = action;
+      const key = amendKey(answer);
+      const shown = amendingOf(state, answer);
+      if (shown !== null && isBusy(shown)) return still(state);
+      const text = answerOf(state.view, answer);
+      if (!open || text === null) return still(withAmending(state, key, null));
+      if (shown !== null) return still(state);
+      return still(withAmending(state, key, { text, attempt: null }));
+    }
+    case "amendText": {
+      const { answer, text } = action;
+      const shown = amendingOf(state, answer);
+      if (shown === null || isBusy(shown)) return still(state);
+      return still(
+        withAmending(state, amendKey(answer), { text, attempt: null }),
+      );
+    }
+    case "sendAmend": {
+      const { answer } = action;
+      const request = amendRequest(state, answer);
+      const shown = amendingOf(state, answer);
+      if (request === null || shown === null) return still(state);
+      const attempt = { phase: "sending" } as const;
+      return {
+        state: withAmending(state, amendKey(answer), { ...shown, attempt }),
+        effects: [{ type: "send", request }],
+      };
+    }
+    case "earlier":
+      return still({
+        ...state,
+        earlier: toggled(state.earlier, amendKey(action.answer), action.open),
+      });
     case "sent":
     case "failed": {
       const { item } = action;
+      if (isAmendment(item)) {
+        return still(
+          action.type === "sent"
+            ? withAmending(state, item.amendment, null)
+            : amendFailed(state, item.amendment, action.error),
+        );
+      }
       if (isTracked(item)) {
         const progress: Progress = action.type === "sent"
           ? { phase: "sent" }
@@ -865,10 +953,99 @@ function still(state: State): Step<State, Effect> {
   return { state, effects: [] };
 }
 
-type Untracked = Exclude<Subject, Tracked>;
+type Untracked = Exclude<Subject, Tracked | Amendment>;
 
 function isTracked(item: Subject): item is Tracked {
   return typeof item === "object" && "tracked" in item;
+}
+
+function isAmendment(item: Subject): item is Amendment {
+  return typeof item === "object" && "amendment" in item;
+}
+
+/** Tells answers apart. */
+export function amendKey({ item, part }: AnswerSubject): string {
+  return `${item}:${part}`;
+}
+
+/** The box to amend an answer, or null while it is closed. */
+export function amendingOf(
+  state: State,
+  answer: AnswerSubject,
+): Amending | null {
+  return state.amending.get(amendKey(answer)) ?? null;
+}
+
+/** Every part of a question in the view, with the question's id. */
+function partsIn(view: View | null): { item: number; part: Part }[] {
+  if (view === null) return [];
+  const entries = [...view.waiting, ...view.later, ...view.history];
+  return entries.flatMap(({ id, parts }) =>
+    parts.map((part) => ({ item: id, part }))
+  );
+}
+
+/** The part as the view shows it, if it can be amended. */
+function amendable(view: View | null, answer: AnswerSubject): Part | null {
+  const found = partsIn(view).find(({ item, part }) =>
+    item === answer.item && part.part === answer.part && part.amendable
+  );
+  return found?.part ?? null;
+}
+
+/** What the answer is now, if the view shows it and it can be amended. */
+function answerOf(view: View | null, answer: AnswerSubject): string | null {
+  return amendable(view, answer)?.answer ?? null;
+}
+
+/**
+ * The request to amend an answer to what its box has, or null: while it is under way, or
+ * when the box is blank or has the answer as it is.
+ */
+export function amendRequest(
+  state: State,
+  answer: AnswerSubject,
+): Request | null {
+  const shown = amendingOf(state, answer);
+  const now = answerOf(state.view, answer);
+  if (shown === null || now === null || isBusy(shown)) return null;
+  const { text } = shown;
+  return text.trim() === "" || text === now
+    ? null
+    : { path: "/amendments", body: { ...answer, text } };
+}
+
+/** Opens, changes or closes the box to amend an answer. */
+function withAmending(
+  state: State,
+  key: string,
+  amending: Amending | null,
+): State {
+  const next = new Map(state.amending);
+  if (amending === null) next.delete(key);
+  else next.set(key, amending);
+  return { ...state, amending: next };
+}
+
+/** The box stays, with what was typed, and says why. */
+function amendFailed(state: State, key: string, error: string): State {
+  const shown = state.amending.get(key);
+  if (shown === undefined) return state;
+  return withAmending(state, key, {
+    ...shown,
+    attempt: { phase: "failed", error },
+  });
+}
+
+/** The boxes to amend answers that the next view still lets him amend. */
+function amendingIn(state: State, next: View): State["amending"] {
+  return new Map(
+    [...state.amending].filter(([key]) =>
+      partsIn(next).some(({ item, part }) =>
+        amendKey({ item, part: part.part }) === key && part.amendable
+      )
+    ),
+  );
 }
 
 /** The response to a request about anything but what is tracked: it was recorded. */
