@@ -39,6 +39,10 @@
 //                once; it closes when every part is answered. 400 for no part, a blank
 //                answer, a part twice or a part it doesn't have; 409 for a part that is
 //                answered already.
+// POST /drafts   DraftsRequest: keeps what is in the boxes of a question in place of what
+//                was kept for it, until each part is answered; a blank box keeps nothing.
+//                Not a fact: it outlives a restart, but isn't in the log. 400 for a part
+//                the question doesn't have, 409 for one that is answered already.
 // POST /read     ReadRequest: marks a document as read, without a reply. Closes it.
 //                400 for a question.
 // POST /later    LaterRequest: puts an open item off, or takes it back.
@@ -643,6 +647,12 @@ export interface ReplyRequest {
 }
 
 export interface AnswersRequest {
+  readonly item: number;
+  readonly parts: readonly PartText[];
+}
+
+/** All the boxes of a question that the operator keeps for later. */
+export interface DraftsRequest {
   readonly item: number;
   readonly parts: readonly PartText[];
 }

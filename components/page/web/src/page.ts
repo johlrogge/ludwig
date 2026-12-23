@@ -41,6 +41,7 @@ import {
   inParts,
   isBusy,
   isOpened,
+  isSaved,
   type Outgoing,
   outgoingRequest,
   type Pairing,
@@ -91,13 +92,21 @@ const PUT_OFF: LabelledAct = ["putOff", "Later"];
 const ANSWER: LabelledAct = ["reply", "Send answer"];
 
 /** What a question in several parts offers, below its parts. */
-const PARTS_ACTS: readonly LabelledAct[] = [["submit", "Submit"], PUT_OFF];
+const PARTS_ACTS: readonly LabelledAct[] = [
+  ["submit", "Submit"],
+  ["save", "Save"],
+  PUT_OFF,
+];
 
-const SUBMIT_HINT = h(
-  "span",
-  { class: "hint" },
-  "Submit sends the parts you filled; the rest stay open. Ctrl+Enter submits",
-);
+const SUBMIT_HINT =
+  "Submit sends the parts you filled; the rest stay open. Ctrl+Enter submits.";
+
+/** Whether what is in the boxes is kept, for later or another device. */
+function savedNote(work: Work): string {
+  if (!isSaved(work)) return " Not saved.";
+  const kept = Object.values(work.saved).some((text) => text.trim() !== "");
+  return kept ? " Saved." : "";
+}
 
 /** What a waiting item offers, by kind. */
 const KINDS: Readonly<
@@ -810,7 +819,7 @@ function partsForm(
       "div",
       { class: "acts" },
       PARTS_ACTS.map((act) => actButton(id, act, work)),
-      SUBMIT_HINT,
+      h("span", { class: "hint" }, SUBMIT_HINT + savedNote(work)),
     ),
     ...failure(work),
   ];

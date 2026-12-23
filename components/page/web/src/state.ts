@@ -3,6 +3,7 @@
 import type {
   AnswersRequest,
   Door,
+  DraftsRequest,
   Item,
   LaterRequest,
   Managed,
@@ -114,6 +115,8 @@ export interface Work {
    * was typed, else the draft that the daemon keeps. Empty for anything else.
    */
   readonly parts: PartTexts;
+  /** The drafts that the daemon keeps of those parts, as the view shows them. */
+  readonly saved: PartTexts;
   /** The last thing done with the item, until it is over. */
   readonly attempt: Attempt | null;
   /** What was typed before a chosen option took its place, while that is sent. */
@@ -168,13 +171,14 @@ export interface ClosedDraft {
 
 /**
  * What can be done with an item. A question in several parts is answered by `submit`: the
- * parts whose boxes are filled.
+ * parts whose boxes are filled; `save` keeps its boxes on the daemon, for later.
  */
-export type Act = "reply" | "submit" | "read" | "putOff" | "takeBack";
+export type Act = "reply" | "submit" | "save" | "read" | "putOff" | "takeBack";
 
 export type Request =
   | { readonly path: "/replies"; readonly body: ReplyRequest }
   | { readonly path: "/answers"; readonly body: AnswersRequest }
+  | { readonly path: "/drafts"; readonly body: DraftsRequest }
   | { readonly path: "/read"; readonly body: ReadRequest }
   | { readonly path: "/later"; readonly body: LaterRequest }
   | { readonly path: "/messages"; readonly body: MessageRequest }
@@ -306,7 +310,13 @@ export type Effect =
   /** Shows the page in these colors, and keeps the choice in this browser. */
   | { readonly type: "theme"; readonly theme: Theme };
 
-const UNTOUCHED: Work = { text: "", parts: {}, attempt: null, typed: null };
+const UNTOUCHED: Work = {
+  text: "",
+  parts: {},
+  saved: {},
+  attempt: null,
+  typed: null,
+};
 
 const RECONNECT_MS = 3000;
 
@@ -414,6 +424,20 @@ const ACTS: Readonly<Record<Act, ActRules>> = {
         : { path: "/answers", body: { item, parts } };
     },
   },
+  save: {
+    lands: null,
+    request: (item, work) =>
+      isSaved(work) ? null : {
+        path: "/drafts",
+        body: {
+          item,
+          parts: Object.entries(work.parts).map(([part, text]) => ({
+            part: Number(part),
+            text,
+          })),
+        },
+      },
+  },
   read: {
     lands: "closed",
     request: (item) => ({ path: "/read", body: { item } }),
@@ -456,6 +480,15 @@ function filled({ parts }: Work): AnswersRequest["parts"] {
     .sort((a, b) => a.part - b.part);
 }
 
+/** Whether the daemon keeps what is in each box of the parts; a blank one is none. */
+export function isSaved({ parts, saved }: Work): boolean {
+  const kept = (text: string | undefined) => text?.trim() ? text : "";
+  const keys = new Set([...Object.keys(parts), ...Object.keys(saved)]);
+  return [...keys].every((key) =>
+    kept(parts[Number(key)]) === kept(saved[Number(key)])
+  );
+}
+
 /** Whether the item is a question in several parts. */
 export function inParts(item: Answerable): item is Item {
   return "parts" in item && item.parts.length > 1;
@@ -465,13 +498,20 @@ export function inParts(item: Answerable): item is Item {
  * The boxes of the parts not answered yet, of a question in several parts: what was typed
  * in them, else what the daemon keeps as a draft. Answered parts have none.
  */
-function boxesOf(item: Answerable, { parts }: Work): PartTexts {
-  if (!inParts(item)) return {};
-  return Object.fromEntries(
-    item.parts.filter(({ answer }) => answer === null).map((
-      { part, draft },
-    ) => [part, parts[part] ?? draft ?? ""]),
-  );
+function boxesOf(
+  item: Answerable,
+  { parts }: Work,
+): Pick<Work, "parts" | "saved"> {
+  if (!inParts(item)) return { parts: {}, saved: {} };
+  const open = item.parts.filter(({ answer }) => answer === null);
+  return {
+    parts: Object.fromEntries(
+      open.map(({ part, draft }) => [part, parts[part] ?? draft ?? ""]),
+    ),
+    saved: Object.fromEntries(
+      open.flatMap(({ part, draft }) => draft === null ? [] : [[part, draft]]),
+    ),
+  };
 }
 
 /** The request for the outgoing message, or null when it can't be sent now. */
@@ -608,7 +648,7 @@ export function update(state: State, action: Action): Step<State, Effect> {
               workOn(state, item.id),
               placeOf(action.view, item.id),
             );
-            return [item.id, { ...work, parts: boxesOf(item, work) }];
+            return [item.id, { ...work, ...boxesOf(item, work) }];
           }),
         ),
         closed: [...state.closed, ...closedBy(state, action.view)],

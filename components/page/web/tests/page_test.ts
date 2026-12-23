@@ -212,7 +212,7 @@ Deno.test("a question can be answered, a document read or replied to", () => {
     [
       ["Yes", "Not yet", "Send answer", "Later"],
       ["Mark as read", "Send reply", "Later"],
-      ["5839", "8080", "Submit", "Later"],
+      ["5839", "8080", "Submit", "Save", "Later"],
     ],
   );
 });
@@ -271,6 +271,7 @@ Deno.test("a question in parts has a box for each open part and one submit", () 
     "Yes",
     "No",
     "Submit",
+    "Save",
     "Later",
   ]);
 
@@ -314,6 +315,40 @@ Deno.test("a question in parts has a box for each open part and one submit", () 
     "",
     "what was typed stays, even where the draft was taken out",
   );
+});
+
+Deno.test("save keeps every box of a question in parts on the daemon", () => {
+  const { root, effects, dispatch } = open(arrived(withItems([inThree])));
+  const article = root.all("article")[0]!;
+  assert.ok(isDisabled(button(article, "Save")), "the draft is kept already");
+  assert.ok(article.text.includes("Saved."));
+  const [first] = article.all("textarea");
+  first!.type("Joakim");
+  assert.ok(article.text.includes("Not saved."));
+  button(article, "Save").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: {
+      path: "/drafts",
+      body: {
+        item: 3,
+        parts: [{ part: 1, text: "Joakim" }, { part: 3, text: "Maybe" }],
+      },
+    },
+  });
+  dispatch({ type: "sent", item: 3 });
+  const [one, two, three] = inThree.parts;
+  const kept = { ...one!, draft: "Joakim" };
+  dispatch(arrived(withItems([{ ...inThree, parts: [kept, two!, three!] }])));
+  assert.ok(isDisabled(button(article, "Save")));
+  assert.ok(article.text.includes("Saved."));
+
+  first!.type("");
+  button(article, "Save").fire("click");
+  dispatch({ type: "failed", item: 3, error: "cannot keep the drafts" });
+  assert.ok(article.text.includes("cannot keep the drafts"));
+  assert.ok(article.text.includes("Not saved."));
+  assert.ok(!isDisabled(button(article, "Save")), "it can be tried again");
 });
 
 Deno.test("a picture is shown in its link, which opens in a new tab", () => {

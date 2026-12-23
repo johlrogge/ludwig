@@ -27,6 +27,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
 use crate::doors::Doors;
+use crate::drafts::DraftFile;
 use crate::guide;
 use crate::lan;
 
@@ -97,6 +98,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     // The commands that sessions ask for run in a box of their own, never in theirs.
     let errands = BoxedErrands::new(Tools::find(&path));
     let hub = hub.with_errands(errands, secrets(ctx, &path)?, hub::on_a_thread);
+    let hub = hub.with_drafts(DraftFile::in_dir(&data_dir))?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;

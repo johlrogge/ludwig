@@ -8,6 +8,7 @@
 
 mod calls;
 mod decks;
+mod drafts;
 mod errands;
 mod goal_tree;
 mod graph;
@@ -26,7 +27,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{
-    Answer, Ask, Bus, Door, Fact, Filled, Incoming, MessageId, Refusal, RepoName, Sender, Speaker,
+    Answer, Ask, Bus, Door, Fact, Filled, Incoming, MessageId, PartNo, Refusal, RepoName, Sender,
+    Speaker,
 };
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use devices::{
@@ -42,6 +44,8 @@ use tokio::sync::{Notify, watch};
 use calls::Calls;
 pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
 use decks::{Sources, presence};
+use drafts::NoStore;
+pub use drafts::{DraftStore, Drafts, DraftsError, MemoryDrafts};
 use errands::Errands;
 pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
 pub use goal_tree::{
@@ -94,6 +98,8 @@ pub enum HubError {
     Device(#[from] UnknownDevice),
     #[error(transparent)]
     Run(#[from] RunError),
+    #[error(transparent)]
+    Drafts(#[from] DraftsError),
 }
 
 /// Why an issue was not handed to its repo.
@@ -181,6 +187,10 @@ struct Owner {
     pairing: Pairing,
     /// Where device keys come from.
     random: Box<dyn Random>,
+    /// What the operator wrote in the boxes of questions but didn't submit, and where it
+    /// is kept.
+    drafts: Drafts,
+    draft_store: Box<dyn DraftStore>,
     /// The messages that were handed to a session that hasn't taken them yet, and when.
     /// Not a fact: after a restart a message may be handed out twice, but never lost.
     handed_out: BTreeMap<MessageId, DateTime<Utc>>,
@@ -238,6 +248,8 @@ impl Hub {
             network: None,
             pairing: Pairing::new(OsRandom),
             random: Box::new(OsRandom),
+            drafts: Drafts::default(),
+            draft_store: Box::new(NoStore),
             handed_out: BTreeMap::new(),
             views: None,
         };
@@ -665,6 +677,34 @@ impl Hub {
         self.settle(|bus, now| bus.answer(item, filled, now))
     }
 
+    /// Keeps the drafts in `store` from now on, beginning with those it has. Until then
+    /// there are none, and they are kept nowhere.
+    pub fn with_drafts(self, store: impl DraftStore + 'static) -> Result<Self, DraftsError> {
+        {
+            let mut owner = self.owner();
+            owner.drafts = Drafts::read(&store)?;
+            owner.draft_store = Box::new(store);
+            owner.publish();
+        }
+        Ok(self)
+    }
+
+    /// What the operator wrote in the boxes of a question but didn't submit: these parts
+    /// replace those kept for it, and a blank one is none. Only parts not answered yet of
+    /// an open question to him have drafts.
+    pub fn save_drafts(
+        &self,
+        item: MessageId,
+        parts: Vec<(PartNo, String)>,
+    ) -> Result<(), HubError> {
+        let mut owner = self.owner();
+        let drafts = owner.drafts.with(&owner.bus, item, parts)?;
+        drafts.write(&*owner.draft_store)?;
+        owner.drafts = drafts;
+        owner.publish();
+        Ok(())
+    }
+
     /// The operator read a document, which closes it.
     pub fn read(&self, document: MessageId) -> Result<(), HubError> {
         self.settle(|bus, now| bus.read(document, now))
@@ -860,6 +900,7 @@ impl Owner {
             nows: &self.nows,
             devices: &self.devices,
             errands: &self.errands,
+            drafts: &self.drafts,
             network: self.network.as_deref(),
             now: (self.now)(),
         }
@@ -2211,6 +2252,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod drafts_tests;
 #[cfg(test)]
 mod overview_tests;
 

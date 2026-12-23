@@ -264,7 +264,13 @@ Deno.test("a recorded reply can't be sent again before the view shows it", () =>
 Deno.test("an item put off and taken back keeps its draft, in either order of view and response", () => {
   const putOff: Action = { type: "view", view: withItems([], [question(3)]) };
   const back: Action = { type: "view", view: withItems([question(3)]) };
-  const free = { text: "half", parts: {}, attempt: null, typed: null };
+  const free = {
+    text: "half",
+    parts: {},
+    saved: {},
+    attempt: null,
+    typed: null,
+  };
   for (
     const order of [
       (view: Action) => [sent, view],
@@ -339,6 +345,7 @@ for (const act of ["putOff", "takeBack"] as const) {
     assert.deepEqual(workOn(state, 3), {
       text: "half",
       parts: {},
+      saved: {},
       attempt: null,
       typed: null,
     });

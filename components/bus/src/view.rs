@@ -33,6 +33,18 @@ pub struct View<S = Session> {
 }
 
 impl<S> View<S> {
+    /// With what the operator wrote but didn't submit, in each part not answered yet of
+    /// the open questions.
+    pub fn with_drafts(mut self, draft: impl Fn(MessageId, PartNo) -> Option<String>) -> Self {
+        for item in self.waiting.iter_mut().chain(&mut self.later) {
+            let id = item.item.id;
+            for part in item.parts.iter_mut().filter(|part| part.answer.is_none()) {
+                part.draft = draft(id, part.part);
+            }
+        }
+        self
+    }
+
     pub fn with_sessions<T>(self, change: impl FnOnce(Vec<S>) -> Vec<T>) -> View<T> {
         View {
             waiting: self.waiting,

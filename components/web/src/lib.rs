@@ -107,6 +107,7 @@ pub fn router(hub: Hub, door: Door) -> Router {
         .route("/files/{item}/{n}", get(file))
         .route("/replies", post(reply))
         .route("/answers", post(answer))
+        .route("/drafts", post(save_drafts))
         .route("/runs", post(answer_run))
         .route("/read", post(read))
         .route("/later", post(later))
@@ -349,6 +350,14 @@ struct AnswersRequest {
     parts: Vec<PartAnswer>,
 }
 
+/// What the operator wrote in the boxes of a question but didn't submit: it replaces what
+/// was kept for it.
+#[derive(Deserialize)]
+struct DraftsRequest {
+    item: MessageId,
+    parts: Vec<PartAnswer>,
+}
+
 /// The operator's yes or no to a run that a session asked for.
 #[derive(Deserialize)]
 struct RunAnswerRequest {
@@ -505,6 +514,14 @@ async fn answer(State(hub): State<Hub>, body: Bytes) -> Response {
     .await
 }
 
+async fn save_drafts(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: DraftsRequest| {
+        let parts = r.parts.into_iter().map(|a| (a.part, a.text));
+        hub.save_drafts(r.item, parts.collect())
+    })
+    .await
+}
+
 async fn answer_run(State(hub): State<Hub>, body: Bytes) -> Response {
     record(body, move |r: RunAnswerRequest| hub.answer_run(r.id, r.run)).await
 }
@@ -616,7 +633,9 @@ fn status_of(error: &HubError) -> StatusCode {
         HubError::Pair(PairError::Wrong) => StatusCode::BAD_REQUEST,
         HubError::Pair(PairError::Expired | PairError::Spent) => StatusCode::GONE,
         HubError::Device(_) => StatusCode::NOT_FOUND,
-        HubError::Log(_) | HubError::Files(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        HubError::Log(_) | HubError::Files(_) | HubError::Drafts(_) => {
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
         HubError::Run(error) => match error {
             RunError::NoCommand { .. } | RunError::Unknown(_) => StatusCode::NOT_FOUND,
             RunError::NotOwnDoor | RunError::NotOf { .. } => StatusCode::FORBIDDEN,

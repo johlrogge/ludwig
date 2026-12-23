@@ -164,6 +164,7 @@ pub struct Sources<'a> {
     pub nows: &'a Nows,
     pub devices: &'a devices::Devices,
     pub errands: &'a crate::errands::Errands,
+    pub drafts: &'a crate::Drafts,
     /// What is wrong with the page's door on the network now.
     pub network: Option<&'a str>,
     pub now: DateTime<Utc>,

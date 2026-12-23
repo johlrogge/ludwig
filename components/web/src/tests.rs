@@ -301,6 +301,45 @@ async fn an_answer_to_parts_is_refused_with_its_reason() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+#[tokio::test]
+async fn drafts_are_kept_for_the_parts_not_answered() {
+    let hub = asked_in_parts();
+    let body = r#"{"item":1,"parts":[{"part":1,"text":"Joa"},{"part":2,"text":""}]}"#;
+    let response = send(&hub, post("/drafts"), body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let shown = hub.subscribe().unwrap().borrow().clone();
+    let drafts: Vec<_> = shown.bus.waiting[0]
+        .parts
+        .iter()
+        .map(|p| p.draft.clone())
+        .collect();
+    assert_eq!(drafts, [Some("Joa".to_owned()), None]);
+
+    let answered = r#"{"item":1,"parts":[{"part":2,"text":"8080"}]}"#;
+    send(&hub, post("/answers"), answered).await;
+    for (body, status, error) in [
+        (
+            r#"{"item":1,"parts":[{"part":2,"text":"x"}]}"#,
+            409,
+            "part 2 of 1 is already answered",
+        ),
+        (
+            r#"{"item":1,"parts":[{"part":5,"text":"x"}]}"#,
+            400,
+            "1 has no part 5",
+        ),
+        (
+            r#"{"item":9,"parts":[]}"#,
+            404,
+            "there is no question or document 9",
+        ),
+    ] {
+        let response = send(&hub, post("/drafts"), body).await;
+        assert_eq!(response.status(), status, "{body}");
+        assert_eq!(error_of(response).await, error);
+    }
+}
+
 /// A hub where mdma may run `ci`, which waits for the operator, on a clock that the test
 /// moves, and mdma's session through its own door.
 fn running() -> (

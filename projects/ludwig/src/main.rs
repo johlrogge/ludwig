@@ -1,4 +1,5 @@
 mod doors;
+mod drafts;
 mod files;
 mod guide;
 mod hook;

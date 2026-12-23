@@ -333,8 +333,17 @@ impl Answers {
 
     /// The fact that records these answers, if the question takes them.
     pub(crate) fn answer(&self, item: MessageId, filled: Filled) -> Result<Value, Refusal> {
-        for (part, _) in &filled.0 {
-            let part = *part;
+        self.open_parts(item, filled.0.iter().map(|(part, _)| *part))?;
+        Ok(self.parts.answered(item, filled))
+    }
+
+    /// Refuses a part that the question doesn't have, or that is answered.
+    pub(crate) fn open_parts(
+        &self,
+        item: MessageId,
+        parts: impl IntoIterator<Item = PartNo>,
+    ) -> Result<(), Refusal> {
+        for part in parts {
             if !self.parts.contains(part) {
                 return Err(Refusal::UnknownPart { item, part });
             }
@@ -342,7 +351,7 @@ impl Answers {
                 return Err(Refusal::PartAnswered { item, part });
             }
         }
-        Ok(self.parts.answered(item, filled))
+        Ok(())
     }
 
     /// Where it stands, for the session that asked.

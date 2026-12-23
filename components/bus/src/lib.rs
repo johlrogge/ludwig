@@ -632,6 +632,18 @@ impl Bus {
         Ok(vec![self.by_operator(&message.session, value, now)])
     }
 
+    /// Refuses a draft for anything but parts not answered yet of an open question to the
+    /// operator. A draft is no fact: it records nothing.
+    pub fn may_draft(
+        &self,
+        item: MessageId,
+        parts: impl IntoIterator<Item = PartNo>,
+    ) -> Result<(), Refusal> {
+        let (message, _) = self.open_item(item)?;
+        let asked = message.kind.asked().ok_or(Refusal::NotAQuestion(item))?;
+        asked.open_parts(item, parts)
+    }
+
     /// The facts that record that the operator read a document, which closes it.
     pub fn read(&self, document: MessageId, now: DateTime<Utc>) -> Result<Vec<Fact>, Refusal> {
         let (message, _) = self.open_item(document)?;
