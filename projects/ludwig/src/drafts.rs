@@ -4,6 +4,7 @@ use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Utc};
 use hub::DraftStore;
 use tempfile::NamedTempFile;
 
@@ -26,7 +27,7 @@ impl DraftStore for DraftFile {
         match std::fs::read(&self.0) {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(at(&self.0, e)),
+            Err(e) => Err(at_path(&self.0, e)),
         }
     }
 
@@ -36,12 +37,21 @@ impl DraftStore for DraftFile {
         let mut file = NamedTempFile::new_in(self.dir())?;
         file.write_all(bytes)?;
         file.as_file().sync_all()?;
-        file.persist(&self.0).map_err(|e| at(&self.0, e.error))?;
+        file.persist(&self.0)
+            .map_err(|e| at_path(&self.0, e.error))?;
         File::open(self.dir())?.sync_all()
+    }
+
+    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<String> {
+        let name = hub::unreadable_name("drafts.json", at);
+        let aside = self.dir().join(&name);
+        std::fs::rename(&self.0, &aside).map_err(|e| at_path(&self.0, e))?;
+        File::open(self.dir())?.sync_all()?;
+        Ok(aside.display().to_string())
     }
 }
 
-fn at(path: &Path, error: io::Error) -> io::Error {
+fn at_path(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
@@ -62,5 +72,12 @@ mod tests {
         let mode = path.metadata().unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+        let at = "2026-12-21T11:03:00Z".parse().unwrap();
+        let aside = file.set_aside(at).unwrap();
+        let expected = dir.path().join("drafts.json.unreadable-20261221T110300Z");
+        assert_eq!(aside, expected.display().to_string());
+        assert_eq!(std::fs::read(expected).unwrap(), b"{}");
+        assert_eq!(file.read().unwrap(), None);
     }
 }

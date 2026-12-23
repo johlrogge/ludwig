@@ -11,7 +11,7 @@ fn now() -> DateTime<Utc> {
     "2026-12-21T11:03:00Z".parse().unwrap()
 }
 
-fn open(log: MemoryLog) -> Hub {
+fn open(log: MemoryLog, drafts: impl DraftStore + 'static) -> Hub {
     let watch = Watch::new(::sessions::MemorySessions::default(), |_| Ok(None));
     Hub::open(
         log,
@@ -22,6 +22,7 @@ fn open(log: MemoryLog) -> Hub {
         watch,
         MemoryFiles::default(),
         goals::MemoryFiles::default(),
+        drafts,
         vec![],
     )
     .unwrap()
@@ -42,7 +43,7 @@ fn part(n: u32) -> PartNo {
 
 /// A hub with a question in three parts, number 1, and a document, number 2.
 fn asked(log: MemoryLog, store: impl DraftStore + 'static) -> Hub {
-    let hub = open(log).with_drafts(store).unwrap();
+    let hub = open(log, store);
     if hub.owner().bus.may_draft("1".parse().unwrap(), []).is_err() {
         let parts = ["Who?", "Port?", "Name?"].map(|t| (t.to_owned(), vec![]));
         let ask = Ask {
@@ -151,6 +152,10 @@ impl DraftStore for Full {
     fn write(&self, _: &[u8]) -> io::Result<()> {
         Err(io::ErrorKind::StorageFull.into())
     }
+
+    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<String> {
+        Err(io::ErrorKind::StorageFull.into())
+    }
 }
 
 #[test]
@@ -165,13 +170,89 @@ fn a_draft_that_could_not_be_kept_is_an_error_and_changes_nothing() {
     assert_eq!(drafts_shown(&hub), [None, Some("kept".into()), None]);
 }
 
+fn problem(hub: &Hub) -> Option<String> {
+    hub.subscribe().unwrap().borrow().problem.clone()
+}
+
 #[test]
-fn drafts_that_are_not_what_ludwig_writes_are_refused() {
+fn drafts_that_cannot_be_read_are_set_aside_and_ludwig_starts_without_them() {
     let store = MemoryDrafts::default();
     store.write(b"[1, 2]").unwrap();
-    let refused = open(MemoryLog::default()).with_drafts(store).err();
+    let hub = asked(MemoryLog::default(), store.clone());
+    assert_eq!(drafts_shown(&hub), [None, None, None]);
+    let aside = store.set_aside_so_far();
+    let name = "drafts.unreadable-20261221T110300Z";
+    assert_eq!(aside, [(name.to_owned(), b"[1, 2]".to_vec())]);
+    let problem = problem(&hub).unwrap();
+    assert!(problem.starts_with(&format!("the drafts could not be read, so Ludwig started without them; they are kept as {name}: ")), "{problem}");
+    hub.save_drafts("1".parse().unwrap(), vec![(part(1), "Me".into())])
+        .unwrap();
+    assert_eq!(drafts_shown(&hub), [Some("Me".into()), None, None]);
+}
+
+/// Can't be read, nor moved.
+struct Unreadable;
+
+impl DraftStore for Unreadable {
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+
+    fn write(&self, _: &[u8]) -> io::Result<()> {
+        panic!("drafts that could not be set aside are never replaced");
+    }
+
+    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<String> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+}
+
+#[test]
+fn drafts_that_can_neither_be_read_nor_set_aside_are_never_replaced() {
+    let hub = asked(MemoryLog::default(), Unreadable);
+    let problem = problem(&hub).unwrap();
     assert!(
-        matches!(refused, Some(DraftsError::Unreadable(_))),
+        problem.contains("Ludwig keeps none until they are moved away"),
+        "{problem}"
+    );
+    let refused = hub.save_drafts("1".parse().unwrap(), vec![(part(1), "Me".into())]);
+    assert!(
+        matches!(refused, Err(HubError::Drafts(DraftsError::Stuck(_)))),
         "{refused:?}"
     );
+}
+
+/// Notes, at each write, whether the hub's lock was free.
+#[derive(Clone, Default)]
+struct Watching {
+    hub: Arc<Mutex<Option<Hub>>>,
+    free: Arc<Mutex<Vec<bool>>>,
+}
+
+impl DraftStore for Watching {
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
+
+    fn write(&self, _: &[u8]) -> io::Result<()> {
+        let hub = self.hub.lock().unwrap();
+        let free = hub.as_ref().unwrap().0.owner.try_lock().is_ok();
+        self.free.lock().unwrap().push(free);
+        Ok(())
+    }
+
+    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<String> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn drafts_are_written_outside_the_hubs_lock() {
+    let store = Watching::default();
+    let hub = asked(MemoryLog::default(), store.clone());
+    *store.hub.lock().unwrap() = Some(hub.clone());
+    hub.save_drafts("1".parse().unwrap(), vec![(part(1), "Me".into())])
+        .unwrap();
+    assert_eq!(*store.free.lock().unwrap(), [true]);
+    store.hub.lock().unwrap().take();
 }

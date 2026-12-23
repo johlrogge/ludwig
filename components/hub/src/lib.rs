@@ -44,8 +44,8 @@ use tokio::sync::{Notify, watch};
 use calls::Calls;
 pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
 use decks::{Sources, presence};
-use drafts::NoStore;
-pub use drafts::{DraftStore, Drafts, DraftsError, MemoryDrafts};
+use drafts::Keeper;
+pub use drafts::{DraftStore, Drafts, DraftsError, MemoryDrafts, unreadable_name};
 use errands::Errands;
 pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
 pub use goal_tree::{
@@ -150,6 +150,8 @@ struct Shared {
     /// What runs the commands that sessions ask for, and fetches their secrets: outside
     /// the owner's lock, since a run takes its time.
     doers: Doers,
+    /// Where the drafts are kept: outside the owner's lock too, for the disk.
+    keeper: Mutex<Keeper>,
 }
 
 /// Which looks count: those that began since the last time that one was given up.
@@ -187,10 +189,8 @@ struct Owner {
     pairing: Pairing,
     /// Where device keys come from.
     random: Box<dyn Random>,
-    /// What the operator wrote in the boxes of questions but didn't submit, and where it
-    /// is kept.
+    /// What the operator wrote in the boxes of questions but didn't submit.
     drafts: Drafts,
-    draft_store: Box<dyn DraftStore>,
     /// The messages that were handed to a session that hasn't taken them yet, and when.
     /// Not a fact: after a restart a message may be handed out twice, but never lost.
     handed_out: BTreeMap<MessageId, DateTime<Utc>>,
@@ -204,7 +204,8 @@ impl Hub {
     /// first [look](Self::refresh), what `watch` sees from the first look
     /// [there](Self::refresh_sessions), the issues of the listed repos in `issues` from the
     /// first look [there](Self::refresh_issues), their goals in `goals` in the same look,
-    /// and `problems` always.
+    /// and `problems` always. The operator's drafts are kept in `drafts`; ones it can't
+    /// read are set aside, with a problem that says so.
     #[expect(clippy::too_many_arguments, reason = "each is a source of its own")]
     pub fn open<Z>(
         log: impl Log + 'static,
@@ -215,7 +216,8 @@ impl Hub {
         watch: Watch,
         issues: impl IssueFiles + 'static,
         goals: impl GoalFiles + 'static,
-        problems: Vec<String>,
+        drafts: impl DraftStore + 'static,
+        mut problems: Vec<String>,
     ) -> Result<Self, LogError>
     where
         Z: TimeZone + Send + 'static,
@@ -228,6 +230,8 @@ impl Hub {
             .filter_map(bus::device_fact)
             .for_each(|fact| devices.apply(fact));
         let errands = Errands::replay(&facts, now());
+        let (drafts, keeper, problem) = Drafts::open(Box::new(drafts), now());
+        problems.extend(problem);
         let mut owner = Owner {
             bus: Bus::replay(facts),
             log: Box::new(log),
@@ -248,8 +252,7 @@ impl Hub {
             network: None,
             pairing: Pairing::new(OsRandom),
             random: Box::new(OsRandom),
-            drafts: Drafts::default(),
-            draft_store: Box::new(NoStore),
+            drafts,
             handed_out: BTreeMap::new(),
             views: None,
         };
@@ -267,6 +270,7 @@ impl Hub {
             looking_at_issues: Mutex::new(()),
             visits: Notify::new(),
             doers: Doers::default(),
+            keeper: Mutex::new(keeper),
         })))
     }
 
@@ -677,18 +681,6 @@ impl Hub {
         self.settle(|bus, now| bus.answer(item, filled, now))
     }
 
-    /// Keeps the drafts in `store` from now on, beginning with those it has. Until then
-    /// there are none, and they are kept nowhere.
-    pub fn with_drafts(self, store: impl DraftStore + 'static) -> Result<Self, DraftsError> {
-        {
-            let mut owner = self.owner();
-            owner.drafts = Drafts::read(&store)?;
-            owner.draft_store = Box::new(store);
-            owner.publish();
-        }
-        Ok(self)
-    }
-
     /// What the operator wrote in the boxes of a question but didn't submit: these parts
     /// replace those kept for it, and a blank one is none. Only parts not answered yet of
     /// an open question to him have drafts.
@@ -697,9 +689,19 @@ impl Hub {
         item: MessageId,
         parts: Vec<(PartNo, String)>,
     ) -> Result<(), HubError> {
+        // Saves go one at a time, so the last one written is the last one decided.
+        let keeper = self.0.keeper.lock().expect("a save of drafts panicked");
+        if let Some(stuck) = &keeper.stuck {
+            return Err(DraftsError::Stuck(stuck.clone()).into());
+        }
+        let (drafts, bytes) = {
+            let owner = self.owner();
+            let drafts = owner.drafts.with(&owner.bus, item, parts)?;
+            let bytes = drafts.to_bytes();
+            (drafts, bytes)
+        };
+        keeper.store.write(&bytes).map_err(DraftsError::Write)?;
         let mut owner = self.owner();
-        let drafts = owner.drafts.with(&owner.bus, item, parts)?;
-        drafts.write(&*owner.draft_store)?;
         owner.drafts = drafts;
         owner.publish();
         Ok(())
@@ -993,6 +995,7 @@ mod tests {
             no_sessions(),
             no_issues(),
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         )
         .unwrap()
@@ -1190,6 +1193,7 @@ mod tests {
             no_sessions(),
             no_issues(),
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         );
         let sessions = ["a", "b"].map(session);
@@ -1398,6 +1402,7 @@ mod tests {
             no_sessions(),
             issues,
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         )
         .unwrap()
@@ -1563,6 +1568,7 @@ mod tests {
             watching(sessions.clone()),
             issues,
             goals,
+            crate::MemoryDrafts::default(),
             vec!["line 9: there is no directory /projects/gone".into()],
         )
         .unwrap()
@@ -1870,6 +1876,7 @@ mod tests {
             watch,
             issues,
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -2155,6 +2162,7 @@ mod tests {
             watch,
             issues,
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         );
         let hub = hub.unwrap();

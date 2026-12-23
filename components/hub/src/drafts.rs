@@ -7,20 +7,21 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use bus::{Bus, MessageId, PartNo, Refusal};
+use chrono::{DateTime, Utc};
 
 /// The drafts, by question and part; never a blank one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Drafts(BTreeMap<MessageId, BTreeMap<PartNo, String>>);
 
-/// Why the drafts could not be read or kept.
+/// Why a draft was not kept.
 #[derive(Debug, thiserror::Error)]
 pub enum DraftsError {
-    #[error("cannot read the drafts: {0}")]
-    Read(io::Error),
-    #[error("the drafts are not what Ludwig writes: {0}")]
-    Unreadable(serde_json::Error),
     #[error("cannot keep the drafts: {0}")]
     Write(io::Error),
+    /// The drafts that were there could neither be read nor set aside: a save would
+    /// replace them.
+    #[error("drafts are not kept until the drafts that could not be read are moved away: {0}")]
+    Stuck(String),
 }
 
 /// Where the drafts are kept, as the bytes of one JSON document.
@@ -29,51 +30,101 @@ pub trait DraftStore: Send {
     fn read(&self) -> io::Result<Option<Vec<u8>>>;
     /// Replaces what was kept, in one step.
     fn write(&self, bytes: &[u8]) -> io::Result<()>;
+    /// Moves what is kept out of the way, under a name that says it could not be read at
+    /// `at`. The name it got.
+    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<String>;
 }
 
 /// Kept in memory, for tests; clones share what they keep.
 #[derive(Debug, Clone, Default)]
-pub struct MemoryDrafts(Arc<Mutex<Option<Vec<u8>>>>);
+pub struct MemoryDrafts(Arc<Mutex<Kept>>);
+
+#[derive(Debug, Default)]
+struct Kept {
+    bytes: Option<Vec<u8>>,
+    /// What was set aside, by the name it got.
+    aside: Vec<(String, Vec<u8>)>,
+}
 
 impl MemoryDrafts {
-    fn kept(&self) -> std::sync::MutexGuard<'_, Option<Vec<u8>>> {
+    fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
         self.0.lock().expect("a draft store panicked")
+    }
+
+    /// What was set aside, by the name it got.
+    pub fn set_aside_so_far(&self) -> Vec<(String, Vec<u8>)> {
+        self.kept().aside.clone()
     }
 }
 
 impl DraftStore for MemoryDrafts {
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
-        Ok(self.kept().clone())
+        Ok(self.kept().bytes.clone())
     }
 
     fn write(&self, bytes: &[u8]) -> io::Result<()> {
-        *self.kept() = Some(bytes.to_vec());
+        self.kept().bytes = Some(bytes.to_vec());
         Ok(())
+    }
+
+    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<String> {
+        let mut kept = self.kept();
+        let name = unreadable_name("drafts", at);
+        let bytes = kept.bytes.take().unwrap_or_default();
+        kept.aside.push((name.clone(), bytes));
+        Ok(name)
     }
 }
 
-/// A store that keeps nothing, until the hub is given one.
-pub(crate) struct NoStore;
+/// The name of drafts that could not be read at `at`, after the name they had.
+pub fn unreadable_name(name: &str, at: DateTime<Utc>) -> String {
+    format!("{name}.unreadable-{}", at.format("%Y%m%dT%H%M%SZ"))
+}
 
-impl DraftStore for NoStore {
-    fn read(&self) -> io::Result<Option<Vec<u8>>> {
-        Ok(None)
-    }
-
-    fn write(&self, _: &[u8]) -> io::Result<()> {
-        Ok(())
-    }
+/// The store and whether it may be written, held while it is written to: saves happen
+/// one at a time, in the order of the drafts they write, and outside the hub's lock.
+pub(crate) struct Keeper {
+    pub(crate) store: Box<dyn DraftStore>,
+    /// Why it may not be written, if so.
+    pub(crate) stuck: Option<String>,
 }
 
 impl Drafts {
-    pub(crate) fn read(store: &dyn DraftStore) -> Result<Self, DraftsError> {
-        match store.read().map_err(DraftsError::Read)? {
-            None => Ok(Self::default()),
-            Some(bytes) => {
-                let read = serde_json::from_slice(&bytes).map_err(DraftsError::Unreadable)?;
-                Ok(Self(read))
+    /// What `store` keeps. Drafts that it can't read are set aside, so that Ludwig starts
+    /// without them; the problem says so, and where they are.
+    pub(crate) fn open(
+        store: Box<dyn DraftStore>,
+        now: DateTime<Utc>,
+    ) -> (Self, Keeper, Option<String>) {
+        let read = store
+            .read()
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| match bytes {
+                None => Ok(Self::default()),
+                Some(bytes) => serde_json::from_slice(&bytes)
+                    .map(Self)
+                    .map_err(|e| e.to_string()),
+            });
+        let why = match read {
+            Ok(drafts) => return (drafts, Keeper { store, stuck: None }, None),
+            Err(why) => why,
+        };
+        let (stuck, problem) = match store.set_aside(now) {
+            Ok(name) => (
+                None,
+                format!(
+                    "the drafts could not be read, so Ludwig started without them; they are kept as {name}: {why}"
+                ),
+            ),
+            Err(e) => {
+                let stuck = format!("{why}; nor set aside: {e}");
+                let problem = format!(
+                    "the drafts could not be read, and Ludwig keeps none until they are moved away: {stuck}"
+                );
+                (Some(stuck), problem)
             }
-        }
+        };
+        (Self::default(), Keeper { store, stuck }, Some(problem))
     }
 
     /// The drafts with the parts of `item` replaced by those given, blank ones left out,
@@ -99,9 +150,9 @@ impl Drafts {
         Ok(Self(drafts))
     }
 
-    pub(crate) fn write(&self, store: &dyn DraftStore) -> Result<(), DraftsError> {
-        let bytes = serde_json::to_vec(&self.0).expect("drafts are plain data");
-        store.write(&bytes).map_err(DraftsError::Write)
+    /// As they are kept.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        serde_json::to_vec(&self.0).expect("drafts are plain data")
     }
 
     /// The draft of a part, if there is one.

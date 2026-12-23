@@ -47,6 +47,7 @@ fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
         no_sessions(),
         MemoryFiles::default(),
         goals::MemoryFiles::default(),
+        hub::MemoryDrafts::default(),
         vec![],
     )
     .unwrap()
@@ -75,6 +76,7 @@ fn managing() -> (Hub, MemoryUnits) {
         no_sessions(),
         MemoryFiles::default(),
         goals::MemoryFiles::default(),
+        hub::MemoryDrafts::default(),
         vec![],
     );
     (hub.unwrap(), units)
@@ -377,6 +379,7 @@ fn running() -> (
         no_sessions(),
         MemoryFiles::default(),
         goals::MemoryFiles::default(),
+        hub::MemoryDrafts::default(),
         vec![],
     )
     .unwrap()
@@ -767,6 +770,7 @@ async fn an_issue_is_handed_to_its_repo() {
         no_sessions(),
         issues,
         goals::MemoryFiles::default(),
+        hub::MemoryDrafts::default(),
         vec![],
     )
     .unwrap();

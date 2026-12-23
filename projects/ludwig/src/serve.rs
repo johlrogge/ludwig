@@ -93,12 +93,12 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         watch,
         DirFiles,
         goals::DirFiles,
+        DraftFile::in_dir(&data_dir),
         problems,
     )?;
     // The commands that sessions ask for run in a box of their own, never in theirs.
     let errands = BoxedErrands::new(Tools::find(&path));
     let hub = hub.with_errands(errands, secrets(ctx, &path)?, hub::on_a_thread);
-    let hub = hub.with_drafts(DraftFile::in_dir(&data_dir))?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -510,6 +510,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -701,6 +702,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap()
@@ -769,6 +771,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -858,6 +861,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -931,6 +935,7 @@ mod tests {
             Watch::new(slow, |_| Ok(None)),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -966,6 +971,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -1002,6 +1008,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -1028,6 +1035,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -1090,6 +1098,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
