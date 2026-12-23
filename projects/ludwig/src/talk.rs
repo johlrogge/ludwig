@@ -291,7 +291,7 @@ pub struct After(Option<u32>);
 /// With `--no-wait` and the item still open, the exit code is 3. Only the repo that sent it
 /// gets the answer. Of a question in parts, it prints the parts answered so far, once the
 /// operator submitted any; with `--after N`, once he submitted again after his submit N,
-/// or answered every part.
+/// or answered every part. Without a submit N yet, it says so at once.
 #[command]
 pub fn answer(
     session: Session,
@@ -303,15 +303,33 @@ pub fn answer(
     let sender = sender(session)?;
     let client = client(ctx)?;
     let after = after.0.unwrap_or(0);
-    let answer = answer_of(
-        &client,
-        &sender,
-        item.0,
-        no_wait,
-        after,
-        &mut Patience::real(),
-    )?;
+    let mut patience = Patience::real();
+    if after > 0 {
+        let now = patience.call(|| client.answer_to(sender.clone(), item.0))?;
+        beyond(item.0, &now, after)?;
+    }
+    let answer = answer_of(&client, &sender, item.0, no_wait, after, &mut patience)?;
     Ok(report(item.0, &answer, after)?)
+}
+
+/// Refuses to wait after a submit that there hasn't been: it would wait for one more.
+fn beyond(item: MessageId, answer: &Answer, after: u32) -> Result<(), String> {
+    let submits = match answer {
+        Answer::Open { .. } => 0,
+        Answer::Parts { given, .. } => given.iter().map(|given| given.submit).max().unwrap_or(0),
+        Answer::Closed { .. } | Answer::Answered { .. } => return Ok(()),
+    };
+    match submits {
+        n if n >= after => Ok(()),
+        0 => Err(format!(
+            "{item} has no submit yet, so there is none after submit {after}: wait for the \
+             first with: ludwig answer {item}"
+        )),
+        n => Err(format!(
+            "{item} has had {n} submits, so there is none after submit {after}: wait for the \
+             next with: ludwig answer {item} --after {n}"
+        )),
+    }
 }
 
 fn answer_of(
@@ -812,6 +830,33 @@ mod tests {
             &mut seen.patience(),
         );
         assert_eq!((end.unwrap(), told), (second, 1));
+    }
+
+    #[test]
+    fn a_wait_after_a_submit_that_there_has_not_been_is_refused_plainly() {
+        let id = "11".parse().unwrap();
+        let open = Answer::Open { later: false };
+        assert_eq!(
+            beyond(id, &open, 1),
+            Err(
+                "11 has no submit yet, so there is none after submit 1: wait for the first \
+                 with: ludwig answer 11"
+                    .into()
+            )
+        );
+        assert_eq!(beyond(id, &open, 0), Ok(()));
+        let twice = in_parts(&[(1, "Me", 1), (2, "80", 2)], &[3]);
+        assert_eq!(beyond(id, &twice, 2), Ok(()));
+        assert_eq!(
+            beyond(id, &twice, 3),
+            Err(
+                "11 has had 2 submits, so there is none after submit 3: wait for the next \
+                 with: ludwig answer 11 --after 2"
+                    .into()
+            )
+        );
+        let closed = Answer::Closed { reply: None };
+        assert_eq!(beyond(id, &closed, 5), Ok(()));
     }
 
     #[test]
