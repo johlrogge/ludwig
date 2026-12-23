@@ -18,6 +18,7 @@ mod progress;
 mod run;
 mod runs;
 mod sessions;
+mod store;
 mod view;
 
 use std::collections::BTreeMap;
@@ -45,9 +46,7 @@ use calls::Calls;
 pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
 use decks::{Sources, presence};
 use drafts::Keeper;
-pub use drafts::{
-    DraftStore, Drafts, DraftsError, LARGEST_DRAFTS, MemoryDrafts, SetAside, unreadable_name,
-};
+pub use drafts::{Drafts, DraftsError, LARGEST_DRAFTS};
 use errands::Errands;
 pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
 pub use goal_tree::{
@@ -66,6 +65,7 @@ pub use run::{Job, RunError, on_a_thread};
 use runs::Runs;
 use sessions::Activities;
 pub use sessions::{Activity, Session};
+pub use store::{MemoryStore, SetAside, Store, Stores, unreadable_name};
 pub use view::{DeviceView, Managed, RunView, View};
 
 /// How long a session that was handed a message has to take it. Taking it follows at once
@@ -206,8 +206,8 @@ impl Hub {
     /// first [look](Self::refresh), what `watch` sees from the first look
     /// [there](Self::refresh_sessions), the issues of the listed repos in `issues` from the
     /// first look [there](Self::refresh_issues), their goals in `goals` in the same look,
-    /// and `problems` always. The operator's drafts are kept in `drafts`; ones it can't
-    /// read are set aside, with a problem that says so.
+    /// and `problems` always. What is kept across restarts is kept in `stores`; what they
+    /// can't read is set aside, with a problem that says so.
     #[expect(clippy::too_many_arguments, reason = "each is a source of its own")]
     pub fn open<Z>(
         log: impl Log + 'static,
@@ -218,7 +218,7 @@ impl Hub {
         watch: Watch,
         issues: impl IssueFiles + 'static,
         goals: impl GoalFiles + 'static,
-        drafts: impl DraftStore + 'static,
+        stores: Stores,
         mut problems: Vec<String>,
     ) -> Result<Self, LogError>
     where
@@ -232,7 +232,7 @@ impl Hub {
             .filter_map(bus::device_fact)
             .for_each(|fact| devices.apply(fact));
         let errands = Errands::replay(&facts, now());
-        let (drafts, keeper, problem) = Drafts::open(Box::new(drafts), now());
+        let (drafts, keeper, problem) = Drafts::open(stores.drafts, now());
         problems.extend(problem);
         let mut owner = Owner {
             bus: Bus::replay(facts),
@@ -997,7 +997,7 @@ mod tests {
             no_sessions(),
             no_issues(),
             goals::MemoryFiles::default(),
-            crate::MemoryDrafts::default(),
+            crate::Stores::in_memory(),
             vec![],
         )
         .unwrap()
@@ -1195,7 +1195,7 @@ mod tests {
             no_sessions(),
             no_issues(),
             goals::MemoryFiles::default(),
-            crate::MemoryDrafts::default(),
+            crate::Stores::in_memory(),
             vec![],
         );
         let sessions = ["a", "b"].map(session);
@@ -1404,7 +1404,7 @@ mod tests {
             no_sessions(),
             issues,
             goals::MemoryFiles::default(),
-            crate::MemoryDrafts::default(),
+            crate::Stores::in_memory(),
             vec![],
         )
         .unwrap()
@@ -1570,7 +1570,7 @@ mod tests {
             watching(sessions.clone()),
             issues,
             goals,
-            crate::MemoryDrafts::default(),
+            crate::Stores::in_memory(),
             vec!["line 9: there is no directory /projects/gone".into()],
         )
         .unwrap()
@@ -1878,7 +1878,7 @@ mod tests {
             watch,
             issues,
             goals::MemoryFiles::default(),
-            crate::MemoryDrafts::default(),
+            crate::Stores::in_memory(),
             vec![],
         )
         .unwrap();
@@ -2164,7 +2164,7 @@ mod tests {
             watch,
             issues,
             goals::MemoryFiles::default(),
-            crate::MemoryDrafts::default(),
+            crate::Stores::in_memory(),
             vec![],
         );
         let hub = hub.unwrap();

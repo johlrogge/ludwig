@@ -27,8 +27,8 @@ use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
 use crate::doors::Doors;
-use crate::drafts::DraftFile;
 use crate::guide;
+use crate::kept::KeptFile;
 use crate::lan;
 
 const DEFAULT_PORT: u16 = 5839;
@@ -93,7 +93,9 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         watch,
         DirFiles,
         goals::DirFiles,
-        DraftFile::in_dir(&data_dir),
+        hub::Stores {
+            drafts: Box::new(KeptFile::in_dir(&data_dir, "drafts.json")),
+        },
         problems,
     )?;
     // The commands that sessions ask for run in a box of their own, never in theirs.
@@ -510,7 +512,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap();
@@ -702,7 +704,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap()
@@ -771,7 +773,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap();
@@ -861,7 +863,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap();
@@ -935,7 +937,7 @@ mod tests {
             Watch::new(slow, |_| Ok(None)),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap();
@@ -971,7 +973,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap();
@@ -1008,7 +1010,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap();
@@ -1035,7 +1037,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap();
@@ -1098,7 +1100,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            hub::MemoryDrafts::default(),
+            hub::Stores::in_memory(),
             vec![],
         )
         .unwrap();
