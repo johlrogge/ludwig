@@ -18,3 +18,14 @@ From Joakim on 2026-12-21, after answering utsikt's vision questions: "we probab
 - Whether the session wakes at the first answered part, or when all of them are.
 - An amendment has to wake a session that no longer waits. That is what the inbox in #9 (let sessions talk to each other) is for, so amendments come after it.
 - An approval that was already acted on can't be undone by amending it. The page should say so.
+
+## Built: questions in parts
+
+The first half, as Joakim approved it (questions 587 and 590):
+
+- `ludwig ask --part "…" [--option "…"] --part "…"`: 2 to 8 parts, at most 1000 characters each. The page shows one form; an option fills its part's box.
+- Submit sends the parts that are filled; the rest stay open. Save keeps the boxes in `drafts.json` in the data directory: progress, not facts.
+- The session wakes at each submit: `ludwig ask` prints `part N: …` and the parts still open, and `ludwig answer <id> --after N` waits for the next submit.
+- A question in one part keeps its facts; one in parts has `Answered` facts, by part number.
+
+Left: amending earlier answers.
