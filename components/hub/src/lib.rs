@@ -1511,7 +1511,14 @@ mod tests {
         units.is_not_isolated(&old);
         for (name, memory, processes) in [(&ludwig, 1_290_000_000, 14), (&old, 320 << 20, 5)] {
             let memory = Bytes(memory);
-            units.uses(name, Usage { memory, processes });
+            units.uses(
+                name,
+                Usage {
+                    memory,
+                    processes,
+                    ..Usage::default()
+                },
+            );
         }
         let failed = Run::Failed {
             at: Some("2026-12-21T11:10:00Z".parse().unwrap()),
@@ -1611,7 +1618,14 @@ mod tests {
         let uses = |mb: u64| {
             let memory = Bytes(mb << 20);
             let processes = 5;
-            units.uses(&name("utsikt"), Usage { memory, processes });
+            units.uses(
+                &name("utsikt"),
+                Usage {
+                    memory,
+                    processes,
+                    ..Usage::default()
+                },
+            );
             hub.refresh();
         };
         uses(321);

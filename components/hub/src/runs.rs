@@ -1,10 +1,21 @@
 //! What is known of the sessions that Ludwig runs, from the looks so far.
 
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
+
 use bus::RepoName;
 use bus::view::Colors;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use repos::Repo;
-use runner::{Found, Run, Runner, UnitsError};
+use runner::{Found, Run, RunId, Runner, UnitsError};
+
+/// A run is busy if it used more than [`BUSY`] of processor time in the last [`WINDOW`]:
+/// a build, a test or a tool. Thinking uses none, so a run that isn't busy may still work.
+pub const WINDOW: TimeDelta = TimeDelta::seconds(30);
+pub const BUSY: Duration = Duration::from_secs(1);
+
+/// The most samples kept of a run, whatever the clock does.
+const MOST_SAMPLES: usize = 64;
 
 pub struct Runs {
     pub known: Vec<Known>,
@@ -20,6 +31,15 @@ pub struct Runs {
     latest: Vec<String>,
     /// The runs that were seen to run and then not, since the daemon started.
     ended: Vec<Ended>,
+    /// The processor time of each repo's run that runs, at the good looks of the last
+    /// [`WINDOW`].
+    cpu: BTreeMap<RepoName, Samples>,
+}
+
+/// Processor time used by one run so far, as looks found it, oldest first.
+struct Samples {
+    run: RunId,
+    taken: VecDeque<(DateTime<Utc>, Duration)>,
 }
 
 /// A run of a repo that ran from `since` and no longer did at the look that began `seen`,
@@ -72,6 +92,7 @@ impl Runs {
             doors: Vec::new(),
             latest: Vec::new(),
             ended: Vec::new(),
+            cpu: BTreeMap::new(),
         }
     }
 
@@ -99,6 +120,7 @@ impl Runs {
                 Ok(run) => {
                     self.ended
                         .extend(ended(&name, last.as_ref(), Some(&run), at));
+                    self.sample(&name, &run, at);
                     (Some(run), false)
                 }
                 Err(error) => {
@@ -117,7 +139,54 @@ impl Runs {
         for gone in before {
             let ended = ended(&gone.name, gone.run.as_ref(), None, at);
             self.ended.extend(ended);
+            self.cpu.remove(&gone.name);
         }
+    }
+
+    /// Keep what the run used by `at`, and forget what is older than [`WINDOW`] or of
+    /// another run.
+    fn sample(&mut self, repo: &RepoName, run: &Run, at: DateTime<Utc>) {
+        let Run::Running { id, usage, .. } = run else {
+            self.cpu.remove(repo);
+            return;
+        };
+        let samples = self.cpu.entry(repo.clone()).or_insert_with(|| Samples {
+            run: id.clone(),
+            taken: VecDeque::new(),
+        });
+        if samples.run != *id {
+            *samples = Samples {
+                run: id.clone(),
+                taken: VecDeque::new(),
+            };
+        }
+        let taken = &mut samples.taken;
+        taken.retain(|(when, _)| *when <= at && at - *when <= WINDOW);
+        if taken.len() == MOST_SAMPLES {
+            taken.pop_front();
+        }
+        taken.push_back((at, usage.cpu));
+    }
+
+    /// Whether the repo's run used more than [`BUSY`] of processor time in the [`WINDOW`]
+    /// before `now`, as far as the looks in it tell.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the fold of what a repo does uses it")
+    )]
+    pub fn busy(&self, repo: &RepoName, now: DateTime<Utc>) -> bool {
+        let Some(samples) = self.cpu.get(repo) else {
+            return false;
+        };
+        let recent = samples
+            .taken
+            .iter()
+            .filter(|(at, _)| *at <= now && now - *at <= WINDOW);
+        let used: Vec<Duration> = recent.map(|(_, cpu)| *cpu).collect();
+        let (Some(least), Some(most)) = (used.iter().min(), used.iter().max()) else {
+            return false;
+        };
+        *most - *least > BUSY
     }
 
     /// Whether the run of the repo that ran `at` this time has ended: it was seen to end,
@@ -188,10 +257,18 @@ mod tests {
     }
 
     fn running(id: &str, since: u32) -> Run {
+        using(id, since, 0)
+    }
+
+    /// A run that used this many milliseconds of processor time so far.
+    fn using(id: &str, since: u32, cpu: u64) -> Run {
         Run::Running {
             id: RunId(id.into()),
             since: at(since),
-            usage: Usage::default(),
+            usage: Usage {
+                cpu: Duration::from_millis(cpu),
+                ..Usage::default()
+            },
             dir: "/projects/mdma".into(),
             limit: Bytes::gb(8),
             isolated: true,
@@ -228,6 +305,44 @@ mod tests {
         assert!(runs.ended_after(&mdma, at(4)), "gone from the list");
         assert!(!runs.ended_after(&mdma, at(9)), "said after it ended");
         assert!(!runs.ended_after(&name("utsikt"), at(4)), "never run");
+    }
+
+    #[test]
+    fn a_run_is_busy_while_it_used_more_than_a_second_in_the_last_half_minute() {
+        let mdma = name("mdma");
+        let mut runs = runs();
+        let seconds = |s: i64| at(10) + TimeDelta::seconds(s);
+        let look = |runs: &mut Runs, s, run| runs.take_in(Ok(found(Ok(run))), seconds(s));
+        assert!(!runs.busy(&mdma, seconds(0)), "never looked at");
+        look(&mut runs, 0, using("run-1", 1, 60_000));
+        assert!(!runs.busy(&mdma, seconds(0)), "one look tells no use");
+        look(&mut runs, 2, using("run-1", 1, 61_000));
+        assert!(!runs.busy(&mdma, seconds(2)), "a second is not more");
+        look(&mut runs, 4, using("run-1", 1, 61_200));
+        assert!(runs.busy(&mdma, seconds(4)));
+        look(&mut runs, 31, using("run-1", 1, 61_300));
+        assert!(
+            !runs.busy(&mdma, seconds(31)),
+            "the use is from before the window"
+        );
+        look(&mut runs, 33, using("run-2", 32, 1_500));
+        assert!(
+            !runs.busy(&mdma, seconds(33)),
+            "another run is another count"
+        );
+        look(&mut runs, 35, using("run-2", 32, 3_000));
+        assert!(runs.busy(&mdma, seconds(35)));
+        assert!(
+            !runs.busy(&mdma, seconds(70)),
+            "no look since tells nothing"
+        );
+        runs.take_in(Err(UnitsError("no systemd".into())), seconds(36));
+        assert!(
+            runs.busy(&mdma, seconds(36)),
+            "a failed look forgets nothing"
+        );
+        runs.take_in(Ok(found(Ok(Run::Stopped))), seconds(37));
+        assert!(!runs.busy(&mdma, seconds(37)));
     }
 
     #[test]

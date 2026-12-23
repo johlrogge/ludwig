@@ -839,6 +839,7 @@ mod tests {
         let usage = Usage {
             memory: Bytes(323 << 20),
             processes: 14,
+            ..Usage::default()
         };
         units.uses(&name, usage);
         let now = || send(Command::Run(name.clone()));

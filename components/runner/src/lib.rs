@@ -13,6 +13,7 @@ mod trace;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use bus::RepoName;
 use chrono::{DateTime, Utc};
@@ -65,6 +66,9 @@ pub struct RunId(pub String);
 pub struct Usage {
     pub memory: Bytes,
     pub processes: usize,
+    /// The processor time that they used since the run started, as systemd's
+    /// `CPUUsageNSec` has it.
+    pub cpu: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,6 +343,7 @@ mod tests {
         let usage = Usage {
             memory: Bytes::gb(1),
             processes: 14,
+            cpu: Duration::from_secs(3),
         };
         units.uses(&repo, usage);
         let id = id_of(&runner, &repo);

@@ -3,6 +3,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use repos::Bytes;
 
@@ -24,8 +25,23 @@ pub fn usage(group: &Path) -> io::Result<Option<Usage>> {
         return Ok(None);
     };
     let memory = anon(&stat).ok_or_else(|| io::Error::other("it doesn't say what is used"))?;
+    let Some(stat) = unless_gone(fs::read_to_string(group.join("cpu.stat")))? else {
+        return Ok(None);
+    };
+    let cpu = cpu(&stat).ok_or_else(|| io::Error::other("it doesn't say what time is used"))?;
     let processes = processes(group)?;
-    Ok(Some(Usage { memory, processes }))
+    Ok(Some(Usage {
+        memory,
+        processes,
+        cpu,
+    }))
+}
+
+/// The processor time used, which the kernel counts for every group, whichever
+/// controllers it has.
+fn cpu(cpu_stat: &str) -> Option<Duration> {
+    let used = cpu_stat.lines().find_map(|l| l.strip_prefix("usage_usec "));
+    used?.parse().ok().map(Duration::from_micros)
 }
 
 /// How many processes there are in the group and in those inside it.
@@ -79,12 +95,18 @@ mod tests {
         fs::write(group.join("inner/cgroup.procs"), "3\n").unwrap();
         let stat = "file 999999999\nanon 1048576\nanon_thp 5\n";
         fs::write(group.join("memory.stat"), stat).unwrap();
+        let cpu = "usage_usec 2500000\nuser_usec 2000000\nsystem_usec 500000\n";
+        fs::write(group.join("cpu.stat"), cpu).unwrap();
         let used = Usage {
             memory: Bytes(1 << 20),
             processes: 3,
+            cpu: Duration::from_millis(2500),
         };
         assert_eq!(usage(group).unwrap(), Some(used));
 
+        fs::write(group.join("cpu.stat"), "user_usec 1\n").unwrap();
+        assert!(usage(group).is_err(), "no time known is not no time used");
+        fs::write(group.join("cpu.stat"), cpu).unwrap();
         fs::write(group.join("memory.stat"), "file 1\n").unwrap();
         assert!(usage(group).is_err(), "nothing known is not nothing used");
     }
