@@ -139,7 +139,7 @@ impl Fixture {
             Watch::new(MemorySessions::default(), |_| Ok(None)),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
-            crate::MemoryDrafts::default(),
+            crate::Stores::in_memory(),
             vec![],
         )
         .unwrap()

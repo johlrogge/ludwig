@@ -1,6 +1,8 @@
 //! The colors that tell repos apart on the page, and which repo gets which. A color is a
 //! name; the page decides what it looks like in each theme.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// A color of the palette, as `repos.json` and the page name it.
@@ -57,12 +59,18 @@ pub const PALETTE: [Color; 10] = [
     Color::Amber,
 ];
 
+/// The color that each repo had when it was last given one, by name: kept across restarts,
+/// so that a color, once given, stays.
+pub type Remembered = BTreeMap<String, Color>;
+
 /// Who got which color, and which wishes weren't granted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Given {
     /// One for each repo, in the list's order.
     pub colors: Vec<Color>,
     pub refused: Vec<Refused>,
+    /// What to remember from now on.
+    pub remembered: Remembered,
 }
 
 /// The repo at `repo` in the list wished for `color`, which the one at `holder` has.
@@ -73,15 +81,23 @@ pub struct Refused {
     pub holder: usize,
 }
 
-/// A color for each repo of a list, from its name and what it wishes for, in the list's
-/// order. A wish is granted unless one earlier in the list wished for the same color. Then
-/// each of the others gets the color that its name gives it, if nobody has that yet. The rest
-/// get the color used least so far, never that of a neighbour in the list, the first of the
-/// palette if more are as good: no two get the same color until all are used. A repo that is
-/// added, or a wish, so takes a color from at most the one repo that had it.
-pub fn assign(repos: &[(&str, Option<Color>)]) -> Given {
+/// A color for each repo of a list, from its name, what it wishes for and what it had, in
+/// the list's order. A wish is granted unless one earlier in the list wished for the same
+/// color. Then each of the others gets the color it had, as `remembered` says, if nobody has
+/// that yet; then the color that its name gives it, if nobody has that yet. The rest get the
+/// color used least so far, never that of a neighbour in the list, the first of the palette
+/// if more are as good: no two get the same color until all are used. A repo that is added,
+/// or a wish, so takes a color from at most the one repo that had it, and nobody else's
+/// moves, now or at a later start.
+///
+/// What is given is remembered. A repo that is no longer listed keeps what it had, and gets
+/// it back when it is listed again, unless another took it meanwhile: its color is free for
+/// the others while it is away. With more repos than colors, what was had is neither used nor
+/// remembered: colors are given as if for the first time, and may move when the list changes.
+pub fn assign(repos: &[(&str, Option<Color>)], remembered: &Remembered) -> Given {
     let mut colors: Vec<Option<Color>> = vec![None; repos.len()];
     let mut refused = Vec::new();
+    let fits = repos.len() <= PALETTE.len();
     let holder =
         |colors: &[Option<Color>], color: Color| colors.iter().position(|c| *c == Some(color));
     for (repo, (_, wish)) in repos.iter().enumerate() {
@@ -95,10 +111,18 @@ pub fn assign(repos: &[(&str, Option<Color>)]) -> Given {
             None => colors[repo] = Some(color),
         }
     }
-    for (at, (name, _)) in repos.iter().enumerate() {
-        let own = own_color(name);
-        if colors[at].is_none() && holder(&colors, own).is_none() {
-            colors[at] = Some(own);
+    let had = repos.iter().map(|(name, _)| remembered.get(*name).copied());
+    let had: Vec<_> = had.map(|color| color.filter(|_| fits)).collect();
+    let own = repos
+        .iter()
+        .map(|(name, _)| Some(own_color(name)))
+        .collect();
+    for tier in [had, own] {
+        for (at, color) in tier.into_iter().enumerate() {
+            let Some(color) = color else { continue };
+            if colors[at].is_none() && holder(&colors, color).is_none() {
+                colors[at] = Some(color);
+            }
         }
     }
     for at in 0..colors.len() {
@@ -115,9 +139,20 @@ pub fn assign(repos: &[(&str, Option<Color>)]) -> Given {
         let free = PALETTE.iter().filter(|color| !neighbours.contains(color));
         colors[at] = free.min_by_key(|color| uses(color)).copied();
     }
+    let colors: Vec<Color> = colors.into_iter().flatten().collect();
+    let remembered = if fits {
+        let mut kept = remembered.clone();
+        kept.retain(|_, color| !colors.contains(color));
+        let given = repos.iter().zip(&colors);
+        kept.extend(given.map(|((name, _), color)| ((*name).to_owned(), *color)));
+        kept
+    } else {
+        remembered.clone()
+    };
     Given {
-        colors: colors.into_iter().flatten().collect(),
+        colors,
         refused,
+        remembered,
     }
 }
 
@@ -139,7 +174,24 @@ mod tests {
     /// Without wishes.
     fn plain(names: &[&str]) -> Vec<Color> {
         let repos: Vec<_> = names.iter().map(|name| (*name, None)).collect();
-        assign(&repos).colors
+        assign(&repos, &Remembered::new()).colors
+    }
+
+    /// Without wishes or memory.
+    fn assign_new(repos: &[(&str, Option<Color>)]) -> Given {
+        assign(repos, &Remembered::new())
+    }
+
+    /// Without wishes, after starts with each list of names in turn: who got what at the last.
+    fn starts(lists: &[&[&str]]) -> (Vec<Color>, Remembered) {
+        let mut remembered = Remembered::new();
+        let mut colors = vec![];
+        for names in lists {
+            let repos: Vec<_> = names.iter().map(|name| (*name, None)).collect();
+            let given = assign(&repos, &remembered);
+            (colors, remembered) = (given.colors, given.remembered);
+        }
+        (colors, remembered)
     }
 
     fn unique(colors: &[Color]) -> bool {
@@ -164,10 +216,10 @@ mod tests {
     fn a_wish_is_granted_and_takes_the_color_from_whoever_had_it_by_name() {
         let before = plain(&["ludwig", "utsikt", "mdma"]);
         assert_eq!(before, [Amber, Teal, Sky]);
-        let given = assign(&[("ludwig", None), ("utsikt", Some(Sky)), ("mdma", None)]);
+        let given = assign_new(&[("ludwig", None), ("utsikt", Some(Sky)), ("mdma", None)]);
         assert_eq!(given.colors, [Amber, Sky, Red], "only mdma moves");
         assert_eq!(given.refused, []);
-        let given = assign(&[("ludwig", None), ("utsikt", Some(Violet)), ("mdma", None)]);
+        let given = assign_new(&[("ludwig", None), ("utsikt", Some(Violet)), ("mdma", None)]);
         assert_eq!(given.colors, [Amber, Violet, Sky], "nobody else moves");
     }
 
@@ -188,8 +240,90 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_added_later_moves_nobody_even_when_its_color_is_taken() {
+        let before: &[&str] = &["ludwig", "utsikt", "mdma", "kiosk"];
+        assert_eq!(starts(&[before]).0, [Amber, Teal, Sky, Violet]);
+        let (colors, remembered) = starts(&[
+            before,
+            &["delta", "ludwig", "utsikt", "mdma", "kiosk"],
+            &["delta", "beacon", "ludwig", "utsikt", "mdma", "kiosk"],
+        ]);
+        assert_eq!(colors[2..], [Amber, Teal, Sky, Violet], "{colors:?}");
+        assert!(unique(&colors), "{colors:?}");
+        let again = starts(&[
+            before,
+            &["delta", "ludwig", "utsikt", "mdma", "kiosk"],
+            &["delta", "beacon", "ludwig", "utsikt", "mdma", "kiosk"],
+            &["delta", "beacon", "ludwig", "utsikt", "mdma", "kiosk"],
+        ]);
+        assert_eq!(again, (colors, remembered), "the next start moves nothing");
+    }
+
+    #[test]
+    fn a_wish_still_wins_over_what_was_had_and_is_remembered() {
+        let (_, remembered) = starts(&[&["ludwig", "utsikt", "mdma"]]);
+        let given = assign(
+            &[("ludwig", None), ("utsikt", Some(Sky)), ("mdma", None)],
+            &remembered,
+        );
+        assert_eq!(given.colors[..2], [Amber, Sky]);
+        assert_ne!(given.colors[2], Sky, "mdma moves");
+        assert_eq!(given.remembered["utsikt"], Sky);
+        let mdma = given.colors[2];
+        let later = assign(
+            &[("ludwig", None), ("utsikt", None), ("mdma", None)],
+            &given.remembered,
+        );
+        assert_eq!(
+            later.colors,
+            [Amber, Sky, mdma],
+            "the wish is gone, its color stays"
+        );
+    }
+
+    #[test]
+    fn a_repo_that_comes_back_gets_its_color_unless_another_took_it() {
+        let full: &[&str] = &["ludwig", "utsikt", "mdma"];
+        let (_, remembered) = starts(&[full, &["ludwig", "utsikt"]]);
+        assert_eq!(remembered["mdma"], Sky, "kept while away");
+        let (colors, _) = starts(&[
+            full,
+            &["ludwig", "utsikt"],
+            &["ludwig", "u", "utsikt", "mdma"],
+        ]);
+        assert_eq!(colors[3], Sky, "back, before u whose own it is");
+        assert_ne!(colors[1], Sky);
+
+        let (colors, remembered) = starts(&[
+            full,
+            &["ludwig", "utsikt", "c"],
+            &["ludwig", "utsikt", "c", "mdma"],
+        ]);
+        assert_eq!(
+            colors[2], Sky,
+            "c took it while mdma was away, and keeps it"
+        );
+        assert_ne!(colors[3], Sky);
+        assert_eq!(remembered["mdma"], colors[3]);
+    }
+
+    #[test]
+    fn past_the_palette_nothing_is_remembered() {
+        let names: Vec<String> = (0..11).map(|n| format!("repo-{n}")).collect();
+        let repos: Vec<_> = names.iter().map(|name| (name.as_str(), None)).collect();
+        let remembered = Remembered::from([("repo-0".to_owned(), Pink)]);
+        let given = assign(&repos, &remembered);
+        assert_eq!(
+            given.colors,
+            assign_new(&repos).colors,
+            "as if for the first time"
+        );
+        assert_eq!(given.remembered, remembered);
+    }
+
+    #[test]
     fn the_first_to_wish_for_a_color_gets_it_and_the_other_is_told() {
-        let given = assign(&[("a", None), ("b", Some(Pink)), ("c", Some(Pink))]);
+        let given = assign_new(&[("a", None), ("b", Some(Pink)), ("c", Some(Pink))]);
         assert_eq!(given.colors[1], Pink);
         assert_ne!(given.colors[2], Pink);
         assert!(unique(&given.colors), "{given:?}");

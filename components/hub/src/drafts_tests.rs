@@ -11,7 +11,7 @@ fn now() -> DateTime<Utc> {
     "2026-12-21T11:03:00Z".parse().unwrap()
 }
 
-fn open(log: MemoryLog, drafts: impl DraftStore + 'static) -> Hub {
+fn open(log: MemoryLog, drafts: impl Store + 'static) -> Hub {
     let watch = Watch::new(::sessions::MemorySessions::default(), |_| Ok(None));
     Hub::open(
         log,
@@ -22,7 +22,10 @@ fn open(log: MemoryLog, drafts: impl DraftStore + 'static) -> Hub {
         watch,
         MemoryFiles::default(),
         goals::MemoryFiles::default(),
-        drafts,
+        Stores {
+            drafts: Box::new(drafts),
+            ..Stores::in_memory()
+        },
         vec![],
     )
     .unwrap()
@@ -42,7 +45,7 @@ fn part(n: u32) -> PartNo {
 }
 
 /// A hub with a question in three parts, number 1, and a document, number 2.
-fn asked(log: MemoryLog, store: impl DraftStore + 'static) -> Hub {
+fn asked(log: MemoryLog, store: impl Store + 'static) -> Hub {
     let hub = open(log, store);
     if hub.owner().bus.may_draft("1".parse().unwrap(), []).is_err() {
         let parts = ["Who?", "Port?", "Name?"].map(|t| (t.to_owned(), vec![]));
@@ -74,7 +77,7 @@ fn drafts_shown(hub: &Hub) -> Vec<Option<String>> {
 
 #[test]
 fn a_draft_is_shown_and_outlives_the_hub_until_its_part_is_answered() {
-    let (log, store) = (MemoryLog::default(), MemoryDrafts::default());
+    let (log, store) = (MemoryLog::default(), MemoryStore::named("drafts"));
     let hub = asked(log.clone(), store.clone());
     let item = "1".parse().unwrap();
     let parts = vec![(part(1), "Me".into()), (part(3), "Lud".into())];
@@ -107,7 +110,7 @@ fn a_draft_is_shown_and_outlives_the_hub_until_its_part_is_answered() {
 
 #[test]
 fn only_open_parts_of_an_open_question_have_drafts() {
-    let hub = asked(MemoryLog::default(), MemoryDrafts::default());
+    let hub = asked(MemoryLog::default(), MemoryStore::named("drafts"));
     let refused = |item: &str, n: u32| match hub
         .save_drafts(item.parse().unwrap(), vec![(part(n), "x".into())])
     {
@@ -124,7 +127,7 @@ fn only_open_parts_of_an_open_question_have_drafts() {
 
 #[test]
 fn the_drafts_of_a_closed_question_go_at_the_next_save() {
-    let store = MemoryDrafts::default();
+    let store = MemoryStore::named("drafts");
     let hub = asked(MemoryLog::default(), store.clone());
     let one: MessageId = "1".parse().unwrap();
     hub.save_drafts(one, vec![(part(1), "Me".into())]).unwrap();
@@ -144,7 +147,7 @@ fn the_drafts_of_a_closed_question_go_at_the_next_save() {
 /// Keeps nothing: the disk is full.
 struct Full;
 
-impl DraftStore for Full {
+impl Store for Full {
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
         Ok(Some(b"{\"1\":{\"2\":\"kept\"}}".to_vec()))
     }
@@ -176,7 +179,7 @@ fn problem(hub: &Hub) -> Option<String> {
 
 #[test]
 fn drafts_that_cannot_be_read_are_set_aside_and_ludwig_starts_without_them() {
-    let store = MemoryDrafts::default();
+    let store = MemoryStore::named("drafts");
     store.write(b"[1, 2]").unwrap();
     let hub = asked(MemoryLog::default(), store.clone());
     assert_eq!(drafts_shown(&hub), [None, None, None]);
@@ -193,7 +196,7 @@ fn drafts_that_cannot_be_read_are_set_aside_and_ludwig_starts_without_them() {
 /// Can't be read, nor moved.
 struct Unreadable;
 
-impl DraftStore for Unreadable {
+impl Store for Unreadable {
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
         Err(io::ErrorKind::PermissionDenied.into())
     }
@@ -229,7 +232,7 @@ struct Watching {
     free: Arc<Mutex<Vec<bool>>>,
 }
 
-impl DraftStore for Watching {
+impl Store for Watching {
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
         Ok(None)
     }
@@ -259,7 +262,7 @@ fn drafts_are_written_outside_the_hubs_lock() {
 
 #[test]
 fn a_save_changes_only_the_parts_it_gives() {
-    let hub = asked(MemoryLog::default(), MemoryDrafts::default());
+    let hub = asked(MemoryLog::default(), MemoryStore::named("drafts"));
     let item = "1".parse().unwrap();
     hub.save_drafts(item, vec![(part(1), "From the phone".into())])
         .unwrap();
@@ -277,7 +280,7 @@ fn a_save_changes_only_the_parts_it_gives() {
 
 #[test]
 fn drafts_and_answers_are_bounded() {
-    let hub = asked(MemoryLog::default(), MemoryDrafts::default());
+    let hub = asked(MemoryLog::default(), MemoryStore::named("drafts"));
     let item: MessageId = "1".parse().unwrap();
     let long = "é".repeat(bus::LONGEST_ANSWER + 1);
     let refused = hub.save_drafts(item, vec![(part(2), long.clone())]);
@@ -310,9 +313,9 @@ fn drafts_and_answers_are_bounded() {
 }
 
 /// Moves the drafts, but can't sync the directory.
-struct Unsynced(MemoryDrafts);
+struct Unsynced(MemoryStore);
 
-impl DraftStore for Unsynced {
+impl Store for Unsynced {
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
         self.0.read()
     }
@@ -332,7 +335,7 @@ impl DraftStore for Unsynced {
 
 #[test]
 fn drafts_that_were_moved_but_not_synced_are_set_aside_all_the_same() {
-    let store = MemoryDrafts::default();
+    let store = MemoryStore::named("drafts");
     store.write(b"nonsense").unwrap();
     let hub = asked(MemoryLog::default(), Unsynced(store.clone()));
     let problem = problem(&hub).unwrap();
@@ -348,7 +351,7 @@ fn drafts_that_were_moved_but_not_synced_are_set_aside_all_the_same() {
 
 #[test]
 fn a_save_that_makes_the_drafts_smaller_is_never_refused() {
-    let store = MemoryDrafts::default();
+    let store = MemoryStore::named("drafts");
     let huge = "a".repeat(140_000);
     let kept = format!(r#"{{"1":{{"1":"{huge}","2":"{huge}","3":"{huge}"}}}}"#);
     store.write(kept.as_bytes()).unwrap();

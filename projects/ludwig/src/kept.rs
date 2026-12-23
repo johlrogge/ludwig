@@ -1,20 +1,26 @@
-//! Where the daemon keeps the operator's drafts: `drafts.json` in its data directory.
+//! Where the daemon keeps what is progress, not facts, across restarts: a file of its own
+//! in its data directory for each, such as `drafts.json` for the operator's drafts.
 
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use hub::{DraftStore, SetAside};
+use hub::{SetAside, Store};
 use tempfile::NamedTempFile;
 
 /// One file, replaced whole in one step, readable only by the user.
-pub struct DraftFile(PathBuf);
+pub struct KeptFile(PathBuf);
 
-impl DraftFile {
-    /// `drafts.json` in `data_dir`, which exists.
-    pub fn in_dir(data_dir: &Path) -> Self {
-        Self(data_dir.join("drafts.json"))
+impl KeptFile {
+    /// The file `name` in `data_dir`, which exists.
+    pub fn in_dir(data_dir: &Path, name: &str) -> Self {
+        Self(data_dir.join(name))
+    }
+
+    fn name(&self) -> String {
+        let name = self.0.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
     }
 
     fn dir(&self) -> &Path {
@@ -22,7 +28,7 @@ impl DraftFile {
     }
 }
 
-impl DraftStore for DraftFile {
+impl Store for KeptFile {
     fn read(&self) -> io::Result<Option<Vec<u8>>> {
         match std::fs::read(&self.0) {
             Ok(bytes) => Ok(Some(bytes)),
@@ -43,7 +49,7 @@ impl DraftStore for DraftFile {
     }
 
     fn set_aside(&self, at: DateTime<Utc>) -> io::Result<SetAside> {
-        let name = hub::unreadable_name("drafts.json", at);
+        let name = hub::unreadable_name(&self.name(), at);
         let aside = self.dir().join(&name);
         std::fs::rename(&self.0, &aside).map_err(|e| at_path(&self.0, e))?;
         // Moved: a directory that can't be synced only makes that less sure after a crash.
@@ -67,7 +73,7 @@ mod tests {
     #[test]
     fn what_is_kept_is_read_back_from_a_private_file() {
         let dir = tempfile::tempdir().unwrap();
-        let file = DraftFile::in_dir(dir.path());
+        let file = KeptFile::in_dir(dir.path(), "drafts.json");
         assert_eq!(file.read().unwrap(), None);
         file.write(b"{\"1\":{}}").unwrap();
         file.write(b"{}").unwrap();

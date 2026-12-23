@@ -78,7 +78,7 @@ impl Overview {
             watch,
             issues.clone(),
             goals.clone(),
-            crate::MemoryDrafts::default(),
+            crate::Stores::in_memory(),
             vec![],
         )
         .unwrap();
