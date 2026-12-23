@@ -299,6 +299,12 @@ async fn an_answer_to_parts_is_refused_with_its_reason() {
         assert_eq!(response.status(), status, "{body}");
         assert_eq!(error_of(response).await, error);
     }
+    let response = send(&hub, post("/replies"), r#"{"item":1,"text":"Me"}"#).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error_of(response).await,
+        "1 is a question in parts: answer each part in its own box"
+    );
     let response = send(&hub, post("/answers"), "nonsense").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }

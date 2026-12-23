@@ -724,7 +724,7 @@ mod tests {
         assert_eq!(
             answers,
             [Some("0.2.0"), Some("None")],
-            "a reply is the first part's"
+            "the last answer closes it"
         );
         assert_eq!(newest.reply, None);
     }

@@ -594,6 +594,7 @@ fn status_of(error: &HubError) -> StatusCode {
             | Refusal::BadOptions(_)
             | Refusal::BadParts(_)
             | Refusal::UnknownPart { .. }
+            | Refusal::InParts(_)
             | Refusal::NotADocument(_)
             | Refusal::NotAQuestion(_)
             | Refusal::OwnMessage(_)

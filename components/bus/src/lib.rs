@@ -55,6 +55,8 @@ pub enum Refusal {
     BadParts(#[from] BadParts),
     #[error("{item} has no part {part}")]
     UnknownPart { item: MessageId, part: PartNo },
+    #[error("{0} is a question in parts: answer each part in its own box")]
+    InParts(MessageId),
     #[error("part {part} of {item} is already answered")]
     PartAnswered { item: MessageId, part: PartNo },
     #[error("there is no question or document {0}")]
@@ -583,8 +585,8 @@ impl Bus {
     }
 
     /// The facts that record the operator's reply, which closes the item. It may also be
-    /// a question that one repo asked another. To a question of the operator's in several
-    /// parts, it is the answer to the first.
+    /// a question that one repo asked another. A question in parts takes answers by part,
+    /// with [`Bus::answer`], not a reply.
     pub fn reply(
         &self,
         item: MessageId,
@@ -594,6 +596,10 @@ impl Bus {
         let text = not_empty(text)?;
         let session = match self.repo_messages.get(&item) {
             None => match self.open_item(item)?.0 {
+                Message {
+                    kind: Kind::Question { asked, .. },
+                    ..
+                } if asked.parts().in_parts() => return Err(Refusal::InParts(item)),
                 Message {
                     kind: Kind::Question { .. },
                     ..
@@ -1102,7 +1108,13 @@ mod tests {
             })
         );
 
-        bus.apply(bus.reply(id, "Me".into(), at(3)).unwrap());
+        let refused = bus.reply(id, "Me".into(), at(3));
+        assert_eq!(refused, Err(Refusal::InParts(id)));
+        assert_eq!(
+            refused.unwrap_err().to_string(),
+            format!("{id} is a question in parts: answer each part in its own box")
+        );
+        bus.apply(bus.answer(id, filled(&[("1", "Me")]), at(3)).unwrap());
         let who = GivenPart {
             part: part("1"),
             text: "Who?".into(),

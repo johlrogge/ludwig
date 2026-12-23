@@ -165,6 +165,11 @@ impl Parts {
         one.into_iter().chain(many)
     }
 
+    /// Whether it has several parts, each with a text of its own.
+    pub fn in_parts(&self) -> bool {
+        matches!(self, Self::Many(_))
+    }
+
     fn contains(&self, part: PartNo) -> bool {
         self.each().any(|(n, _, _)| n == part)
     }
