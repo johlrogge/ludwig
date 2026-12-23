@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Ask in several parts, and amend answers
@@ -28,4 +28,13 @@ The first half, as Joakim approved it (questions 587 and 590):
 - The session wakes at each submit: `ludwig ask` prints `part N: …` and the parts still open, and `ludwig answer <id> --after N` waits for the next submit.
 - A question in one part keeps its facts; one in parts has `Answered` facts, by part number.
 
-Left: amending earlier answers.
+## Built: amending answers
+
+The second half, as Joakim approved it (question 893: build it; the amendment wants a reply; amend both from the history and on a waiting question's parts that are answered):
+
+- Amend on every answer in the history, and on the answered parts of a waiting question in parts. It opens a box with the answer as it is, always below: "The session may already have acted on this answer. Amending tells it and records the new text; it undoes nothing it did." `POST /amendments`, from the page only; no CLI command.
+- One append writes an `Amended` fact and a message from the operator to the repo that asked: the new text, what it was, and "If you acted on the earlier answer, say in your reply what you did about it." It wants a reply, so it stays in `ludwig inbox --open` until `ludwig reply`.
+- The answer keeps its earlier texts, its submits and its place in the history: `ludwig answer <id> --after N` isn't woken. `ludwig answer` prints the latest text, with "(amended)".
+- The page shows the latest text, "amended <time>", a link to the message, and the earlier texts folded under "earlier".
+- Refused: a blank or too long text, the text it has already, a part without an answer, a document, a question between repos, and a question whose repo isn't known (no button).
+- Not built: amending a document's reply or a repo's answer, taking an answer back, moving the entry to the top, tracking whether the session acted.
