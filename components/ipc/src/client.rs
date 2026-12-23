@@ -174,14 +174,17 @@ impl Client {
         done(self.request(sender, Request::Doing(text))?)
     }
 
-    /// Say which issue of its repo the session, or its subagent `agent`, works on now.
+    /// Say which issue of its repo the session, or its subagent `agent`, works on now, and
+    /// with a text what it does too: both are taken, or neither.
     pub fn on_issue(
         &self,
         sender: Sender,
         issue: IssueNumber,
         agent: Option<String>,
+        text: Option<String>,
     ) -> Result<(), ClientError> {
-        done(self.request(sender, Request::OnIssue { issue, agent })?)
+        let request = Request::OnIssue { issue, agent, text };
+        done(self.request(sender, request)?)
     }
 
     /// What Claude Code's hooks tell of the session, and what didn't get through before.

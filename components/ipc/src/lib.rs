@@ -108,6 +108,8 @@ pub enum Request {
     OnIssue {
         issue: IssueNumber,
         agent: Option<String>,
+        /// What it does as well, as with `Doing`: both are taken, or neither.
+        text: Option<String>,
     },
     /// What Claude Code's hooks tell of the session. Only a repo's own door takes it.
     /// Never stored.
@@ -324,8 +326,8 @@ mod tests {
             Request::Arrive | Request::Take(_) => Reply::Done,
             Request::Guide => Reply::Guide(guide()),
             Request::Doing(text) => Reply::Refused(format!("no: {text}")),
-            Request::OnIssue { issue, agent } => {
-                Reply::Refused(format!("no: {issue} by {agent:?}"))
+            Request::OnIssue { issue, agent, text } => {
+                Reply::Refused(format!("no: {issue} by {agent:?}: {text:?}"))
             }
             Request::Told {
                 reported,
@@ -425,8 +427,12 @@ mod tests {
             assert_eq!(client.guide(sender()).unwrap(), guide());
             let refused = client.doing(sender(), "Testing".into()).unwrap_err();
             assert_eq!(refused.to_string(), "no: Testing");
-            let refused = client.on_issue(sender(), "47".parse().unwrap(), Some("x".into()));
-            assert_eq!(refused.unwrap_err().to_string(), r#"no: #47 by Some("x")"#);
+            let (on, agent) = ("47".parse().unwrap(), Some("x".into()));
+            let refused = client.on_issue(sender(), on, agent, Some("Testing".into()));
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                r#"no: #47 by Some("x"): Some("Testing")"#
+            );
             client.told(sender(), Reported::Started, 1, None).unwrap();
             let since = "2026-12-22T14:02:00Z".parse().unwrap();
             let missed = Some(Missed { count: 3, since });

@@ -244,6 +244,11 @@ impl Progress {
         self.polled.get(key).copied()
     }
 
+    /// Whether what the speaker says it does would replace what it said before.
+    pub fn may_say(&self, speaker: &Speaker) -> bool {
+        self.may_change(&key(speaker), speaker)
+    }
+
     fn may_change(&self, key: &Key, speaker: &Speaker) -> bool {
         let proven = self.said.get(key).is_some_and(|said| said.proven);
         speaker.is_proven() || !proven

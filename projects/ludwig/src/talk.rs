@@ -165,15 +165,16 @@ pub fn doing(
         }
         hub::check_agent_id(agent)?;
     }
-    if text.is_none() && on.0.is_none() {
-        return Err("say what this session does, or which issue it works on with --issue".into());
-    }
-    let (client, sender) = (client(ctx)?, sender(session)?);
-    if let Some(issue) = on.0 {
-        client.on_issue(sender.clone(), issue, agent.0)?;
-    }
-    if let Some(text) = text {
-        client.doing(sender, text)?;
+    // One request with --issue, so that a refused text leaves no issue named, nor the
+    // other way round.
+    match (on.0, text) {
+        (Some(issue), text) => client(ctx)?.on_issue(sender(session)?, issue, agent.0, text)?,
+        (None, Some(text)) => client(ctx)?.doing(sender(session)?, text)?,
+        (None, None) => {
+            return Err(
+                "say what this session does, or which issue it works on with --issue".into(),
+            );
+        }
     }
     Ok(())
 }

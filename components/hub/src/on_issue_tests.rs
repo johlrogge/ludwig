@@ -8,7 +8,7 @@ use ::sessions::Doing;
 impl Overview {
     fn on(&self, speaker: &Speaker, agent: Option<&str>, n: &str) -> Result<(), HubError> {
         let agent = agent.map(str::to_owned);
-        self.hub.on_issue(speaker, agent, number(n))
+        self.hub.on_issue(speaker, agent, number(n), None)
     }
 
     /// The deck's issues being worked on, as `(number, title, by, stale)`.
@@ -260,4 +260,33 @@ fn claims_that_fill_the_cap_never_lock_out_a_proven_session() {
     );
     assert!(by.contains(&"session claim-1".to_owned()));
     assert_eq!(by.len(), progress::MOST_NAMING);
+}
+
+#[test]
+fn an_issue_with_a_text_is_taken_whole_or_not_at_all() {
+    let overview = Overview::new();
+    let a = overview.door("a");
+    let with = |speaker: &Speaker, n: &str, text: &str| {
+        let text = Some(text.to_owned());
+        overview.hub.on_issue(speaker, None, number(n), text)
+    };
+    overview.hub.doing(&a, "Proven".into()).unwrap();
+    let claim = Sender {
+        id: "a".parse().unwrap(),
+        dir: "/projects/ludwig".into(),
+        repo: name("ludwig"),
+    };
+    let claimed = overview.hub.admit(&Door::Shared, claim).unwrap();
+    assert!(
+        with(&claimed, "10", "Claimed").is_err(),
+        "the text is refused"
+    );
+    assert!(with(&a, "10", "a\nb").is_err(), "the text is unfit");
+    assert!(with(&a, "99", "Writing").is_err(), "the issue is unknown");
+    assert_eq!(overview.on_issues(), [stale_hooks()]);
+    let doing = || overview.deck().doing.map(|doing| doing.text);
+    assert_eq!(doing().as_deref(), Some("Proven"));
+    with(&a, "10", "Writing").unwrap();
+    assert_eq!(doing().as_deref(), Some("Writing"));
+    assert_eq!(overview.on_issues()[0], named("10", "Start sessions"));
 }
