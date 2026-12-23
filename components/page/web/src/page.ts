@@ -17,7 +17,7 @@ import type {
   Message,
   MessageReply,
   Need,
-  RepoNow,
+  Now,
   Run,
   RunCard,
   RunLine,
@@ -253,10 +253,17 @@ function blockedLine(
   );
 }
 
-/** What the repo does now, and since when; what it waits for is text, never markup. */
-function stateLine(now: RepoNow): View<Action> {
+/**
+ * What the repo does now, and since when, then its questions for you; what it waits for is
+ * text, never markup.
+ */
+function stateLine(now: Now): View<Action> {
+  const { questions } = now;
+  const asked = questions === 0
+    ? ""
+    : ` · ${questions} ${questions === 1 ? "question" : "questions"} for you`;
   const line = (text: string) =>
-    h("p", { class: `state now-${now.state}` }, text);
+    h("p", { class: `state now-${now.state}` }, text + asked);
   switch (now.state) {
     case "waiting":
       return line(`waiting for you: ${now.for}`);

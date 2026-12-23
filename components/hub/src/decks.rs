@@ -16,7 +16,7 @@ use crate::calls::Calls;
 use crate::goal_tree::Goals;
 use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
-use crate::now::{Nows, RepoNow};
+use crate::now::{Now, Nows};
 use crate::progress::{self, Progress, UNHEARD};
 use crate::runs::{Runs, Stale};
 use crate::sessions::{Activities, Activity};
@@ -29,7 +29,7 @@ pub struct Deck {
     pub color: Option<Color>,
     pub session: Presence,
     /// What it does now, and since when.
-    pub now: RepoNow,
+    pub now: Now,
     /// When a session of it was last heard from.
     pub last_seen: Option<String>,
     /// Whether a session of it waits for its next message now.
@@ -269,7 +269,10 @@ where
         repo: repo.clone(),
         color: sources.runs.colors.get(repo).copied(),
         session,
-        now: sources.nows.of(repo, zone, *now),
+        now: Now {
+            doing: sources.nows.of(repo, zone, *now),
+            questions: threads.questions,
+        },
         last_seen: bus.last_heard(repo).map(|at| show_time(at, zone)),
         listening: calls.listening(repo, *now),
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),

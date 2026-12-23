@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { Activity, Deck, GoalNode, RunLine } from "../src/api.ts";
+import type { Activity, Deck, GoalNode, RepoNow, RunLine } from "../src/api.ts";
 import { start } from "../src/app.ts";
 import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
 import type { View } from "../src/view.ts";
@@ -1018,7 +1018,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
       lines: [
         "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
         "ludwig",
-        "waiting for you: an answer to question 3",
+        "working · 0 min · 1 question for you",
         "Waits for an answer. Last heard from 21 Dec 12:12",
         "now: Writing the probe (0m ago)",
         "Waiting for you: 2",
@@ -1600,8 +1600,10 @@ Deno.test("what a session does is a line of text, marked if only it says so", ()
 });
 
 Deno.test("a deck says first what its repo does now, and since when", () => {
-  const line = (now: Deck["now"]) => {
-    const { root } = open(arrived(withDeck({ blocked: null, now })));
+  const line = (now: RepoNow, questions = 0) => {
+    const { root } = open(
+      arrived(withDeck({ blocked: null, now: { ...now, questions } })),
+    );
     const deck = section(root, "overview").all("section")[0]!;
     return texts(linesIn(deck))[1];
   };
@@ -1622,6 +1624,14 @@ Deno.test("a deck says first what its repo does now, and since when", () => {
     "waiting for you: Allow <b>Bash</b>?",
   );
   assert.equal(line({ state: "idle", since: "19:04" }), "idle since 19:04");
+  assert.equal(
+    line({ state: "working", minutes: 12, agents: 0 }, 1),
+    "working · 12 min · 1 question for you",
+  );
+  assert.equal(
+    line({ state: "idle", since: "19:04" }, 2),
+    "idle since 19:04 · 2 questions for you",
+  );
   assert.equal(line({ state: "notRunning" }), "not running");
   assert.equal(
     line({ state: "unknown", since: "18:30" }),

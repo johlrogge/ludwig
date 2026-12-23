@@ -14,11 +14,22 @@ use sessions::Doing;
 
 use crate::decks::{Presence, Sources, presence};
 
+/// What a repo does now, and how many of its questions wait for the operator: a question
+/// is no state, as the repo may well work on while it waits for an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Now {
+    #[serde(flatten)]
+    pub doing: RepoNow,
+    /// Its open questions to the operator, not those put off.
+    pub questions: usize,
+}
+
 /// What a repo does now, the most pressing first, as the page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum RepoNow {
-    /// A session of it can't go on without the operator.
+    /// A session of it is stuck until the operator does something in its terminal.
     Waiting {
         /// What for, in words to show after "waiting for you: ".
         #[serde(rename = "for")]
@@ -61,8 +72,8 @@ impl Signal {
     }
 }
 
-/// What the repo does: waiting, then working, idle, not running, and not known only where
-/// nothing tells. A run that uses no processor time may still work, as thinking uses none:
+/// What the repo does: stuck at a prompt, then working, idle, not running, and not known
+/// only where nothing tells. A run that uses no processor time may still work, as thinking uses none:
 /// only the hooks say idle.
 fn signal(sources: &Sources, repo: &RepoName) -> Signal {
     let Sources {
@@ -79,11 +90,6 @@ fn signal(sources: &Sources, repo: &RepoName) -> Signal {
     });
     if let Some(what) = prompt {
         return Signal::Waiting(what.unwrap_or_else(|| "something in its terminal".into()));
-    }
-    let asking = sources.calls.asking(repo, *now).into_iter();
-    let mut asking = asking.filter(|item| bus.is_open_question_to_operator(*item));
-    if let Some(question) = asking.next() {
-        return Signal::Waiting(format!("an answer to question {question}"));
     }
     let agents = activities.agents(repo, runs);
     let working = doings.contains(&Doing::Working);

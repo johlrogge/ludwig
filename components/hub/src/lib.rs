@@ -50,7 +50,7 @@ use graph::Graph;
 pub use graph::{HeldUp, Need, NeedState};
 use issues::{Look, Shelves};
 use now::Nows;
-pub use now::RepoNow;
+pub use now::{Now, RepoNow};
 use progress::Progress;
 pub use progress::{DoingError, LONGEST_DOING, check_doing};
 use run::Doers;

@@ -116,7 +116,12 @@ impl Sandboxed {
 
     /// What the deck says utsikt does now.
     fn now(&self) -> RepoNow {
-        self.view().decks[0].now.clone()
+        self.view().decks[0].now.doing.clone()
+    }
+
+    /// How many questions the deck says wait for the operator.
+    fn questions(&self) -> usize {
+        self.view().decks[0].now.questions
     }
 
     /// The session of utsikt has used this much processor time so far, at a look.
@@ -577,7 +582,7 @@ fn unknown_since(since: &str) -> RepoNow {
 }
 
 #[test]
-fn a_question_to_the_operator_that_a_session_waits_on_is_waiting_for_you() {
+fn a_question_for_the_operator_is_counted_beside_what_the_repo_does() {
     let utsikt = Sandboxed::new();
     let a = utsikt.proven("a");
     utsikt.hub.arrive(&a).unwrap();
@@ -587,19 +592,27 @@ fn a_question_to_the_operator_that_a_session_waits_on_is_waiting_for_you() {
         .ask(&a, bus::Ask::new(Some(name("mdma")), "Which port?"), vec![])
         .unwrap();
     utsikt.hub.answer_to(&a, to_mdma).unwrap();
-    assert_eq!(utsikt.now(), works(0, 0), "a question to a repo is not");
+    assert_eq!(utsikt.questions(), 0, "a question to a repo is not");
     let question = utsikt
         .hub
         .ask(&a, bus::Ask::new(None, "Merge it?"), vec![])
         .unwrap();
-    assert_eq!(utsikt.now(), works(0, 0), "until a session waits on it");
     utsikt.hub.answer_to(&a, question).unwrap();
-    let waiting = RepoNow::Waiting {
-        what: format!("an answer to question {question}"),
+    assert_eq!(
+        (utsikt.now(), utsikt.questions()),
+        (works(0, 0), 1),
+        "it works on while it waits for the answer"
+    );
+    utsikt.tick(60);
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    assert_eq!((utsikt.now(), utsikt.questions()), (idle("14:01"), 1));
+    utsikt.told(&a, Reported::Doing(Doing::Waiting { what: None }));
+    let stuck = RepoNow::Waiting {
+        what: "something in its terminal".into(),
     };
-    assert_eq!(utsikt.now(), waiting);
+    assert_eq!(utsikt.now(), stuck, "a prompt blocks it");
     utsikt.hub.reply(question, "Yes".into()).unwrap();
-    assert_eq!(utsikt.now(), works(0, 0));
+    assert_eq!(utsikt.questions(), 0);
 }
 
 #[test]

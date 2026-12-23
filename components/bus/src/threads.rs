@@ -6,13 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use issue::IssueNumber;
 
 use crate::repo_messages::Author;
-use crate::{Bus, MessageId, RepoName, State};
+use crate::{Bus, Kind, MessageId, RepoName, State};
 
 /// All of a repo's threads, and what is open for it besides.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Threads {
     /// Its questions and documents that wait for the operator, not those put off.
     pub for_you: usize,
+    /// Of those, its questions.
+    pub questions: usize,
     /// Messages to it that no session has taken.
     pub untaken: usize,
     /// Only the issues that something was said about.
@@ -35,6 +37,7 @@ impl Bus {
     pub fn threads(&self, repo: &RepoName) -> Threads {
         let mut issues: BTreeMap<IssueNumber, Thread> = BTreeMap::new();
         let mut for_you = 0;
+        let mut questions = 0;
         for message in self.messages.values() {
             let Some(State::Open { later }) = message.kind.state() else {
                 continue;
@@ -43,6 +46,7 @@ impl Bus {
                 continue;
             }
             for_you += usize::from(!later);
+            questions += usize::from(!later && matches!(message.kind, Kind::Question { .. }));
             if let Some(issue) = message.issue {
                 issues.entry(issue).or_default().for_you += 1;
             }
@@ -67,6 +71,7 @@ impl Bus {
         }
         Threads {
             for_you,
+            questions,
             untaken,
             issues,
         }
@@ -136,13 +141,20 @@ mod tests {
         ));
         bus.sent(bus.say(&a, None, "Building".into(), issue("13"), at(0)));
         bus.sent(bus.ask(&a, Ask::new(None, "Other?"), vec![], at(0)));
+        let plan = attachment::Attachment {
+            name: "plan.md".into(),
+            kind: attachment::FileKind::Text,
+            hash: attachment::ContentHash::of(b"plan"),
+        };
+        bus.sent(bus.show(&a, "Plan".into(), vec![plan], None, at(0)));
         assert_eq!(thread(&bus, "a", "13").for_you, 1, "a status is no item");
         assert_eq!(
             thread(&bus, "b", "13").for_you,
             0,
             "an issue of another repo"
         );
-        assert_eq!(bus.threads(&repo("a")).for_you, 2);
+        assert_eq!(bus.threads(&repo("a")).for_you, 3);
+        assert_eq!(bus.threads(&repo("a")).questions, 2, "a document is none");
         assert_eq!(
             bus.view(&Utc, &Default::default()).waiting[0].issue,
             issue("13")
@@ -150,7 +162,8 @@ mod tests {
 
         bus.apply(bus.later(question, true, at(1)).unwrap());
         assert_eq!(thread(&bus, "a", "13").for_you, 1, "put off, still open");
-        assert_eq!(bus.threads(&repo("a")).for_you, 1);
+        assert_eq!(bus.threads(&repo("a")).for_you, 2);
+        assert_eq!(bus.threads(&repo("a")).questions, 1, "put off");
         bus.apply(bus.reply(question, "Yes".into(), at(1)).unwrap());
         assert_eq!(thread(&bus, "a", "13").for_you, 0);
     }

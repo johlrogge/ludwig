@@ -375,7 +375,7 @@ export interface Deck {
    */
   readonly session: "runs" | "none" | "unknown";
   /** What it does now, and since when. Never stored. */
-  readonly now: RepoNow;
+  readonly now: Now;
   /** When a session of it was last heard from, ready to show, or null. */
   readonly lastSeen: string | null;
   /** Whether a session of it waits in `ludwig inbox` now. */
@@ -407,9 +407,15 @@ export interface Deck {
   readonly goals: Goals;
 }
 
+/**
+ * What a repo does now, and how many of its questions wait for you, not those put off: a
+ * question is no state, as the repo may work on while it waits for the answer.
+ */
+export type Now = RepoNow & { readonly questions: number };
+
 /** What a repo does now, the most pressing first; times are ready to show. */
 export type RepoNow =
-  /** A session of it can't go on without the operator: a prompt, or a question. */
+  /** A session of it is stuck until you do something in its terminal. */
   | { readonly state: "waiting"; readonly for: string }
   /**
    * Its session's own turn, its subagents, or what it runs, such as a build; for this
