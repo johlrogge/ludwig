@@ -26,7 +26,10 @@ pub fn usage(group: &Path) -> io::Result<Option<Usage>> {
     };
     let memory = anon(&stat).ok_or_else(|| io::Error::other("it doesn't say what is used"))?;
     let Some(stat) = unless_gone(fs::read_to_string(group.join("cpu.stat")))? else {
-        return Ok(None);
+        if unless_gone(fs::metadata(group))?.is_none() {
+            return Ok(None);
+        }
+        return Err(io::Error::other("its group has no cpu.stat"));
     };
     let cpu = cpu(&stat).ok_or_else(|| io::Error::other("it doesn't say what time is used"))?;
     let processes = processes(group)?;
@@ -104,6 +107,9 @@ mod tests {
         };
         assert_eq!(usage(group).unwrap(), Some(used));
 
+        fs::remove_file(group.join("cpu.stat")).unwrap();
+        let error = usage(group).unwrap_err().to_string();
+        assert_eq!(error, "its group has no cpu.stat");
         fs::write(group.join("cpu.stat"), "user_usec 1\n").unwrap();
         assert!(usage(group).is_err(), "no time known is not no time used");
         fs::write(group.join("cpu.stat"), cpu).unwrap();
