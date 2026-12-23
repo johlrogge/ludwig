@@ -24,6 +24,7 @@ fn open(log: MemoryLog, drafts: impl Store + 'static) -> Hub {
         goals::MemoryFiles::default(),
         Stores {
             drafts: Box::new(drafts),
+            ..Stores::in_memory()
         },
         vec![],
     )

@@ -91,6 +91,8 @@ impl Store for MemoryStore {
 pub struct Stores {
     /// The operator's drafts.
     pub drafts: Box<dyn Store>,
+    /// The color that each repo was given.
+    pub colors: Box<dyn Store>,
 }
 
 impl Stores {
@@ -98,6 +100,7 @@ impl Stores {
     pub fn in_memory() -> Self {
         Self {
             drafts: Box::new(MemoryStore::named("drafts")),
+            colors: Box::new(MemoryStore::named("colors")),
         }
     }
 }

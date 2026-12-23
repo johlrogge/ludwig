@@ -65,28 +65,17 @@ pub struct Known {
 }
 
 impl Runs {
-    /// Before the first look.
-    pub fn new(runner: &Runner, mut lasting: Vec<String>) -> Self {
+    /// Before the first look, with the listed repos' `colors`.
+    pub fn new(runner: &Runner, lasting: Vec<String>, colors: Colors) -> Self {
         let known = runner.repos().iter().map(|repo| Known {
             name: repo.name.clone(),
             listed: Some(repo.clone()),
             run: None,
             stale: false,
         });
-        let listed = runner.repos();
-        let names: Vec<_> = listed.iter().map(|repo| repo.name.to_string()).collect();
-        let wishes = names.iter().map(String::as_str);
-        let wishes: Vec<_> = wishes.zip(listed.iter().map(|repo| repo.color)).collect();
-        let given = palette::assign(&wishes, &palette::Remembered::new());
-        lasting.extend(given.refused.iter().map(|refused| {
-            let color = refused.color;
-            let (repo, holder) = (&names[refused.repo], &names[refused.holder]);
-            format!("{repo} wishes for {color}; {holder} has it")
-        }));
-        let names = listed.iter().map(|repo| repo.name.clone());
         Self {
             known: known.collect(),
-            colors: names.zip(given.colors).collect(),
+            colors,
             ludwig: runner.ludwig().display().to_string(),
             lasting,
             doors: Vec::new(),
@@ -279,7 +268,11 @@ mod tests {
     }
 
     fn runs() -> Runs {
-        Runs::new(&Runner::new(vec![], MemoryUnits::new(|| at(0))), vec![])
+        Runs::new(
+            &Runner::new(vec![], MemoryUnits::new(|| at(0))),
+            vec![],
+            Colors::new(),
+        )
     }
 
     #[test]
@@ -339,32 +332,5 @@ mod tests {
         );
         runs.take_in(Ok(found(Ok(Run::Stopped))), seconds(37));
         assert!(!runs.busy(&mdma, seconds(37)));
-    }
-
-    #[test]
-    fn a_wish_for_a_color_that_another_has_is_a_lasting_problem() {
-        use palette::Color::{Red, Teal};
-        let repo = |of: &str, color| repos::Repo {
-            name: name(of),
-            dir: format!("/projects/{of}").into(),
-            read: vec![],
-            memory: Bytes::gb(8),
-            ssh: vec![],
-            color,
-            commands: Default::default(),
-        };
-        let repos = vec![
-            repo("ludwig", Some(Teal)),
-            repo("utsikt", Some(Teal)),
-            repo("mdma", Some(Red)),
-        ];
-        let mut runs = Runs::new(&Runner::new(repos, MemoryUnits::new(|| at(0))), vec![]);
-        let wished = ["utsikt wishes for teal; ludwig has it"];
-        assert_eq!(runs.problems().collect::<Vec<_>>(), wished);
-        runs.take_in(Ok(vec![]), at(1));
-        assert_eq!(runs.problems().collect::<Vec<_>>(), wished, "it lasts");
-        assert_eq!(runs.colors[&name("ludwig")], Teal);
-        assert_eq!(runs.colors[&name("mdma")], Red);
-        assert!(![Teal, Red].contains(&runs.colors[&name("utsikt")]));
     }
 }

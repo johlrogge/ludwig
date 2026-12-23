@@ -7,6 +7,7 @@
 //! again.
 
 mod calls;
+mod colors;
 mod decks;
 mod drafts;
 mod errands;
@@ -234,13 +235,15 @@ impl Hub {
         let errands = Errands::replay(&facts, now());
         let (drafts, keeper, problem) = Drafts::open(stores.drafts, now());
         problems.extend(problem);
+        let (colors, problem) = colors::give(&runner, &*stores.colors, now());
+        problems.extend(problem);
         let mut owner = Owner {
             bus: Bus::replay(facts),
             log: Box::new(log),
             files: Arc::new(files),
             now: Box::new(now),
             show: Box::new(move |sources: &Sources| View::of(sources, &zone)),
-            runs: Runs::new(&runner, problems),
+            runs: Runs::new(&runner, problems, colors),
             runs_turn: Turn::default(),
             activities: Activities::default(),
             sessions_turn: Turn::default(),

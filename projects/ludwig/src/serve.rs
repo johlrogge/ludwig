@@ -95,6 +95,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         goals::DirFiles,
         hub::Stores {
             drafts: Box::new(KeptFile::in_dir(&data_dir, "drafts.json")),
+            colors: Box::new(KeptFile::in_dir(&data_dir, "colors.json")),
         },
         problems,
     )?;

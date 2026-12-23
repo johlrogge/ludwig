@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 ---
 
 # Repo colors stay across restarts
