@@ -363,12 +363,14 @@ fn claude(conversation: Conversation, kickoff: bool, sandbox: &str) -> Vec<Strin
 /// The events whose hooks tell Ludwig what a session in a sandbox does: Claude Code outside
 /// can't see into it. Never one that allows or denies, such as PreToolUse or
 /// PermissionRequest: Ludwig is never in that path.
-const HOOKED: [&str; 6] = [
+const HOOKED: [&str; 8] = [
     "SessionStart",
     "UserPromptSubmit",
     "PostToolUse",
     "Notification",
     "Stop",
+    "SubagentStart",
+    "SubagentStop",
     "SessionEnd",
 ];
 
@@ -555,6 +557,9 @@ mod tests {
         let mut expected = HOOKED.to_vec();
         expected.sort_unstable();
         assert_eq!(events.keys().collect::<Vec<_>>(), expected);
+        for counted in ["SubagentStart", "SubagentStop"] {
+            assert!(events.contains_key(counted), "{counted}");
+        }
         for never in ["PreToolUse", "PermissionRequest"] {
             assert!(!events.contains_key(never), "{never}");
         }

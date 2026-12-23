@@ -1,6 +1,7 @@
 //! What Claude Code tells a hook, on its stdin, as [`Reported`]. Claude Code 2.1.353
 //! gives every hook `session_id`, `cwd` and `hook_event_name`; a notification also has
-//! `notification_type` and `message`. What isn't known here tells nothing.
+//! `notification_type` and `message`; SubagentStart and SubagentStop have `agent_id`. What
+//! isn't known here tells nothing.
 
 use std::path::PathBuf;
 
@@ -29,6 +30,8 @@ struct Input {
     notification_type: Option<String>,
     #[serde(default)]
     message: Option<String>,
+    #[serde(default)]
+    agent_id: Option<String>,
 }
 
 /// `None` for an event that tells nothing of what the session does, or for what isn't the
@@ -46,6 +49,10 @@ pub fn read(stdin: &str) -> Option<Heard> {
             _ => return None,
         }),
         "Stop" => Reported::Doing(Doing::Idle),
+        "SubagentStart" | "SubagentStop" => Reported::Agent {
+            id: input.agent_id.filter(|id| !id.trim().is_empty())?,
+            runs: input.hook_event_name == "SubagentStart",
+        },
         "SessionEnd" => Reported::Ended,
         _ => return None,
     };
@@ -138,6 +145,24 @@ mod tests {
             ),
             ("Stop", r#", "stop_hook_active": false"#, doing(Doing::Idle)),
             (
+                "SubagentStart",
+                r#", "agent_id": "a1f3", "agent_type": "minion""#,
+                Some(Reported::Agent {
+                    id: "a1f3".into(),
+                    runs: true,
+                }),
+            ),
+            (
+                "SubagentStop",
+                r#", "agent_id": "a1f3", "agent_type": "minion",
+                   "agent_transcript_path": "/home/a/.claude/a1f3.jsonl",
+                   "stop_hook_active": false"#,
+                Some(Reported::Agent {
+                    id: "a1f3".into(),
+                    runs: false,
+                }),
+            ),
+            (
                 "SessionEnd",
                 r#", "reason": "prompt_input_exit""#,
                 Some(Reported::Ended),
@@ -153,6 +178,8 @@ mod tests {
             ("PreToolUse", r#", "tool_name": "Bash""#),
             ("PermissionRequest", r#", "tool_name": "Bash""#),
             ("SubagentStop", ""),
+            ("SubagentStart", r#", "agent_type": "minion""#),
+            ("SubagentStart", r#", "agent_id": " ""#),
             ("PreCompact", r#", "trigger": "auto""#),
             (
                 "Notification",

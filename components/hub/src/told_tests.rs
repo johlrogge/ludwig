@@ -169,6 +169,35 @@ fn a_session_in_a_sandbox_shows_what_its_hooks_report() {
     }
 }
 
+fn agent(id: &str, runs: bool) -> Reported {
+    Reported::Agent {
+        id: id.into(),
+        runs,
+    }
+}
+
+#[test]
+fn a_subagent_s_report_leaves_what_the_session_does_as_it_was() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, agent("x", true));
+    assert_eq!(utsikt.activity("a"), Activity::Unknown { ran: true });
+    utsikt.tick(1);
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    utsikt.tick(1);
+    utsikt.hub.doing(&a, "Waiting for a minion".into()).unwrap();
+    utsikt.tick(1);
+    utsikt.told(&a, agent("x", false));
+    utsikt.told(&a, agent("never began", false));
+    assert_eq!(utsikt.activity("a"), runs(Doing::Idle));
+    assert_eq!(
+        utsikt.doing().as_deref(),
+        Some("Waiting for a minion"),
+        "it was idle before it said so, and still is"
+    );
+}
+
 #[test]
 fn whichever_is_newer_counts_the_look_or_the_report() {
     let utsikt = Sandboxed::new();

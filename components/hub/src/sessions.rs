@@ -1,7 +1,7 @@
 //! What is known of what the sessions do, from the looks so far and from what the hooks of
 //! the sessions in a sandbox report, and with it the list of sessions that the page shows.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
 use bus::view::session_name;
@@ -66,8 +66,12 @@ pub struct Report {
 
 /// What a session's hooks reported last.
 struct Told {
+    /// Never [`Reported::Agent`]: those only change `agents`.
     reported: Reported,
+    /// When `reported` came.
     at: DateTime<Utc>,
+    /// The ids of its subagents that began and haven't ended.
+    agents: BTreeSet<String>,
     /// The highest sequence that came.
     sequence: u64,
     /// The last time that reports didn't come.
@@ -96,13 +100,41 @@ impl Gap {
     }
 }
 
+/// The most subagents counted for one session: more is a session that misbehaves.
+const MOST_AGENTS: usize = 64;
+
 impl Told {
     fn activity(&self) -> Activity {
         match &self.reported {
-            Reported::Started => Activity::Unknown { ran: true },
+            Reported::Started | Reported::Agent { .. } => Activity::Unknown { ran: true },
             Reported::Doing(doing) => Activity::Runs(doing.clone()),
             Reported::Ended => Activity::Ended,
         }
+    }
+}
+
+/// What the session does after this report, since when, and which of its subagents run. A
+/// subagent's report says only that the session runs, and an end that didn't begin is no
+/// end; when the session ends, so do they.
+fn after(
+    before: Option<&Told>,
+    reported: Reported,
+    at: DateTime<Utc>,
+) -> (Reported, DateTime<Utc>, BTreeSet<String>) {
+    let mut agents = before.map(|b| b.agents.clone()).unwrap_or_default();
+    match reported {
+        Reported::Agent { id, runs } => {
+            if !runs {
+                agents.remove(&id);
+            } else if agents.len() < MOST_AGENTS {
+                agents.insert(id);
+            }
+            let (reported, at) =
+                before.map_or((Reported::Started, at), |b| (b.reported.clone(), b.at));
+            (reported, at, agents)
+        }
+        Reported::Ended => (Reported::Ended, at, BTreeSet::new()),
+        reported => (reported, at, agents),
     }
 }
 
@@ -199,11 +231,14 @@ impl Activities {
     pub fn tell(&mut self, repo: &RepoName, id: &SessionId, report: Report, at: DateTime<Utc>) {
         let key = (repo.clone(), id.clone());
         let before = self.told.remove(&key);
+        let gap = gap(before.as_ref(), &report, at);
+        let (reported, since, agents) = after(before.as_ref(), report.reported, at);
         let told = Told {
-            gap: gap(before.as_ref(), &report, at),
+            gap,
             sequence: before.map_or(0, |b| b.sequence).max(report.sequence),
-            reported: report.reported,
-            at,
+            reported,
+            at: since,
+            agents,
         };
         self.told.insert(key, told);
     }

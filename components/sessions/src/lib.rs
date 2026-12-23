@@ -40,6 +40,13 @@ pub enum Reported {
     /// It began, or began again.
     Started,
     Doing(Doing),
+    /// One of its subagents began, or ended: the main conversation may be idle while they
+    /// work.
+    Agent {
+        /// Claude Code's id of the subagent.
+        id: String,
+        runs: bool,
+    },
     Ended,
 }
 
