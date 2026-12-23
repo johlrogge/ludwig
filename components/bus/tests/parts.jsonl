@@ -1,0 +1,5 @@
+["session-a",{"t":"Question","v":{"id":11,"text":"Vision questions","files":[],"parts":[{"text":"Who is it for?"},{"text":"Which port?","options":["5839","8080"]}]}},"2026-12-21T11:09:00Z","session","Assert"]
+["session-a",{"t":"Answered","v":{"item":11,"answers":[{"part":1,"text":"Joakim, on his phone too"}]}},"2026-12-21T11:10:00Z","operator","Assert"]
+["session-a",{"t":"Question","v":{"id":12,"text":"Before the release","files":[],"parts":[{"text":"Which version?"},{"text":"Notes?"}]}},"2026-12-21T11:10:00Z","session","Assert"]
+["session-a",{"t":"Answered","v":{"item":12,"answers":[{"part":2,"text":"None"}]}},"2026-12-21T11:11:00Z","operator","Assert"]
+["session-a",{"t":"Reply","v":{"item":12,"text":"0.2.0"}},"2026-12-21T11:12:00Z","operator","Assert"]

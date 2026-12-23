@@ -10,7 +10,7 @@ use issue::IssueNumber;
 use palette::Color;
 use serde::Serialize;
 
-use crate::{Bus, Kind, MessageId, Place, RepoName, SessionId, State};
+use crate::{Bus, Kind, MessageId, PartNo, Place, RepoName, SessionId, State};
 
 /// The color of each repo on the operator's list. The others have none.
 pub type Colors = BTreeMap<RepoName, Color>;
@@ -84,8 +84,23 @@ pub struct OpenItem {
     pub proven: bool,
     /// An issue of the repo it is from.
     pub issue: Option<IssueNumber>,
-    /// The answers a question offers, as the session wrote them; none for a document.
+    /// What a question asks, part by part; nothing for a document.
+    pub parts: Vec<PartView>,
+}
+
+/// One part of a question: the question itself if it has no parts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartView {
+    pub part: PartNo,
+    /// What the part asks; `None` for the question itself.
+    pub text: Option<String>,
+    /// The answers it offers, as the session wrote them.
     pub options: Vec<String>,
+    pub answer: Option<String>,
+    pub answered_at: Option<String>,
+    /// What the operator wrote but didn't submit; the hub fills it in.
+    pub draft: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -139,7 +154,10 @@ pub struct Session {
 pub struct HistoryEntry {
     #[serde(flatten)]
     pub item: Item,
+    /// A document's; a question's answers are in its parts.
     pub reply: Option<String>,
+    /// What a question asked and what was answered; nothing for anything else.
+    pub parts: Vec<PartView>,
 }
 
 /// A time as the page shows it.
@@ -179,6 +197,23 @@ where
             color: color_of(repo),
         }
     };
+    let parts = |message: &crate::Message| -> Vec<PartView> {
+        let Some(asked) = message.kind.asked() else {
+            return Vec::new();
+        };
+        let parts = asked.parts().each().map(|(part, text, options)| {
+            let given = asked.given(part);
+            PartView {
+                part,
+                text: text.map(str::to_owned),
+                options: options.as_slice().to_vec(),
+                answer: given.map(|given| given.text.clone()),
+                answered_at: given.map(|given| show(given.at)),
+                draft: None,
+            }
+        });
+        parts.collect()
+    };
     let open = |put_off| {
         bus.messages
             .iter()
@@ -187,7 +222,7 @@ where
                 item: item(*id, message, message.at),
                 proven: message.proven,
                 issue: message.issue,
-                options: message.kind.options().to_vec(),
+                parts: parts(message),
             })
             .collect()
     };
@@ -223,13 +258,14 @@ where
         .rev()
         .map(|id| {
             let message = &bus.messages[id];
-            let (at, reply) = match message.kind.state() {
-                Some(State::Closed { at, reply }) => (at, reply),
-                Some(State::Open { .. }) | None => (message.at, None),
+            let at = match message.kind.state() {
+                Some(State::Closed { at, .. }) => at,
+                Some(State::Open { .. }) | None => message.at,
             };
             HistoryEntry {
                 item: item(*id, message, at),
-                reply: reply.map(str::to_owned),
+                reply: message.kind.reply().map(str::to_owned),
+                parts: parts(message),
             }
         })
         .collect();
@@ -329,6 +365,10 @@ mod tests {
     /// What names an issue. The hub's tests add it to the sample.
     const ISSUES_LOG: &str = include_str!("../tests/issues.jsonl");
 
+    /// Questions in several parts, answered part by part. The hub's tests add it to the
+    /// sample.
+    const PARTS_LOG: &str = include_str!("../tests/parts.jsonl");
+
     fn parse(log: &str) -> impl Iterator<Item = Fact> {
         log.trim()
             .lines()
@@ -349,7 +389,7 @@ mod tests {
     }
 
     #[test]
-    fn an_old_log_gives_the_view_it_always_gave() {
+    fn an_old_log_gives_the_view_it_always_gave_with_each_question_in_one_part() {
         let view = Bus::replay(facts()).view(&cet(), &Colors::new());
         assert_eq!(
             serde_json::to_value(view).unwrap(),
@@ -362,7 +402,16 @@ mod tests {
                         "session": "ludwig",
                         "proven": false,
                         "issue": null,
-                        "options": [],
+                        "parts": [
+                            {
+                                "part": 1,
+                                "text": null,
+                                "options": [],
+                                "answer": null,
+                                "answeredAt": null,
+                                "draft": null
+                            }
+                        ],
                         "at": "21 Dec 12:03",
                         "text": "Is this the right vision?",
                         "files": [
@@ -380,7 +429,7 @@ mod tests {
                         "session": "ludwig",
                         "proven": false,
                         "issue": null,
-                        "options": [],
+                        "parts": [],
                         "at": "21 Dec 12:05",
                         "text": "",
                         "files": [
@@ -400,7 +449,16 @@ mod tests {
                         "session": "mdma",
                         "proven": false,
                         "issue": null,
-                        "options": [],
+                        "parts": [
+                            {
+                                "part": 1,
+                                "text": null,
+                                "options": [],
+                                "answer": null,
+                                "answeredAt": null,
+                                "draft": null
+                            }
+                        ],
                         "at": "21 Dec 12:04",
                         "text": "Which port?",
                         "files": []
@@ -441,7 +499,8 @@ mod tests {
                                 "kind": "text"
                             }
                         ],
-                        "reply": null
+                        "reply": null,
+                        "parts": []
                     },
                     {
                         "kind": "question",
@@ -451,7 +510,17 @@ mod tests {
                         "at": "21 Dec 12:06",
                         "text": "Merge the page branch?",
                         "files": [],
-                        "reply": "Yes"
+                        "reply": null,
+                        "parts": [
+                            {
+                                "part": 1,
+                                "text": null,
+                                "options": [],
+                                "answer": "Yes",
+                                "answeredAt": "21 Dec 12:06",
+                                "draft": null
+                            }
+                        ]
                     },
                     {
                         "kind": "status",
@@ -461,7 +530,8 @@ mod tests {
                         "at": "21 Dec 12:02",
                         "text": "Building the page",
                         "files": [],
-                        "reply": null
+                        "reply": null,
+                        "parts": []
                     }
                 ],
                 "messages": [],
@@ -476,11 +546,12 @@ mod tests {
             .chain(parse(NEW_LOG))
             .chain(parse(STARTED_LOG))
             .chain(parse(ISSUES_LOG))
+            .chain(parse(PARTS_LOG))
             .map(|fact| fact.to_line().unwrap())
             .collect();
         assert_eq!(
             lines.join("\n"),
-            [OLD_LOG, NEW_LOG, STARTED_LOG, ISSUES_LOG]
+            [OLD_LOG, NEW_LOG, STARTED_LOG, ISSUES_LOG, PARTS_LOG]
                 .map(str::trim)
                 .join("\n")
         );
@@ -515,7 +586,8 @@ mod tests {
             (newest.item.id, newest.item.at.as_str()),
             (id, "21 Dec 12:09")
         );
-        assert_eq!(newest.reply.as_deref(), Some("5839"));
+        assert_eq!(newest.reply, None, "a question's answer is in its part");
+        assert_eq!(newest.parts[0].answer.as_deref(), Some("5839"));
     }
 
     #[test]
@@ -584,7 +656,7 @@ mod tests {
         });
         let options = vec!["Yes".to_owned(), "<b>No</b>".to_owned()];
         let ask = crate::Ask {
-            options: crate::Options::new(options.clone()).unwrap(),
+            parts: crate::Parts::new(options.clone(), vec![]).unwrap(),
             ..crate::Ask::new(None, "Merge?")
         };
         let now = "2026-12-21T11:09:00Z".parse().unwrap();
@@ -597,12 +669,96 @@ mod tests {
         );
         let read = lines.iter().map(|line| Fact::from_line(line).unwrap());
         let view = Bus::replay(read).view(&Utc, &Colors::new());
-        assert_eq!(view.waiting[0].options, options);
+        assert_eq!(view.waiting[0].parts[0].options, options);
 
         let ask = crate::Ask::new(None, "?");
         let (_, facts) = Bus::default().ask(&speaker, ask, vec![], now).unwrap();
         let line = facts.last().unwrap().to_line().unwrap();
         assert!(!line.contains("options"), "{line}");
+    }
+
+    #[test]
+    fn a_question_in_parts_shows_each_part_and_moves_to_the_history_with_its_last() {
+        let bus = Bus::replay(facts().chain(parse(PARTS_LOG)));
+        let view = bus.view(&cet(), &Colors::new());
+        let open = view.waiting.iter().find(|i| i.item.id.to_string() == "11");
+        assert_eq!(
+            serde_json::to_value(&open.unwrap().parts).unwrap(),
+            json!([
+                {
+                    "part": 1,
+                    "text": "Who is it for?",
+                    "options": [],
+                    "answer": "Joakim, on his phone too",
+                    "answeredAt": "21 Dec 12:10",
+                    "draft": null
+                },
+                {
+                    "part": 2,
+                    "text": "Which port?",
+                    "options": ["5839", "8080"],
+                    "answer": null,
+                    "answeredAt": null,
+                    "draft": null
+                }
+            ])
+        );
+        let newest = &view.history[0];
+        assert_eq!(
+            (newest.item.id.to_string(), newest.item.at.as_str()),
+            ("12".to_owned(), "21 Dec 12:12")
+        );
+        let answers: Vec<_> = newest.parts.iter().map(|p| p.answer.as_deref()).collect();
+        assert_eq!(
+            answers,
+            [Some("0.2.0"), Some("None")],
+            "a reply is the first part's"
+        );
+        assert_eq!(newest.reply, None);
+    }
+
+    #[test]
+    fn a_question_in_one_part_is_written_as_before_and_in_parts_with_its_parts() {
+        let speaker = believed(crate::Sender {
+            id: "a".parse().unwrap(),
+            dir: "/projects/a".into(),
+            repo: "a".parse().unwrap(),
+        });
+        let now = "2026-12-21T11:09:00Z".parse().unwrap();
+        let parts = vec![
+            ("Who?".to_owned(), vec![]),
+            ("Port?".to_owned(), vec!["5839".to_owned()]),
+        ];
+        let ask = crate::Ask {
+            parts: crate::Parts::new(vec![], parts).unwrap(),
+            ..crate::Ask::new(None, "Vision")
+        };
+        let mut bus = Bus::default();
+        let (id, facts) = bus.ask(&speaker, ask, vec![], now).unwrap();
+        let line = facts.last().unwrap().to_line().unwrap();
+        assert!(
+            line.contains(r#""parts":[{"text":"Who?"},{"text":"Port?","options":["5839"]}]"#),
+            "{line}"
+        );
+        assert!(!line.contains(r#""options":[]"#), "{line}");
+        bus.apply(facts);
+        let filled = crate::Filled::new(vec![(crate::PartNo::FIRST, "Me".into())]).unwrap();
+        let line = bus.answer(id, filled, now).unwrap()[0].to_line().unwrap();
+        assert!(
+            line.contains(r#"{"t":"Answered","v":{"item":1,"answers":[{"part":1,"text":"Me"}]}}"#),
+            "{line}"
+        );
+
+        let (id, facts) = bus
+            .ask(&speaker, crate::Ask::new(None, "?"), vec![], now)
+            .unwrap();
+        bus.apply(facts);
+        let filled = crate::Filled::one("Yes".into()).unwrap();
+        let line = bus.answer(id, filled, now).unwrap()[0].to_line().unwrap();
+        assert!(
+            line.contains(r#"{"t":"Reply","v":{"item":2,"text":"Yes"}}"#),
+            "{line}"
+        );
     }
 
     #[test]

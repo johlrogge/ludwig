@@ -8,6 +8,7 @@ mod door;
 mod errands;
 mod fact;
 mod options;
+mod parts;
 mod repo;
 mod repo_messages;
 pub mod text;
@@ -29,7 +30,12 @@ pub use fact::{
     EmptySessionId, ErrandId, Fact, Files, MessageId, NoFiles, RunOutcome, Sender, SessionId,
     Source, Subject, Value, device_fact,
 };
-pub use options::{Ask, BadOptions, LONGEST_OPTION, MOST_OPTIONS, Options};
+pub use options::{BadOptions, LONGEST_OPTION, MOST_OPTIONS, Options};
+use parts::Answers;
+pub use parts::{
+    Ask, BadParts, Filled, GivenPart, LONGEST_PART, MOST_PARTS, OpenPart, Part, PartAnswer, PartNo,
+    Parts,
+};
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
 pub use repo_messages::{Incoming, Wants};
@@ -45,6 +51,12 @@ pub enum Refusal {
     NoFiles(#[from] NoFiles),
     #[error(transparent)]
     BadOptions(#[from] BadOptions),
+    #[error(transparent)]
+    BadParts(#[from] BadParts),
+    #[error("{item} has no part {part}")]
+    UnknownPart { item: MessageId, part: PartNo },
+    #[error("part {part} of {item} is already answered")]
+    PartAnswered { item: MessageId, part: PartNo },
     #[error("there is no question or document {0}")]
     UnknownItem(MessageId),
     #[error("{0} is already closed")]
@@ -93,6 +105,14 @@ pub enum Answer {
     Open { later: bool },
     /// Without a reply if it is a document that was only marked as read.
     Closed { reply: Option<String> },
+    /// A question in several parts, of which the operator answered some or all.
+    Parts {
+        /// In the order of the parts.
+        given: Vec<GivenPart>,
+        open: Vec<OpenPart>,
+        /// `later` if the operator put it off.
+        later: bool,
+    },
     /// By a session of the repo that the question was for, not by the operator.
     Answered {
         by: RepoName,
@@ -164,8 +184,7 @@ enum Kind {
     Status,
     Question {
         files: Vec<Attachment>,
-        state: State<String>,
-        options: Options,
+        asked: Answers,
     },
     Document {
         files: Files,
@@ -184,20 +203,11 @@ enum State<R> {
 impl<R> State<R> {
     const NEW: Self = Self::Open { later: false };
 
-    fn as_ref(&self) -> State<&R> {
+    /// Without what it was closed with.
+    fn bare(&self) -> State<()> {
         match self {
             Self::Open { later } => State::Open { later: *later },
-            Self::Closed { at, reply } => State::Closed { at: *at, reply },
-        }
-    }
-
-    fn map<S>(self, reply_as: impl FnOnce(R) -> S) -> State<S> {
-        match self {
-            Self::Open { later } => State::Open { later },
-            Self::Closed { at, reply } => State::Closed {
-                at,
-                reply: reply_as(reply),
-            },
+            Self::Closed { at, .. } => State::Closed { at: *at, reply: () },
         }
     }
 
@@ -220,19 +230,30 @@ impl<R> State<R> {
 
 impl Kind {
     /// The state of a question or a document; a status has none.
-    fn state(&self) -> Option<State<Option<&str>>> {
+    fn state(&self) -> Option<State<()>> {
         match self {
             Self::Status => None,
-            Self::Question { state, .. } => Some(state.as_ref().map(|r| Some(r.as_str()))),
-            Self::Document { state, .. } => Some(state.as_ref().map(Option::as_deref)),
+            Self::Question { asked, .. } => Some(asked.state()),
+            Self::Document { state, .. } => Some(state.bare()),
         }
     }
 
-    /// The answers a question offers; anything else offers none.
-    fn options(&self) -> &[String] {
+    /// The reply that closed a document. A question's answers are in its parts.
+    fn reply(&self) -> Option<&str> {
         match self {
-            Self::Question { options, .. } => options.as_slice(),
-            Self::Status | Self::Document { .. } => &[],
+            Self::Document {
+                state: State::Closed { reply, .. },
+                ..
+            } => reply.as_deref(),
+            Self::Status | Self::Question { .. } | Self::Document { .. } => None,
+        }
+    }
+
+    /// What a question asks, and what was answered; anything else asks nothing.
+    fn asked(&self) -> Option<&Answers> {
+        match self {
+            Self::Question { asked, .. } => Some(asked),
+            Self::Status | Self::Document { .. } => None,
         }
     }
 
@@ -316,13 +337,10 @@ impl Bus {
                 to: None,
                 issue,
                 options,
+                parts,
             } => {
-                let state = State::NEW;
-                let kind = Kind::Question {
-                    files,
-                    state,
-                    options,
-                };
+                let asked = Answers::new(Parts::read(options, parts));
+                let kind = Kind::Question { files, asked };
                 let message = message(session, repo, text, kind, issue);
                 self.messages.insert(id, message);
             }
@@ -345,6 +363,7 @@ impl Bus {
                 issue,
                 // `Bus::ask` refuses them; the log is read as written.
                 options: _,
+                parts: _,
             } => {
                 if let Some(from) = author(session, repo, proven, true) {
                     let message = RepoMessage::new(from, to, at, text, issue);
@@ -385,8 +404,14 @@ impl Bus {
             }
             Value::Reply { item, text } => self.close(item, |kind| match kind {
                 Kind::Status => false,
-                Kind::Question { state, .. } => state.close(at, text),
+                Kind::Question { asked, .. } => asked.give([(PartNo::FIRST, text)], at),
                 Kind::Document { state, .. } => state.close(at, Some(text)),
+            }),
+            Value::Answered { item, answers } => self.close(item, |kind| match kind {
+                Kind::Status | Kind::Document { .. } => false,
+                Kind::Question { asked, .. } => {
+                    asked.give(answers.into_iter().map(|a| (a.part, a.text)), at)
+                }
             }),
             Value::Read { document } => self.close(document, |kind| match kind {
                 Kind::Status | Kind::Question { .. } => false,
@@ -394,7 +419,7 @@ impl Bus {
             }),
             Value::Later { item, later } => {
                 match self.messages.get_mut(&item).map(|m| &mut m.kind) {
-                    Some(Kind::Question { state, .. }) => state.put_off(later),
+                    Some(Kind::Question { asked, .. }) => asked.put_off(later),
                     Some(Kind::Document { state, .. }) => state.put_off(later),
                     Some(Kind::Status) | None => {}
                 }
@@ -482,9 +507,10 @@ impl Bus {
             to,
             text,
             issue,
-            options,
+            parts,
         } = ask;
         let text = not_empty(text)?;
+        let (options, parts) = parts.written();
         Ok(self.message(speaker, now, |id| Value::Question {
             id,
             text,
@@ -492,6 +518,7 @@ impl Bus {
             to,
             issue,
             options,
+            parts,
         }))
     }
 
@@ -556,7 +583,8 @@ impl Bus {
     }
 
     /// The facts that record the operator's reply, which closes the item. It may also be
-    /// a question that one repo asked another.
+    /// a question that one repo asked another. To a question of the operator's in several
+    /// parts, it is the answer to the first.
     pub fn reply(
         &self,
         item: MessageId,
@@ -565,7 +593,13 @@ impl Bus {
     ) -> Result<Vec<Fact>, Refusal> {
         let text = not_empty(text)?;
         let session = match self.repo_messages.get(&item) {
-            None => &self.open_item(item)?.0.session,
+            None => match self.open_item(item)?.0 {
+                Message {
+                    kind: Kind::Question { .. },
+                    ..
+                } => return self.answer(item, Filled::one(text)?, now),
+                message => &message.session,
+            },
             Some(message) => match &message.from {
                 Author::Operator => return Err(Refusal::OwnMessage(item)),
                 Author::Session {
@@ -582,6 +616,20 @@ impl Bus {
             Value::Reply { item, text },
             now,
         )])
+    }
+
+    /// The facts that record the operator's answers to some parts of a question to him.
+    /// It closes once every part is answered.
+    pub fn answer(
+        &self,
+        item: MessageId,
+        filled: Filled,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Fact>, Refusal> {
+        let (message, _) = self.open_item(item)?;
+        let asked = message.kind.asked().ok_or(Refusal::NotAQuestion(item))?;
+        let value = asked.answer(item, filled)?;
+        Ok(vec![self.by_operator(&message.session, value, now)])
     }
 
     /// The facts that record that the operator read a document, which closes it.
@@ -625,7 +673,7 @@ impl Bus {
     }
 
     /// An item for the operator.
-    fn item(&self, id: MessageId) -> Result<(&Message, State<Option<&str>>), Refusal> {
+    fn item(&self, id: MessageId) -> Result<(&Message, State<()>), Refusal> {
         if self.repo_messages.contains_key(&id) {
             return Err(Refusal::ForARepo(id));
         }
@@ -650,10 +698,11 @@ impl Bus {
         }
         let (message, state) = self.item(item)?;
         for_sender(self.repo_of(message))?;
-        Ok(match state {
-            State::Open { later } => Answer::Open { later },
-            State::Closed { reply, .. } => Answer::Closed {
-                reply: reply.map(str::to_owned),
+        Ok(match (message.kind.asked(), state) {
+            (Some(asked), _) => asked.answer_to(),
+            (None, State::Open { later }) => Answer::Open { later },
+            (None, State::Closed { .. }) => Answer::Closed {
+                reply: message.kind.reply().map(str::to_owned),
             },
         })
     }
@@ -939,7 +988,7 @@ mod tests {
         );
         let utsikt: RepoName = "utsikt".parse().unwrap();
         let offering = Ask {
-            options: Options::new(vec!["Yes".into()]).unwrap(),
+            parts: Parts::One(Options::new(vec!["Yes".into()]).unwrap()),
             ..Ask::new(Some(utsikt.clone()), "Port?")
         };
         assert_eq!(
@@ -978,6 +1027,91 @@ mod tests {
             assert_eq!(bus.read(id, at(1)), refused);
             assert_eq!(bus.later(id, true, at(1)), refused);
         }
+    }
+
+    #[test]
+    fn a_question_in_parts_is_answered_part_by_part() {
+        let mut bus = Bus::default();
+        let parts = ["Who?", "Port?"].map(|t| (t.to_owned(), vec![])).into();
+        let ask = Ask {
+            parts: Parts::new(vec![], parts).unwrap(),
+            ..Ask::new(None, "Vision")
+        };
+        let id = bus.sent(bus.ask(&sender("a"), ask, vec![], at(0)));
+        let part = |n: &str| n.parse::<PartNo>().unwrap();
+        let filled = |answers: &[(&str, &str)]| {
+            let answers = answers.iter().map(|&(n, t)| (part(n), t.to_owned()));
+            Filled::new(answers.collect()).unwrap()
+        };
+        let a = sender("a");
+        bus.apply(bus.answer(id, filled(&[("2", "8080")]), at(1)).unwrap());
+        let open = OpenPart {
+            part: part("1"),
+            text: "Who?".into(),
+        };
+        let port = GivenPart {
+            part: part("2"),
+            text: "Port?".into(),
+            answer: "8080".into(),
+            submit: 1,
+        };
+        assert_eq!(
+            bus.answer_to(&a, id),
+            Ok(Answer::Parts {
+                given: vec![port.clone()],
+                open: vec![open],
+                later: false
+            })
+        );
+        assert!(bus.is_open_question(id));
+        assert!(bus.history.is_empty());
+
+        let refused = bus.answer(id, filled(&[("1", "Me"), ("2", "80")]), at(2));
+        let answered = Refusal::PartAnswered {
+            item: id,
+            part: part("2"),
+        };
+        assert_eq!(refused, Err(answered));
+        let refused = bus.answer(id, filled(&[("3", "x")]), at(2));
+        assert_eq!(
+            refused,
+            Err(Refusal::UnknownPart {
+                item: id,
+                part: part("3")
+            })
+        );
+
+        bus.apply(bus.reply(id, "Me".into(), at(3)).unwrap());
+        let who = GivenPart {
+            part: part("1"),
+            text: "Who?".into(),
+            answer: "Me".into(),
+            submit: 2,
+        };
+        assert_eq!(
+            bus.answer_to(&a, id),
+            Ok(Answer::Parts {
+                given: vec![who, port],
+                open: vec![],
+                later: false
+            })
+        );
+        assert!(!bus.is_open_question(id));
+        assert_eq!(bus.history, [id]);
+        let closed = bus.answer(id, filled(&[("1", "x")]), at(4));
+        assert_eq!(closed, Err(Refusal::AlreadyClosed(id)));
+    }
+
+    #[test]
+    fn only_a_question_to_the_operator_takes_answers_to_parts() {
+        let mut bus = Bus::default();
+        let document = bus.shown("a", "one", 0);
+        let one = Filled::one("Yes".into()).unwrap();
+        let refused = bus.answer(document, one.clone(), at(1));
+        assert_eq!(refused, Err(Refusal::NotAQuestion(document)));
+        let to_b = Ask::new(Some("b".parse().unwrap()), "Port?");
+        let to_b = bus.sent(bus.ask(&sender("a"), to_b, vec![], at(1)));
+        assert_eq!(bus.answer(to_b, one, at(1)), Err(Refusal::ForARepo(to_b)));
     }
 
     #[test]

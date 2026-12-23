@@ -59,10 +59,14 @@ pub enum Request {
         files: Vec<File>,
         #[serde(default)]
         issue: Option<IssueNumber>,
-        /// The answers it offers; the daemon checks them. A command from before options
-        /// sends none.
+        /// The answers it offers, if it has no parts; the daemon checks them. A command
+        /// from before options sends none.
         #[serde(default)]
         options: Vec<String>,
+        /// Its parts, if it has several; the daemon checks them and refuses them with
+        /// `options`. A command from before parts sends none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<PartRequest>,
     },
     Show {
         text: String,
@@ -168,6 +172,15 @@ pub enum Reply {
     Commands(Vec<Listed>),
     /// Nothing was done, and why.
     Refused(String),
+}
+
+/// A part of a question, as a session asks it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PartRequest {
+    pub text: String,
+    /// The answers it offers.
+    #[serde(default)]
+    pub options: Vec<String>,
 }
 
 /// A message that was sent.
@@ -283,6 +296,10 @@ mod tests {
             Request::Ask { options, .. } if !options.is_empty() => {
                 Reply::Refused(format!("no: {options:?}"))
             }
+            Request::Ask { parts, .. } if !parts.is_empty() => {
+                let parts: Vec<_> = parts.iter().map(|p| (&p.text, &p.options)).collect();
+                Reply::Refused(format!("no: {parts:?}"))
+            }
             Request::Ask { to: None, .. } => Reply::Posted("7".parse().unwrap()),
             Request::Ask { to: Some(to), .. } => Reply::Sent(Sent {
                 id: "8".parse().unwrap(),
@@ -380,11 +397,21 @@ mod tests {
             );
             let options = ["Yes", "No"].map(str::to_owned).into();
             let ask = Ask {
-                options: bus::Options::new(options).unwrap(),
+                parts: bus::Parts::new(options, vec![]).unwrap(),
                 ..Ask::new(None, "?")
             };
             let refused = client.ask(sender(), ask, vec![]).unwrap_err();
             assert_eq!(refused.to_string(), r#"no: ["Yes", "No"]"#);
+            let parts = vec![("Who?".into(), vec![]), ("Port?".into(), vec!["80".into()])];
+            let ask = Ask {
+                parts: bus::Parts::new(vec![], parts).unwrap(),
+                ..Ask::new(None, "?")
+            };
+            let refused = client.ask(sender(), ask, vec![]).unwrap_err();
+            assert_eq!(
+                refused.to_string(),
+                r#"no: [("Who?", []), ("Port?", ["80"])]"#
+            );
             client.arrive(sender()).unwrap();
             assert_eq!(client.guide(sender()).unwrap(), guide());
             let refused = client.doing(sender(), "Testing".into()).unwrap_err();
@@ -508,7 +535,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_from_before_issues_and_options_still_reads() {
+    fn a_request_from_before_issues_options_and_parts_still_reads() {
         let who = r#"{"id":"a","dir":"/projects/a","repo":"a"}"#;
         for (old, read) in [
             (
@@ -527,6 +554,7 @@ mod tests {
                     files: vec![],
                     issue: None,
                     options: vec![],
+                    parts: vec![],
                 },
             ),
             (

@@ -1,4 +1,12 @@
-import type { Deck, Item, Managed, Run, Stage, View } from "../src/api.ts";
+import type {
+  Deck,
+  Item,
+  Managed,
+  Part,
+  Run,
+  Stage,
+  View,
+} from "../src/api.ts";
 import {
   type Action,
   initWith,
@@ -21,8 +29,36 @@ export const question = (id: number): Item => ({
   text: `Question ${id}`,
   files: [],
   issue: null,
-  options: [],
+  parts: [onePart()],
 });
+
+/** The one part of a question that has no parts of its own, with these options. */
+export function onePart(options: readonly string[] = []): Part {
+  return {
+    part: 1,
+    text: null,
+    options,
+    answer: null,
+    answeredAt: null,
+    draft: null,
+  };
+}
+
+/** A part of a question in several, open unless it has an answer. */
+export function part(
+  n: number,
+  change: Partial<Part> = {},
+): Part {
+  return {
+    part: n,
+    text: `Part ${n}?`,
+    options: [],
+    answer: null,
+    answeredAt: null,
+    draft: null,
+    ...change,
+  };
+}
 
 /**
  * The sample with these items, and no runs to answer, messages, managed repos, decks or

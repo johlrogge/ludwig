@@ -397,6 +397,20 @@ textarea {
   margin-top: 0.5rem;
 }
 
+/* A question in several parts: each part, numbered, with its box or its answer. */
+.parts {
+  margin: 0.5rem 0;
+  padding-left: 1.5rem;
+}
+
+.parts > .part {
+  margin-bottom: 0.75rem;
+}
+
+.parts > .part > .asks {
+  font-weight: 600;
+}
+
 .option {
   max-width: 100%;
   overflow-wrap: anywhere;

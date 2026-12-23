@@ -344,6 +344,7 @@ Deno.test("a file without a response in time is aborted", async () => {
 Deno.test("a reload takes the drafts with it", () => {
   const drafts: Drafts = {
     items: { 3: "yes" },
+    parts: { 11: { 2: "8080" } },
     outgoing: { to: "utsikt", text: "Hi" },
   };
   const reloaded: Drafts[] = [];
@@ -373,6 +374,7 @@ Deno.test("saved drafts are there for the next page, once", () => {
   const store = memoryStore();
   const drafts: Drafts = {
     items: { 3: "yes", 7: "no" },
+    parts: { 11: { 1: "Me", 2: "" } },
     outgoing: { to: "utsikt", text: "Hi" },
   };
   save(() => store, drafts);
@@ -384,6 +386,7 @@ Deno.test("a store that throws loses the drafts, and nothing more", () => {
   // Storage that is off, full or not allowed must not keep the page from reloading.
   const drafts: Drafts = {
     items: { 3: "yes" },
+    parts: {},
     outgoing: { to: "", text: "" },
   };
   const refuse = () => {
@@ -400,6 +403,19 @@ Deno.test("a store that throws loses the drafts, and nothing more", () => {
   }
 });
 
+Deno.test("drafts from a page before parts have none", () => {
+  const store = memoryStore();
+  store.setItem(
+    "ludwig.drafts",
+    '{"items":{"3":"yes"},"outgoing":{"to":"","text":""}}',
+  );
+  assert.deepEqual(saved(() => store), {
+    items: { 3: "yes" },
+    parts: {},
+    outgoing: { to: "", text: "" },
+  });
+});
+
 Deno.test("anything but saved drafts is no drafts", () => {
   for (
     const json of [
@@ -408,6 +424,8 @@ Deno.test("anything but saved drafts is no drafts", () => {
       "{}",
       '{"items":{"3":4},"outgoing":{"to":"","text":""}}',
       '{"items":{},"outgoing":{"to":1,"text":""}}',
+      '{"items":{},"parts":{"11":{"1":2}},"outgoing":{"to":"","text":""}}',
+      '{"items":{},"parts":null,"outgoing":{"to":"","text":""}}',
     ]
   ) {
     const store = memoryStore();

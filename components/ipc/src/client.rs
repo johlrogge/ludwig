@@ -9,7 +9,10 @@ use nng::{Error, Protocol, Socket};
 use runner::{Conversation, RunId};
 use sessions::{Missed, Reported};
 
-use crate::{Call, Command, Guide, Listed, MAX_MESSAGE, Reply, Request, RunNow, Sent, UNREADABLE};
+use crate::{
+    Call, Command, Guide, Listed, MAX_MESSAGE, PartRequest, Reply, Request, RunNow, Sent,
+    UNREADABLE,
+};
 
 /// Most replies are immediate, so this only bounds a daemon that hangs.
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -98,15 +101,21 @@ impl Client {
             to,
             text,
             issue,
-            options,
+            parts,
         } = ask;
         let to_repo = to.is_some();
+        let (options, parts) = parts.written();
+        let part = |part: bus::Part| PartRequest {
+            text: part.text,
+            options: part.options.into_vec(),
+        };
         let request = Request::Ask {
             to,
             text,
             files,
             issue,
             options: options.into_vec(),
+            parts: parts.into_iter().map(part).collect(),
         };
         sent(to_repo, self.request(sender, request)?)
     }

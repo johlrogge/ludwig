@@ -7,7 +7,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-use crate::{Options, RepoName};
+use crate::{Options, Part, PartAnswer, RepoName};
 
 /// One line of the log.
 pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
@@ -52,9 +52,13 @@ pub enum Value {
         /// An issue of the repo that the fact is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueNumber>,
-        /// The answers it offers; none in lines from before there were any.
+        /// The answers it offers, if it is in one part; none in lines from before there
+        /// were any.
         #[serde(default, skip_serializing_if = "Options::is_empty")]
         options: Options,
+        /// Its parts, if it has several; read with `options` by [`Parts::read`](crate::Parts::read).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<Part>,
     },
     Document {
         id: MessageId,
@@ -89,8 +93,14 @@ pub enum Value {
     /// The session has got a message to its repo.
     Taken { message: MessageId },
     /// From the operator, or from the session that the fact is about. Closes a question
-    /// or a document.
+    /// or a document; of a question in several parts, it answers the first.
     Reply { item: MessageId, text: String },
+    /// From the operator: answers to some parts of a question in several. The question
+    /// closes when every part is answered.
+    Answered {
+        item: MessageId,
+        answers: Vec<PartAnswer>,
+    },
     /// Closes a document without a reply.
     Read { document: MessageId },
     /// Puts an open item off, or takes it back.

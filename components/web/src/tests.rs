@@ -179,7 +179,7 @@ async fn the_page_version_comes_first_then_every_change_until_the_hub_closes() {
     assert_eq!(next_event(&mut events).await, Some(expected(&hub)));
     hub.reply("1".parse().unwrap(), "Yes".into()).unwrap();
     let event = next_event(&mut events).await;
-    assert!(event.as_ref().unwrap().contains(r#""reply":"Yes""#));
+    assert!(event.as_ref().unwrap().contains(r#""answer":"Yes""#));
     assert_eq!(event, Some(expected(&hub)));
 
     hub.close();
@@ -206,6 +206,99 @@ async fn a_reply_is_recorded() {
             }
         );
     }
+}
+
+/// A hub with a question in two parts, number 1, and a question in one, number 2.
+fn asked_in_parts() -> Hub {
+    let hub = open(MemoryLog::default(), MemoryStorage::default());
+    let parts = vec![
+        ("Who?".into(), vec![]),
+        ("Port?".into(), vec!["8080".into()]),
+    ];
+    let ask = Ask {
+        parts: bus::Parts::new(vec![], parts).unwrap(),
+        ..Ask::new(None, "Vision")
+    };
+    hub.ask(&sender(), ask, vec![]).unwrap();
+    hub.ask(&sender(), Ask::new(None, "Merge?"), vec![])
+        .unwrap();
+    hub
+}
+
+#[tokio::test]
+async fn answers_are_recorded_part_by_part() {
+    let hub = asked_in_parts();
+    let body = r#"{"item":1,"parts":[{"part":2,"text":"8080"}]}"#;
+    let response = send(&hub, post("/answers"), body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let Answer::Parts { given, open, .. } = answer_to(&hub, "1") else {
+        panic!("{:?}", answer_to(&hub, "1"));
+    };
+    assert_eq!((given.len(), open.len()), (1, 1));
+    let body = r#"{"item":1,"parts":[{"part":1,"text":"Joakim"}]}"#;
+    let response = send(&hub, post("/answers"), body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let Answer::Parts { given, open, .. } = answer_to(&hub, "1") else {
+        panic!("{:?}", answer_to(&hub, "1"));
+    };
+    assert_eq!((given.len(), open.len()), (2, 0));
+
+    let body = r#"{"item":2,"parts":[{"part":1,"text":"Yes"}]}"#;
+    let response = send(&hub, post("/answers"), body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let yes = Answer::Closed {
+        reply: Some("Yes".into()),
+    };
+    assert_eq!(answer_to(&hub, "2"), yes);
+}
+
+#[tokio::test]
+async fn an_answer_to_parts_is_refused_with_its_reason() {
+    let hub = asked_in_parts();
+    let body = r#"{"item":1,"parts":[{"part":1,"text":"Me"}]}"#;
+    let response = send(&hub, post("/answers"), body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let response = send(
+        &hub,
+        post("/answers"),
+        r#"{"item":2,"parts":[{"part":1,"text":"Yes"}]}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    for (body, status, error) in [
+        (r#"{"item":1,"parts":[]}"#, 400, "no part is answered"),
+        (
+            r#"{"item":1,"parts":[{"part":2,"text":" "}]}"#,
+            400,
+            "the text is empty",
+        ),
+        (
+            r#"{"item":1,"parts":[{"part":3,"text":"x"}]}"#,
+            400,
+            "1 has no part 3",
+        ),
+        (
+            r#"{"item":1,"parts":[{"part":1,"text":"x"}]}"#,
+            409,
+            "part 1 of 1 is already answered",
+        ),
+        (
+            r#"{"item":2,"parts":[{"part":1,"text":"x"}]}"#,
+            409,
+            "2 is already closed",
+        ),
+        (
+            r#"{"item":9,"parts":[{"part":1,"text":"x"}]}"#,
+            404,
+            "there is no question or document 9",
+        ),
+    ] {
+        let response = send(&hub, post("/answers"), body).await;
+        assert_eq!(response.status(), status, "{body}");
+        assert_eq!(error_of(response).await, error);
+    }
+    let response = send(&hub, post("/answers"), "nonsense").await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
 /// A hub where mdma may run `ci`, which waits for the operator, on a clock that the test

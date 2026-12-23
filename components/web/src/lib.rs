@@ -22,7 +22,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bus::{ErrandId, MessageId, Refusal, RepoName};
+use bus::{ErrandId, Filled, MessageId, PartAnswer, Refusal, RepoName};
 use devices::{DeviceId, DeviceName, PairError, Token};
 use hub::{Hub, HubError, RunError, View, WorkError};
 use issue::IssueNumber;
@@ -106,6 +106,7 @@ pub fn router(hub: Hub, door: Door) -> Router {
         .route("/vendor/{name}", get(vendored))
         .route("/files/{item}/{n}", get(file))
         .route("/replies", post(reply))
+        .route("/answers", post(answer))
         .route("/runs", post(answer_run))
         .route("/read", post(read))
         .route("/later", post(later))
@@ -340,6 +341,14 @@ struct ReplyRequest {
     text: String,
 }
 
+/// The operator's answers to some parts of a question; a question in one part has only
+/// the part 1.
+#[derive(Deserialize)]
+struct AnswersRequest {
+    item: MessageId,
+    parts: Vec<PartAnswer>,
+}
+
 /// The operator's yes or no to a run that a session asked for.
 #[derive(Deserialize)]
 struct RunAnswerRequest {
@@ -488,6 +497,14 @@ async fn reply(State(hub): State<Hub>, body: Bytes) -> Response {
     record(body, move |r: ReplyRequest| hub.reply(r.item, r.text)).await
 }
 
+async fn answer(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: AnswersRequest| {
+        let answers = r.parts.into_iter().map(|a| (a.part, a.text));
+        hub.answer(r.item, Filled::new(answers.collect())?)
+    })
+    .await
+}
+
 async fn answer_run(State(hub): State<Hub>, body: Bytes) -> Response {
     record(body, move |r: RunAnswerRequest| hub.answer_run(r.id, r.run)).await
 }
@@ -558,6 +575,8 @@ fn status_of(error: &HubError) -> StatusCode {
             Refusal::EmptyText
             | Refusal::NoFiles(_)
             | Refusal::BadOptions(_)
+            | Refusal::BadParts(_)
+            | Refusal::UnknownPart { .. }
             | Refusal::NotADocument(_)
             | Refusal::NotAQuestion(_)
             | Refusal::OwnMessage(_)
@@ -571,9 +590,10 @@ fn status_of(error: &HubError) -> StatusCode {
             Refusal::UnknownItem(_) | Refusal::UnknownMessage(_) | Refusal::UnknownFile(_) => {
                 StatusCode::NOT_FOUND
             }
-            Refusal::AlreadyClosed(_) | Refusal::AlreadyTaken(_) | Refusal::NotBlockedOn { .. } => {
-                StatusCode::CONFLICT
-            }
+            Refusal::AlreadyClosed(_)
+            | Refusal::PartAnswered { .. }
+            | Refusal::AlreadyTaken(_)
+            | Refusal::NotBlockedOn { .. } => StatusCode::CONFLICT,
         },
         HubError::Runner(error) => match error {
             RunnerError::NotManaged(_) => StatusCode::NOT_FOUND,

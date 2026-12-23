@@ -1,6 +1,7 @@
 // The page's state: the daemon's latest view as it came, plus the page's own UI state.
 
 import type {
+  AnswersRequest,
   Door,
   Item,
   LaterRequest,
@@ -83,6 +84,8 @@ export type Pairing =
 export interface Drafts {
   /** By item id. */
   readonly items: Readonly<Record<number, string>>;
+  /** In the boxes of questions in several parts: by item id, then by part. */
+  readonly parts: Readonly<Record<number, PartTexts>>;
   readonly outgoing: Pick<Outgoing, "to" | "text">;
 }
 
@@ -100,9 +103,17 @@ export type FileContent =
 /** What can be answered: an item for the operator, or a message between repos. */
 export type Answerable = Item | Message;
 
+/** What is in the boxes of a question in several parts, by part. */
+export type PartTexts = Readonly<Record<number, string>>;
+
 export interface Work {
   /** What is typed in the item's box. */
   readonly text: string;
+  /**
+   * Of a question in several parts, what is in the box of each part not answered yet: what
+   * was typed, else the draft that the daemon keeps. Empty for anything else.
+   */
+  readonly parts: PartTexts;
   /** The last thing done with the item, until it is over. */
   readonly attempt: Attempt | null;
   /** What was typed before a chosen option took its place, while that is sent. */
@@ -155,11 +166,15 @@ export interface ClosedDraft {
   readonly phase: "sending" | "unsent";
 }
 
-/** What can be done with an item. */
-export type Act = "reply" | "read" | "putOff" | "takeBack";
+/**
+ * What can be done with an item. A question in several parts is answered by `submit`: the
+ * parts whose boxes are filled.
+ */
+export type Act = "reply" | "submit" | "read" | "putOff" | "takeBack";
 
 export type Request =
   | { readonly path: "/replies"; readonly body: ReplyRequest }
+  | { readonly path: "/answers"; readonly body: AnswersRequest }
   | { readonly path: "/read"; readonly body: ReadRequest }
   | { readonly path: "/later"; readonly body: LaterRequest }
   | { readonly path: "/messages"; readonly body: MessageRequest }
@@ -200,6 +215,13 @@ export type Action =
   /** The version of the page that the daemon serves. */
   | { readonly type: "page"; readonly version: string }
   | { readonly type: "draft"; readonly item: number; readonly text: string }
+  /** Types in the box of a part, or fills it with one of the answers the part offers. */
+  | {
+    readonly type: "draftPart";
+    readonly item: number;
+    readonly part: number;
+    readonly text: string;
+  }
   | { readonly type: "act"; readonly item: number; readonly act: Act }
   /** Answers with one of the answers the question offers, as if it were typed and sent. */
   | { readonly type: "choose"; readonly item: number; readonly text: string }
@@ -284,14 +306,18 @@ export type Effect =
   /** Shows the page in these colors, and keeps the choice in this browser. */
   | { readonly type: "theme"; readonly theme: Theme };
 
-const UNTOUCHED: Work = { text: "", attempt: null, typed: null };
+const UNTOUCHED: Work = { text: "", parts: {}, attempt: null, typed: null };
 
 const RECONNECT_MS = 3000;
 
 /** How long an accepted start, stop or work on an issue may take to show. */
 const SHOW_MS = 30_000;
 
-export const NO_DRAFTS: Drafts = { items: {}, outgoing: { to: "", text: "" } };
+export const NO_DRAFTS: Drafts = {
+  items: {},
+  parts: {},
+  outgoing: { to: "", text: "" },
+};
 
 /**
  * The start of the page of this version, with what was typed before a reload; it stays
@@ -299,15 +325,20 @@ export const NO_DRAFTS: Drafts = { items: {}, outgoing: { to: "", text: "" } };
  */
 export function initWith(
   version: string,
-  { items, outgoing }: Drafts,
+  { items, parts, outgoing }: Drafts,
   theme: Theme,
 ): Step<State, Effect> {
+  const ids = new Set([...Object.keys(items), ...Object.keys(parts)]);
   return {
     state: {
       view: null,
       connection: "connecting",
       work: Object.fromEntries(
-        Object.entries(items).map(([id, text]) => [id, { ...UNTOUCHED, text }]),
+        [...ids].map((id) => [id, {
+          ...UNTOUCHED,
+          text: items[Number(id)] ?? "",
+          parts: parts[Number(id)] ?? {},
+        }]),
       ),
       closed: [],
       outgoing: { ...outgoing, attempt: null },
@@ -342,6 +373,11 @@ export function draftsOf({ work, outgoing }: State): Drafts {
         return draft === "" ? [] : [[id, draft]];
       }),
     ),
+    parts: Object.fromEntries(
+      Object.entries(work).flatMap(([id, { parts }]) =>
+        Object.keys(parts).length === 0 ? [] : [[id, parts]]
+      ),
+    ),
     outgoing: {
       to: outgoing.to,
       text: outgoing.attempt?.phase === "failed" || outgoing.attempt === null
@@ -354,17 +390,29 @@ export function draftsOf({ work, outgoing }: State): Drafts {
 type Place = "waiting" | "later" | "messages" | "closed";
 
 interface ActRules {
-  /** Where the item is once the view shows the result. */
-  readonly lands: Place;
+  /**
+   * Where the item is once the view shows the result; null where no place shows it, as
+   * for answers to some of the parts.
+   */
+  readonly lands: Place | null;
   /** Null when there is nothing to send. */
-  readonly request: (item: number, text: string) => Request | null;
+  readonly request: (item: number, work: Work) => Request | null;
 }
 
 const ACTS: Readonly<Record<Act, ActRules>> = {
   reply: {
     lands: "closed",
-    request: (item, text) =>
+    request: (item, { text }) =>
       text.trim() === "" ? null : { path: "/replies", body: { item, text } },
+  },
+  submit: {
+    lands: null,
+    request: (item, work) => {
+      const parts = filled(work);
+      return parts.length === 0
+        ? null
+        : { path: "/answers", body: { item, parts } };
+    },
   },
   read: {
     lands: "closed",
@@ -397,7 +445,33 @@ export function requestFor(
   act: Act,
   work: Work,
 ): Request | null {
-  return isBusy(work) ? null : ACTS[act].request(item, work.text);
+  return isBusy(work) ? null : ACTS[act].request(item, work);
+}
+
+/** The parts whose boxes are filled, in order. */
+function filled({ parts }: Work): AnswersRequest["parts"] {
+  return Object.entries(parts)
+    .filter(([, text]) => text.trim() !== "")
+    .map(([part, text]) => ({ part: Number(part), text }))
+    .sort((a, b) => a.part - b.part);
+}
+
+/** Whether the item is a question in several parts. */
+export function inParts(item: Answerable): item is Item {
+  return "parts" in item && item.parts.length > 1;
+}
+
+/**
+ * The boxes of the parts not answered yet, of a question in several parts: what was typed
+ * in them, else what the daemon keeps as a draft. Answered parts have none.
+ */
+function boxesOf(item: Answerable, { parts }: Work): PartTexts {
+  if (!inParts(item)) return {};
+  return Object.fromEntries(
+    item.parts.filter(({ answer }) => answer === null).map((
+      { part, draft },
+    ) => [part, parts[part] ?? draft ?? ""]),
+  );
 }
 
 /** The request for the outgoing message, or null when it can't be sent now. */
@@ -529,10 +603,13 @@ export function update(state: State, action: Action): Step<State, Effect> {
         view: action.view,
         connection: "live",
         work: Object.fromEntries(
-          openItems(action.view).map(({ id }) => [
-            id,
-            settled(workOn(state, id), placeOf(action.view, id)),
-          ]),
+          openItems(action.view).map((item) => {
+            const work = settled(
+              workOn(state, item.id),
+              placeOf(action.view, item.id),
+            );
+            return [item.id, { ...work, parts: boxesOf(item, work) }];
+          }),
         ),
         closed: [...state.closed, ...closedBy(state, action.view)],
         runs: runsIn(state, action.view),
@@ -548,6 +625,14 @@ export function update(state: State, action: Action): Step<State, Effect> {
       };
     case "draft":
       return still(withWork(state, action.item, { text: action.text }));
+    case "draftPart": {
+      const { item, part, text } = action;
+      const work = state.work[item];
+      if (!work || isBusy(work) || !(part in work.parts)) return still(state);
+      return still(
+        withWork(state, item, { parts: { ...work.parts, [part]: text } }),
+      );
+    }
     case "act": {
       const { item, act } = action;
       const work = state.work[item];

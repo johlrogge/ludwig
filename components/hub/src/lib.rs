@@ -25,7 +25,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
-use bus::{Answer, Ask, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
+use bus::{
+    Answer, Ask, Bus, Door, Fact, Filled, Incoming, MessageId, Refusal, RepoName, Sender, Speaker,
+};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use devices::{
     Code, DeviceId, DeviceName, Devices, OsRandom, PairError, Pairing, Random, Token, UnknownDevice,
@@ -655,6 +657,12 @@ impl Hub {
     /// The operator's reply, which closes the item.
     pub fn reply(&self, item: MessageId, text: String) -> Result<(), HubError> {
         self.settle(|bus, now| bus.reply(item, text, now))
+    }
+
+    /// The operator's answers to some parts of a question to him, which closes once every
+    /// part is answered.
+    pub fn answer(&self, item: MessageId, filled: Filled) -> Result<(), HubError> {
+        self.settle(|bus, now| bus.answer(item, filled, now))
     }
 
     /// The operator read a document, which closes it.
@@ -1370,7 +1378,8 @@ mod tests {
         let ended = session("session-d");
         let noon = "2026-12-21T11:00:00Z".parse().unwrap();
         log.append(&Bus::default().arrive(&ended, noon)).unwrap();
-        let logs = ["old", "new", "issues"].map(|log| format!("bus/tests/{log}.jsonl"));
+        let logs = ["old", "new", "issues", "parts"];
+        let logs = logs.map(|log| format!("bus/tests/{log}.jsonl"));
         for file in logs {
             // In the sample, Ludwig started the session of ludwig, and nobody that of mdma.
             let lines = read(&file);
@@ -1606,6 +1615,7 @@ mod tests {
                 to,
                 issue: None,
                 options,
+                parts,
             } if ["3", "7"].contains(&&*id.to_string()) => {
                 let offered = ["Yes", "Not yet"].map(str::to_owned).into();
                 let offered = bus::Options::new(offered).unwrap();
@@ -1616,6 +1626,7 @@ mod tests {
                     issue: Some("13".parse().unwrap()),
                     options: if to.is_none() { offered } else { options },
                     to,
+                    parts,
                 }
             }
             value => value,
