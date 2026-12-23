@@ -240,15 +240,24 @@ impl Kind {
         }
     }
 
-    /// The reply that closed a document. A question's answers are in its parts.
+    /// The reply that closed a document, or the answer to a question in one part. The
+    /// answers to a question in parts are by part.
     fn reply(&self) -> Option<&str> {
         match self {
             Self::Document {
                 state: State::Closed { reply, .. },
                 ..
             } => reply.as_deref(),
+            Self::Question { asked, .. } if !asked.parts().in_parts() => {
+                asked.given(PartNo::FIRST).map(|given| given.text.as_str())
+            }
             Self::Status | Self::Question { .. } | Self::Document { .. } => None,
         }
+    }
+
+    /// Whether it is a question in parts.
+    fn in_parts(&self) -> bool {
+        self.asked().is_some_and(|asked| asked.parts().in_parts())
     }
 
     /// What a question asks, and what was answered; anything else asks nothing.

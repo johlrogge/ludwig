@@ -29,6 +29,7 @@ export const question = (id: number): Item => ({
   text: `Question ${id}`,
   files: [],
   issue: null,
+  inParts: false,
   parts: [onePart()],
 });
 

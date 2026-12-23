@@ -96,6 +96,9 @@ pub struct OpenItem {
     pub proven: bool,
     /// An issue of the repo it is from.
     pub issue: Option<IssueNumber>,
+    /// Whether it is a question in parts, which the page answers in one form.
+    #[serde(rename = "inParts")]
+    pub in_parts: bool,
     /// What a question asks, part by part; nothing for a document.
     pub parts: Vec<PartView>,
 }
@@ -166,8 +169,11 @@ pub struct Session {
 pub struct HistoryEntry {
     #[serde(flatten)]
     pub item: Item,
-    /// A document's; a question's answers are in its parts.
+    /// A document's reply, or the answer to a question in one part.
     pub reply: Option<String>,
+    /// Whether it is a question in parts, whose answers are in `parts`.
+    #[serde(rename = "inParts")]
+    pub in_parts: bool,
     /// What a question asked and what was answered; nothing for anything else.
     pub parts: Vec<PartView>,
 }
@@ -234,6 +240,7 @@ where
                 item: item(*id, message, message.at),
                 proven: message.proven,
                 issue: message.issue,
+                in_parts: message.kind.in_parts(),
                 parts: parts(message),
             })
             .collect()
@@ -277,6 +284,7 @@ where
             HistoryEntry {
                 item: item(*id, message, at),
                 reply: message.kind.reply().map(str::to_owned),
+                in_parts: message.kind.in_parts(),
                 parts: parts(message),
             }
         })
@@ -414,6 +422,7 @@ mod tests {
                         "session": "ludwig",
                         "proven": false,
                         "issue": null,
+                        "inParts": false,
                         "parts": [
                             {
                                 "part": 1,
@@ -441,6 +450,7 @@ mod tests {
                         "session": "ludwig",
                         "proven": false,
                         "issue": null,
+                        "inParts": false,
                         "parts": [],
                         "at": "21 Dec 12:05",
                         "text": "",
@@ -461,6 +471,7 @@ mod tests {
                         "session": "mdma",
                         "proven": false,
                         "issue": null,
+                        "inParts": false,
                         "parts": [
                             {
                                 "part": 1,
@@ -512,6 +523,7 @@ mod tests {
                             }
                         ],
                         "reply": null,
+                        "inParts": false,
                         "parts": []
                     },
                     {
@@ -522,7 +534,8 @@ mod tests {
                         "at": "21 Dec 12:06",
                         "text": "Merge the page branch?",
                         "files": [],
-                        "reply": null,
+                        "reply": "Yes",
+                        "inParts": false,
                         "parts": [
                             {
                                 "part": 1,
@@ -543,6 +556,7 @@ mod tests {
                         "text": "Building the page",
                         "files": [],
                         "reply": null,
+                        "inParts": false,
                         "parts": []
                     }
                 ],
@@ -598,7 +612,7 @@ mod tests {
             (newest.item.id, newest.item.at.as_str()),
             (id, "21 Dec 12:09")
         );
-        assert_eq!(newest.reply, None, "a question's answer is in its part");
+        assert_eq!(newest.reply.as_deref(), Some("5839"));
         assert_eq!(newest.parts[0].answer.as_deref(), Some("5839"));
     }
 

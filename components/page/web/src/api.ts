@@ -325,6 +325,8 @@ export interface Item {
   readonly files: readonly FileLink[];
   /** An issue of the repo it comes from, or null. */
   readonly issue: number | null;
+  /** Whether it is a question in parts, answered in one form: each part in its box. */
+  readonly inParts: boolean;
   /**
    * What a question asks, in order: one part, without a text of its own, or from 2 to 8,
    * each with its text. Empty for a document.
@@ -636,10 +638,12 @@ export interface HistoryEntry {
   readonly text: string;
   readonly files: readonly FileLink[];
   /**
-   * A document's reply; null for a status, a question, and a document that was only
-   * marked as read.
+   * A document's reply, or the answer to a question that isn't in parts; null for a
+   * status, a question in parts, and a document that was only marked as read.
    */
   readonly reply: string | null;
+  /** Whether it is a question in parts, whose answers are in `parts`. */
+  readonly inParts: boolean;
   /** What a question asked, with every answer; empty for anything else. */
   readonly parts: readonly Part[];
 }

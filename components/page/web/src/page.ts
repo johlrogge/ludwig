@@ -1745,8 +1745,10 @@ function historyEntry(state: State, entry: HistoryEntry): View<Action> {
   );
 }
 
-function outcome({ kind, reply, parts }: HistoryEntry): View<Action> | null {
-  if (parts.length > 1) {
+function outcome(
+  { kind, reply, inParts, parts }: HistoryEntry,
+): View<Action> | null {
+  if (inParts) {
     return h(
       "ol",
       { class: "parts" },
@@ -1765,13 +1767,12 @@ function outcome({ kind, reply, parts }: HistoryEntry): View<Action> | null {
       ),
     );
   }
-  const answer = parts[0]?.answer ?? reply;
-  if (answer !== null && answer !== undefined) {
+  if (reply !== null) {
     return h(
       "div",
       { class: "quote" },
       h("p", { class: "reply-label" }, "You:"),
-      written(answer),
+      written(reply),
     );
   }
   return kind === "document" ? h("p", { class: "quote" }, "Read") : null;

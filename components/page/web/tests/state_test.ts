@@ -138,6 +138,7 @@ Deno.test("what was typed in parts outlasts a reload, and an answered part's goe
   const view = (answer: string | null) =>
     withItems([{
       ...question(11),
+      inParts: true,
       parts: [part(1, { answer }), part(2, { draft: "saved" })],
     }]);
   const typed: Action = { type: "draftPart", item: 11, part: 1, text: "Me" };
@@ -166,6 +167,7 @@ Deno.test("a newer draft from another device shows, unless something else is typ
     type: "view",
     view: withItems([{
       ...question(11),
+      inParts: true,
       parts: [part(1, { draft: one }), part(2, { draft: two })],
     }]),
   } as const);

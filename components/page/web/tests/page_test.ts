@@ -250,6 +250,7 @@ Deno.test("an answer the question offers is a button that answers with its text"
 /** A question in three parts, of which the second is answered and the third offers two. */
 const inThree = {
   ...question(3),
+  inParts: true,
   parts: [
     part(1),
     part(2, { answer: "**Me**", answeredAt: "21 Dec 12:05" }),
@@ -732,11 +733,7 @@ Deno.test("questions, messages and answers render their markdown", () => {
         m.reply === null ? m : { ...m, text, reply: { ...m.reply, text } }
       ),
       history: sample.history.map((entry) =>
-        entry.parts.length !== 1 ? entry : {
-          ...entry,
-          text,
-          parts: [{ ...entry.parts[0]!, answer: text }],
-        }
+        entry.reply === null ? entry : { ...entry, text, reply: text }
       ),
     }),
   );

@@ -505,7 +505,7 @@ export function isSaved({ parts, saved }: Work): boolean {
 
 /** Whether the item is a question in several parts. */
 export function inParts(item: Answerable): item is Item {
-  return "parts" in item && item.parts.length > 1;
+  return "inParts" in item && item.inParts;
 }
 
 /**
