@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
-use hub::DraftStore;
+use hub::{DraftStore, SetAside};
 use tempfile::NamedTempFile;
 
 /// One file, replaced whole in one step, readable only by the user.
@@ -42,12 +42,16 @@ impl DraftStore for DraftFile {
         File::open(self.dir())?.sync_all()
     }
 
-    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<String> {
+    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<SetAside> {
         let name = hub::unreadable_name("drafts.json", at);
         let aside = self.dir().join(&name);
         std::fs::rename(&self.0, &aside).map_err(|e| at_path(&self.0, e))?;
-        File::open(self.dir())?.sync_all()?;
-        Ok(aside.display().to_string())
+        // Moved: a directory that can't be synced only makes that less sure after a crash.
+        let synced = File::open(self.dir()).and_then(|dir| dir.sync_all());
+        Ok(SetAside {
+            name: aside.display().to_string(),
+            unsynced: synced.err(),
+        })
     }
 }
 
@@ -76,7 +80,8 @@ mod tests {
         let at = "2026-12-21T11:03:00Z".parse().unwrap();
         let aside = file.set_aside(at).unwrap();
         let expected = dir.path().join("drafts.json.unreadable-20261221T110300Z");
-        assert_eq!(aside, expected.display().to_string());
+        assert_eq!(aside.name, expected.display().to_string());
+        assert!(aside.unsynced.is_none());
         assert_eq!(std::fs::read(expected).unwrap(), b"{}");
         assert_eq!(file.read().unwrap(), None);
     }

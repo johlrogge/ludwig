@@ -299,6 +299,13 @@ async fn an_answer_to_parts_is_refused_with_its_reason() {
         assert_eq!(response.status(), status, "{body}");
         assert_eq!(error_of(response).await, error);
     }
+    let long = format!(r#"{{"item":2,"text":"{}"}}"#, "a".repeat(1001));
+    let response = send(&asked_in_parts(), post("/replies"), &long).await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        error_of(response).await,
+        "the answer to part 1 is longer than 1000 characters"
+    );
     let response = send(&hub, post("/replies"), r#"{"item":1,"text":"Me"}"#).await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(

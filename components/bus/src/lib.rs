@@ -612,7 +612,7 @@ impl Bus {
                 Message {
                     kind: Kind::Question { .. },
                     ..
-                } => return self.record_answer(item, Filled::one(text)?, now),
+                } => return self.answer(item, Filled::one(text)?, now),
                 message => &message.session,
             },
             Some(message) => match &message.from {
@@ -641,15 +641,7 @@ impl Bus {
         filled: Filled,
         now: DateTime<Utc>,
     ) -> Result<Vec<Fact>, Refusal> {
-        self.record_answer(item, filled.bounded()?, now)
-    }
-
-    fn record_answer(
-        &self,
-        item: MessageId,
-        filled: Filled,
-        now: DateTime<Utc>,
-    ) -> Result<Vec<Fact>, Refusal> {
+        let filled = filled.bounded()?;
         let (message, _) = self.open_item(item)?;
         let asked = message.kind.asked().ok_or(Refusal::NotAQuestion(item))?;
         let value = asked.answer(item, filled)?;

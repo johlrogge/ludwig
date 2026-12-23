@@ -20,10 +20,22 @@ pub enum DraftsError {
     Write(io::Error),
     /// The drafts that were there could neither be read nor set aside: a save would
     /// replace them.
-    #[error("drafts are not kept until the drafts that could not be read are moved away: {0}")]
+    #[error("drafts are not kept: {0}; {MOVE_AWAY}")]
     Stuck(String),
     #[error("the drafts would take more than {} KiB: submit or clear some first", LARGEST_DRAFTS / 1024)]
     TooLarge,
+}
+
+/// What the operator does about drafts that can neither be read nor set aside.
+const MOVE_AWAY: &str = "move drafts.json out of Ludwig's data directory and restart Ludwig";
+
+/// Drafts that could not be read, moved out of the way.
+#[derive(Debug)]
+pub struct SetAside {
+    /// The name they got.
+    pub name: String,
+    /// Why the move may not outlive a crash, if so: it is done all the same.
+    pub unsynced: Option<io::Error>,
 }
 
 /// The most bytes that all drafts together take.
@@ -36,8 +48,8 @@ pub trait DraftStore: Send {
     /// Replaces what was kept, in one step.
     fn write(&self, bytes: &[u8]) -> io::Result<()>;
     /// Moves what is kept out of the way, under a name that says it could not be read at
-    /// `at`. The name it got.
-    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<String>;
+    /// `at`. An error only if it wasn't moved.
+    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<SetAside>;
 }
 
 /// Kept in memory, for tests; clones share what they keep.
@@ -72,12 +84,15 @@ impl DraftStore for MemoryDrafts {
         Ok(())
     }
 
-    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<String> {
+    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<SetAside> {
         let mut kept = self.kept();
         let name = unreadable_name("drafts", at);
         let bytes = kept.bytes.take().unwrap_or_default();
         kept.aside.push((name.clone(), bytes));
-        Ok(name)
+        Ok(SetAside {
+            name,
+            unsynced: None,
+        })
     }
 }
 
@@ -115,17 +130,18 @@ impl Drafts {
             Err(why) => why,
         };
         let (stuck, problem) = match store.set_aside(now) {
-            Ok(name) => (
-                None,
-                format!(
-                    "the drafts could not be read, so Ludwig started without them; they are kept as {name}: {why}"
-                ),
-            ),
-            Err(e) => {
-                let stuck = format!("{why}; nor set aside: {e}");
+            Ok(SetAside { name, unsynced }) => {
+                let unsynced = unsynced.map_or(String::new(), |e| {
+                    format!("; the move may not outlive a crash: {e}")
+                });
                 let problem = format!(
-                    "the drafts could not be read, and Ludwig keeps none until they are moved away: {stuck}"
+                    "the drafts could not be read, so Ludwig started without them; they are kept as {name}: {why}{unsynced}"
                 );
+                (None, problem)
+            }
+            Err(e) => {
+                let stuck = format!("the drafts could not be read ({why}), nor set aside ({e})");
+                let problem = format!("{stuck}, so Ludwig keeps no drafts: {MOVE_AWAY}");
                 (Some(stuck), problem)
             }
         };
@@ -164,13 +180,18 @@ impl Drafts {
         Ok(Self(drafts))
     }
 
-    /// As they are kept; refused if that takes more than [`LARGEST_DRAFTS`].
-    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, DraftsError> {
-        let bytes = serde_json::to_vec(&self.0).expect("drafts are plain data");
-        if bytes.len() > LARGEST_DRAFTS {
+    /// As they are kept, in place of `before`; refused if they take more than
+    /// [`LARGEST_DRAFTS`] and more than `before`: what makes them smaller always goes.
+    pub(crate) fn to_bytes(&self, before: &Self) -> Result<Vec<u8>, DraftsError> {
+        let bytes = Self::bytes_of(self);
+        if bytes.len() > LARGEST_DRAFTS && bytes.len() > Self::bytes_of(before).len() {
             return Err(DraftsError::TooLarge);
         }
         Ok(bytes)
+    }
+
+    fn bytes_of(drafts: &Self) -> Vec<u8> {
+        serde_json::to_vec(&drafts.0).expect("drafts are plain data")
     }
 
     /// The draft of a part, if there is one.

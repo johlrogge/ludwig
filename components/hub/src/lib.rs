@@ -45,7 +45,9 @@ use calls::Calls;
 pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
 use decks::{Sources, presence};
 use drafts::Keeper;
-pub use drafts::{DraftStore, Drafts, DraftsError, LARGEST_DRAFTS, MemoryDrafts, unreadable_name};
+pub use drafts::{
+    DraftStore, Drafts, DraftsError, LARGEST_DRAFTS, MemoryDrafts, SetAside, unreadable_name,
+};
 use errands::Errands;
 pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
 pub use goal_tree::{
@@ -697,7 +699,7 @@ impl Hub {
         let (drafts, bytes) = {
             let owner = self.owner();
             let drafts = owner.drafts.with(&owner.bus, item, parts)?;
-            let bytes = drafts.to_bytes()?;
+            let bytes = drafts.to_bytes(&owner.drafts)?;
             (drafts, bytes)
         };
         keeper.store.write(&bytes).map_err(DraftsError::Write)?;

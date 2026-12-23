@@ -153,7 +153,7 @@ impl DraftStore for Full {
         Err(io::ErrorKind::StorageFull.into())
     }
 
-    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<String> {
+    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<SetAside> {
         Err(io::ErrorKind::StorageFull.into())
     }
 }
@@ -202,7 +202,7 @@ impl DraftStore for Unreadable {
         panic!("drafts that could not be set aside are never replaced");
     }
 
-    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<String> {
+    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<SetAside> {
         Err(io::ErrorKind::PermissionDenied.into())
     }
 }
@@ -212,7 +212,7 @@ fn drafts_that_can_neither_be_read_nor_set_aside_are_never_replaced() {
     let hub = asked(MemoryLog::default(), Unreadable);
     let problem = problem(&hub).unwrap();
     assert!(
-        problem.contains("Ludwig keeps none until they are moved away"),
+        problem.ends_with("so Ludwig keeps no drafts: move drafts.json out of Ludwig's data directory and restart Ludwig"),
         "{problem}"
     );
     let refused = hub.save_drafts("1".parse().unwrap(), vec![(part(1), "Me".into())]);
@@ -241,7 +241,7 @@ impl DraftStore for Watching {
         Ok(())
     }
 
-    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<String> {
+    fn set_aside(&self, _: DateTime<Utc>) -> io::Result<SetAside> {
         unreachable!()
     }
 }
@@ -307,4 +307,59 @@ fn drafts_and_answers_are_bounded() {
         refused.to_string(),
         "the drafts would take more than 256 KiB: submit or clear some first"
     );
+}
+
+/// Moves the drafts, but can't sync the directory.
+struct Unsynced(MemoryDrafts);
+
+impl DraftStore for Unsynced {
+    fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        self.0.read()
+    }
+
+    fn write(&self, bytes: &[u8]) -> io::Result<()> {
+        self.0.write(bytes)
+    }
+
+    fn set_aside(&self, at: DateTime<Utc>) -> io::Result<SetAside> {
+        let moved = self.0.set_aside(at)?;
+        Ok(SetAside {
+            unsynced: Some(io::ErrorKind::StorageFull.into()),
+            ..moved
+        })
+    }
+}
+
+#[test]
+fn drafts_that_were_moved_but_not_synced_are_set_aside_all_the_same() {
+    let store = MemoryDrafts::default();
+    store.write(b"nonsense").unwrap();
+    let hub = asked(MemoryLog::default(), Unsynced(store.clone()));
+    let problem = problem(&hub).unwrap();
+    assert!(problem.contains("started without them"), "{problem}");
+    assert!(
+        problem.contains("the move may not outlive a crash"),
+        "{problem}"
+    );
+    hub.save_drafts("1".parse().unwrap(), vec![(part(1), "Me".into())])
+        .unwrap();
+    assert_eq!(drafts_shown(&hub), [Some("Me".into()), None, None]);
+}
+
+#[test]
+fn a_save_that_makes_the_drafts_smaller_is_never_refused() {
+    let store = MemoryDrafts::default();
+    let huge = "a".repeat(140_000);
+    let kept = format!(r#"{{"1":{{"1":"{huge}","2":"{huge}","3":"{huge}"}}}}"#);
+    store.write(kept.as_bytes()).unwrap();
+    let hub = asked(MemoryLog::default(), store);
+    let item = "1".parse().unwrap();
+    hub.save_drafts(item, vec![(part(1), "short".into())])
+        .unwrap();
+    hub.save_drafts(item, vec![(part(1), "".into())]).unwrap();
+    let refused = hub.save_drafts(item, vec![(part(1), "a".repeat(1000))]);
+    assert!(matches!(
+        refused,
+        Err(HubError::Drafts(DraftsError::TooLarge))
+    ));
 }
