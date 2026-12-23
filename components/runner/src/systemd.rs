@@ -354,8 +354,8 @@ fn claude(conversation: Conversation, kickoff: bool, sandbox: &str) -> Vec<Strin
         }
     };
     let args = args.into_iter().map(str::to_owned);
-    let hooks = ["--settings".to_owned(), hooks()];
-    args.chain(hooks)
+    let settings = ["--settings".to_owned(), settings()];
+    args.chain(settings)
         .chain([format!("{prompt} {sandbox}")])
         .collect()
 }
@@ -381,7 +381,10 @@ const HOOK: &str = r#"out=$(ludwig hook) && [ -n "$out" ] && printf '%s\n' "$out
 
 /// Claude Code's settings on the command line, with nothing but the hooks, which come on
 /// top of the repo's own: no file of the repo or of the sandbox's home changes.
-fn hooks() -> String {
+/// What Ludwig sets for every session: the hooks that report, and no attribution, since no
+/// repo's commits or pull requests name Claude (Joakim, message 653). A session's home is its
+/// own, so the operator's own settings don't reach it.
+fn settings() -> String {
     let hook = serde_json::json!([{
         "hooks": [{"type": "command", "command": HOOK, "timeout": 5}]
     }]);
@@ -389,7 +392,8 @@ fn hooks() -> String {
         .iter()
         .map(|event| ((*event).to_owned(), hook.clone()))
         .collect();
-    serde_json::json!({ "hooks": hooks }).to_string()
+    let attribution = serde_json::json!({ "commit": "", "pr": "" });
+    serde_json::json!({ "hooks": hooks, "attribution": attribution }).to_string()
 }
 
 /// What ran in the background ended with the session before this one.
@@ -544,15 +548,22 @@ mod tests {
     }
 
     #[test]
-    fn a_session_gets_only_hooks_that_report_and_no_other_settings() {
+    fn a_session_gets_only_hooks_that_report_and_no_attribution() {
         for conversation in [Conversation::New, Conversation::Latest] {
             let args = claude(conversation, false, "In a box.");
             let at = args.iter().position(|arg| arg == "--settings").unwrap();
-            assert_eq!(args[at + 1], hooks());
+            assert_eq!(args[at + 1], settings());
         }
-        let settings: serde_json::Value = serde_json::from_str(&hooks()).unwrap();
+        let settings: serde_json::Value = serde_json::from_str(&settings()).unwrap();
         let settings = settings.as_object().unwrap();
-        assert_eq!(settings.keys().collect::<Vec<_>>(), ["hooks"]);
+        assert_eq!(
+            settings.keys().collect::<Vec<_>>(),
+            ["attribution", "hooks"]
+        );
+        assert_eq!(
+            settings["attribution"],
+            serde_json::json!({ "commit": "", "pr": "" })
+        );
         let events = settings["hooks"].as_object().unwrap();
         let mut expected = HOOKED.to_vec();
         expected.sort_unstable();
