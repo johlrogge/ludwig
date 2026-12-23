@@ -667,6 +667,20 @@ li {
   font-weight: 600;
 }
 
+/* What the repo does now: the first thing to read under its name. */
+.state {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.now-waiting {
+  color: var(--ask-ink);
+}
+
+.state:is(.now-idle, .now-notRunning, .now-unknown) {
+  font-weight: 400;
+}
+
 .deck > :is(.empty, .error) {
   margin-top: 0;
   font-size: 0.8125rem;

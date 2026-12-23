@@ -17,6 +17,7 @@ import type {
   Message,
   MessageReply,
   Need,
+  RepoNow,
   Run,
   RunCard,
   RunLine,
@@ -198,7 +199,7 @@ function overview(state: State, { decks }: Data): View<Action>[] {
 
 /** Ids come from the position: a repo's name may have spaces, which split a reference. */
 function deckOf(state: State, deck: Deck, position: number): View<Action> {
-  const { repo, color, forYou, untaken, blocked, doing, ssh, runs } = deck;
+  const { repo, color, now, forYou, untaken, blocked, doing, ssh, runs } = deck;
   const id = `deck-${position}`;
   return h(
     "section",
@@ -215,6 +216,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
         blocked.proven,
       ),
       h("p", { id, class: "repo named" }, repo),
+      stateLine(now),
       h("p", { class: "heard" }, headline(deck)),
       doing === null ? null : nowLine(doing),
       ssh.length === 0
@@ -249,6 +251,29 @@ function blockedLine(
     proven ? null : h("span", { class: "claimed" }, " (not verified)"),
     `${about}: ${reason}`,
   );
+}
+
+/** What the repo does now, and since when; what it waits for is text, never markup. */
+function stateLine(now: RepoNow): View<Action> {
+  const line = (text: string) =>
+    h("p", { class: `state now-${now.state}` }, text);
+  switch (now.state) {
+    case "waiting":
+      return line(`waiting for you: ${now.for}`);
+    case "working": {
+      const agents = now.agents === 1 ? "1 agent" : `${now.agents} agents`;
+      const what = now.agents === 0
+        ? "working"
+        : `working: ${agents} in the background`;
+      return line(`${what} · ${now.minutes} min`);
+    }
+    case "idle":
+      return line(`idle since ${now.since}`);
+    case "notRunning":
+      return line("not running");
+    case "unknown":
+      return line(`not known what it does, since ${now.since}`);
+  }
 }
 
 /** What a session does now; its text, never markup. */

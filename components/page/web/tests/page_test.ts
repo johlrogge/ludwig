@@ -1018,6 +1018,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
       lines: [
         "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
         "ludwig",
+        "waiting for you: an answer to question 3",
         "Waits for an answer. Last heard from 21 Dec 12:12",
         "now: Writing the probe (0m ago)",
         "Waiting for you: 2",
@@ -1038,6 +1039,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
     {
       lines: [
         "utsikt",
+        "idle since 12:03",
         "Listens for messages. Never heard from",
         "Messages not taken yet: 1",
         "1 next",
@@ -1049,6 +1051,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
     {
       lines: [
         "mdma",
+        "waiting for you: permission prompt",
         "A session runs. Last heard from 21 Dec 12:09",
         "Reaches by SSH: admin@mdma-stage2.local",
         "No issues: no issues directory",
@@ -1058,6 +1061,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
     {
       lines: [
         "beacon",
+        "not running",
         "No session runs. Never heard from",
         "Messages not taken yet: 1",
         "goals 0/1 done · on: unknown goal spec::Gone",
@@ -1075,6 +1079,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
     {
       lines: [
         "kiosk",
+        "not known what it does, since 12:03",
         "Not known whether a session runs. Never heard from",
         "Its goals can't be read: tests/spec.goals: line 1: not a header of mikado-test goals",
         "Its issues can't be read: issues/0007-screen.md: missing the title",
@@ -1564,7 +1569,7 @@ Deno.test("a deck says when its issues aren't read yet, or none are open", () =>
 
 Deno.test("a deck asking for an answer says so even while it listens", () => {
   const headline = (change: Partial<Deck>) =>
-    decks(open(arrived(withDeck(change))).root)[0]!.lines[1];
+    decks(open(arrived(withDeck(change))).root)[0]!.lines[2];
   assert.equal(
     headline({ session: "runs", listening: true, asking: [4] }),
     "Waits for an answer. Never heard from",
@@ -1592,6 +1597,36 @@ Deno.test("what a session does is a line of text, marked if only it says so", ()
     0,
   ]);
   assert.equal(line(null), undefined);
+});
+
+Deno.test("a deck says first what its repo does now, and since when", () => {
+  const line = (now: Deck["now"]) => {
+    const { root } = open(arrived(withDeck({ blocked: null, now })));
+    const deck = section(root, "overview").all("section")[0]!;
+    return texts(linesIn(deck))[1];
+  };
+  assert.equal(
+    line({ state: "working", minutes: 12, agents: 0 }),
+    "working · 12 min",
+  );
+  assert.equal(
+    line({ state: "working", minutes: 3, agents: 2 }),
+    "working: 2 agents in the background · 3 min",
+  );
+  assert.equal(
+    line({ state: "working", minutes: 0, agents: 1 }),
+    "working: 1 agent in the background · 0 min",
+  );
+  assert.equal(
+    line({ state: "waiting", for: "Allow <b>Bash</b>?" }),
+    "waiting for you: Allow <b>Bash</b>?",
+  );
+  assert.equal(line({ state: "idle", since: "19:04" }), "idle since 19:04");
+  assert.equal(line({ state: "notRunning" }), "not running");
+  assert.equal(
+    line({ state: "unknown", since: "18:30" }),
+    "not known what it does, since 18:30",
+  );
 });
 
 Deno.test("without decks there is no overview", () => {
