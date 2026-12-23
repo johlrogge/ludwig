@@ -72,6 +72,8 @@ struct Told {
     at: DateTime<Utc>,
     /// The ids of its subagents that began and haven't ended.
     agents: BTreeSet<String>,
+    /// When the latest report of any kind came.
+    heard: DateTime<Utc>,
     /// The highest sequence that came.
     sequence: u64,
     /// The last time that reports didn't come.
@@ -102,6 +104,10 @@ impl Gap {
 
 /// The most subagents counted for one session: more is a session that misbehaves.
 const MOST_AGENTS: usize = 64;
+
+/// After how long without a report from its session, while its run is not busy, a subagent
+/// that is counted is taken to have ended: its end may have been lost.
+pub const AGENTS_UNHEARD: TimeDelta = TimeDelta::minutes(30);
 
 impl Told {
     fn activity(&self) -> Activity {
@@ -239,8 +245,19 @@ impl Activities {
             reported,
             at: since,
             agents,
+            heard: at,
         };
         self.told.insert(key, told);
+    }
+
+    /// Forget the subagents of each session that wasn't heard from for [`AGENTS_UNHEARD`]
+    /// before `now`, unless its repo's run is busy.
+    pub fn forget_lost_agents(&mut self, runs: &Runs, now: DateTime<Utc>) {
+        let lost = self
+            .told
+            .iter_mut()
+            .filter(|((repo, _), told)| now - told.heard > AGENTS_UNHEARD && !runs.busy(repo, now));
+        lost.for_each(|(_, told)| told.agents.clear());
     }
 
     /// The reports of a run that ended are gone for good.

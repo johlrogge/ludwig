@@ -635,3 +635,41 @@ fn processor_time_says_it_works_but_never_that_it_is_idle() {
     utsikt.used(2_100);
     assert_eq!(utsikt.now(), works(1, 0), "thinking uses none");
 }
+
+#[test]
+fn a_subagent_whose_end_was_lost_is_forgotten_after_half_an_hour_unheard_and_idle() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.used(0);
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    utsikt.told(&a, agent("x", true));
+    utsikt.tick(20 * 60);
+    utsikt.used(0);
+    assert_eq!(utsikt.now(), works(20, 1));
+    utsikt.told(&a, agent("x", true));
+    utsikt.tick(29 * 60);
+    utsikt.used(0);
+    assert_eq!(
+        utsikt.now(),
+        works(49, 1),
+        "a report of it came 29 minutes ago"
+    );
+    let mut cpu = 0;
+    for _ in 0..6 {
+        utsikt.tick(20);
+        cpu += 5_000;
+        utsikt.used(cpu);
+    }
+    assert_eq!(
+        utsikt.now(),
+        works(51, 1),
+        "unheard for 31 minutes, but its run is busy"
+    );
+    utsikt.tick(31);
+    utsikt.used(cpu);
+    assert_eq!(utsikt.now(), idle("14:51"), "and now not busy");
+    utsikt.told(&a, agent("x", false));
+    utsikt.told(&a, agent("y", true));
+    assert_eq!(utsikt.now(), works(0, 1), "a new one counts");
+}

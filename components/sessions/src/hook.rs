@@ -1,7 +1,8 @@
 //! What Claude Code tells a hook, on its stdin, as [`Reported`]. Claude Code 2.1.353
 //! gives every hook `session_id`, `cwd` and `hook_event_name`; a notification also has
-//! `notification_type` and `message`; SubagentStart and SubagentStop have `agent_id`. What
-//! isn't known here tells nothing.
+//! `notification_type` and `message`; SubagentStart and SubagentStop have `agent_id`, and so
+//! may a tool's result inside a subagent, which then tells that the subagent still runs.
+//! What isn't known here tells nothing.
 
 use std::path::PathBuf;
 
@@ -40,6 +41,10 @@ pub fn read(stdin: &str) -> Option<Heard> {
     let input: Input = serde_json::from_str(stdin).ok()?;
     let reported = match input.hook_event_name.as_str() {
         "SessionStart" => Reported::Started,
+        "PostToolUse" if input.agent_id.is_some() => Reported::Agent {
+            id: input.agent_id.filter(|id| !id.trim().is_empty())?,
+            runs: true,
+        },
         "UserPromptSubmit" | "PostToolUse" => Reported::Doing(Doing::Working),
         "Notification" => Reported::Doing(match input.notification_type.as_deref()? {
             "permission_prompt" | "elicitation_dialog" => Doing::Waiting {
@@ -144,6 +149,15 @@ mod tests {
                 doing(Doing::Idle),
             ),
             ("Stop", r#", "stop_hook_active": false"#, doing(Doing::Idle)),
+            (
+                "PostToolUse",
+                r#", "tool_name": "Bash", "tool_input": {"command": "just test"},
+                   "agent_id": "a1f3", "agent_type": "minion""#,
+                Some(Reported::Agent {
+                    id: "a1f3".into(),
+                    runs: true,
+                }),
+            ),
             (
                 "SubagentStart",
                 r#", "agent_id": "a1f3", "agent_type": "minion""#,

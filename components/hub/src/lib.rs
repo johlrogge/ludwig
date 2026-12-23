@@ -865,6 +865,8 @@ impl Owner {
 
     /// What each repo with a deck does now, folded into what it did before.
     fn fold_now(&mut self) {
+        let now = (self.now)();
+        self.activities.forget_lost_agents(&self.runs, now);
         let mut nows = std::mem::take(&mut self.nows);
         let sources = self.sources();
         nows.fold(&sources, decks::repos(&sources));
