@@ -685,8 +685,10 @@ function stageNote(stage: Stage): View<Action> | null {
         { class: "doubt" },
         stage.session === "none"
           ? "Marked as being worked on, but no session runs"
-          : stage.session === "unknown"
+          : stage.session === "unknown" && !stage.stale
           ? "Marked as being worked on; not known whether a session runs"
+          : stage.session === "unknown"
+          ? "Stale: marked as being worked on, but no session says it works on it; not known whether a session runs"
           : "Stale: marked as being worked on, but no session says it works on it",
       );
     case "handed":

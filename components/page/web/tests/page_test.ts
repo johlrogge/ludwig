@@ -1521,6 +1521,11 @@ Deno.test("a card worked on where nothing runs, nobody knows, or nobody says so,
     "Marked as being worked on; not known whether a session runs",
     WAITS,
   ]);
+  assert.deepEqual(notes("unknown", true), [
+    "#3 Show the battery",
+    "Stale: marked as being worked on, but no session says it works on it; not known whether a session runs",
+    WAITS,
+  ]);
 });
 
 Deno.test("a card opens to show its text as markdown, and stays open", () => {
