@@ -14,27 +14,27 @@ fn start() -> DateTime<Utc> {
     "2026-12-21T11:03:00Z".parse().unwrap()
 }
 
-fn name(name: &str) -> RepoName {
+pub(super) fn name(name: &str) -> RepoName {
     name.parse().unwrap()
 }
 
-fn number(n: &str) -> IssueNumber {
+pub(super) fn number(n: &str) -> IssueNumber {
     n.parse().unwrap()
 }
 
 /// A hub that manages ludwig, whose issues are #10 (open), #11 (doing) and #12 (done).
-struct Overview {
-    hub: Hub,
-    units: MemoryUnits,
+pub(super) struct Overview {
+    pub(super) hub: Hub,
+    pub(super) units: MemoryUnits,
     sessions: MemorySessions,
     issues: MemoryFiles,
     goals: goals::MemoryFiles,
-    log: MemoryLog,
+    pub(super) log: MemoryLog,
     clock: Arc<Mutex<DateTime<Utc>>>,
 }
 
 impl Overview {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self::listing(&["ludwig"])
     }
 
@@ -94,12 +94,12 @@ impl Overview {
         }
     }
 
-    fn tick(&self, seconds: i64) {
+    pub(super) fn tick(&self, seconds: i64) {
         *self.clock.lock().unwrap() += TimeDelta::seconds(seconds);
     }
 
     /// Claude Code lists these sessions, of ludwig unless they say otherwise.
-    fn listed(&self, sessions: &[(&str, &str, Option<Doing>)]) {
+    pub(super) fn listed(&self, sessions: &[(&str, &str, Option<Doing>)]) {
         let sessions = sessions
             .iter()
             .map(|(id, repo, doing)| ::sessions::Session {
@@ -115,12 +115,12 @@ impl Overview {
         self.hub.refresh_sessions();
     }
 
-    fn deck(&self) -> Deck {
+    pub(super) fn deck(&self) -> Deck {
         let view = self.hub.subscribe().unwrap().borrow().clone();
         view.decks[0].clone()
     }
 
-    fn cards(&self) -> Vec<Card> {
+    pub(super) fn cards(&self) -> Vec<Card> {
         self.cards_of("ludwig")
     }
 
@@ -133,18 +133,18 @@ impl Overview {
         }
     }
 
-    fn stage(&self, n: &str) -> Stage {
+    pub(super) fn stage(&self, n: &str) -> Stage {
         self.card("ludwig", n).stage
     }
 
-    fn card(&self, repo: &str, n: &str) -> Card {
+    pub(super) fn card(&self, repo: &str, n: &str) -> Card {
         let cards = self.cards_of(repo).into_iter();
         let card = cards.into_iter().find(|card| card.number == number(n));
         card.unwrap()
     }
 
     /// The repo's issues are these, as `(file name, status, needs, title)`, and were looked at.
-    fn put(&self, repo: &str, issues: &[(&str, &str, &str, &str)]) {
+    pub(super) fn put(&self, repo: &str, issues: &[(&str, &str, &str, &str)]) {
         let texts: Vec<_> = issues
             .iter()
             .map(|(file, status, needs, title)| {
@@ -165,7 +165,7 @@ impl Overview {
     }
 
     /// A session of ludwig, through its own door.
-    fn door(&self, id: &str) -> Speaker {
+    pub(super) fn door(&self, id: &str) -> Speaker {
         let claim = Sender {
             id: id.parse().unwrap(),
             dir: "/projects/ludwig".into(),
@@ -183,8 +183,12 @@ impl Overview {
     }
 }
 
+/// Marked as doing, and named by no session.
 fn doing(session: Presence) -> Stage {
-    Stage::Doing { session }
+    Stage::Doing {
+        session,
+        stale: true,
+    }
 }
 
 #[test]

@@ -107,6 +107,12 @@ mod tests {
                 .parse(cli! { doing --session a "Writing the guide" })
                 .is_ok()
         );
+        assert!(app().parse(cli! { doing --session a --issue 47 }).is_ok());
+        assert!(
+            app()
+                .parse(cli! { doing --session a --issue "#47" --agent minion "Testing" })
+                .is_ok()
+        );
         assert!(app().parse(cli! { issues --all }).is_ok());
         assert!(app().parse(cli! { serve --port 6000 }).is_ok());
         assert!(app().parse(cli! { answer --session a 3 --no-wait }).is_ok());

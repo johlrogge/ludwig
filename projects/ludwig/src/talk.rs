@@ -123,15 +123,60 @@ pub fn say(
     Ok(())
 }
 
-/// Say what this session does now, so that the operator sees it on the page
+/// What the session does, as one argument; it may be left out with --issue
+#[derive(Debug, Clone, Arg)]
+#[arg(positional = "TEXT")]
+pub struct DoingText(pub Option<String>);
+
+/// The local issue of this repo that it works on, such as 13 or #13
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "issue", metavar = "N")]
+pub struct OnIssue(pub Option<IssueNumber>);
+
+/// The subagent that works on the --issue, by an id of its own, such as its name
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "agent", metavar = "ID")]
+pub struct Agent(pub Option<String>);
+
+/// Say what this session does now, or which issue it works on, so that the operator sees
+/// it on the page
 ///
-/// One line of at most 200 characters, without control or format characters. Its repo's
-/// deck shows "now: …" with its age, until this session says a status with `ludwig say`,
-/// is blocked, goes idle, or ends. Never stored: it is gone when Ludwig restarts.
+/// TEXT is one line of at most 200 characters, without control or format characters. Its
+/// repo's deck shows "now: …" with its age, until this session says a status with
+/// `ludwig say`, is blocked, goes idle, or ends.
+///
+/// With `--issue N`, the deck shows "#N" and its title next to whether the repo works,
+/// until this session names another issue, the issue is done in the repo's issues, or the
+/// session ends; idle doesn't end it. With `--agent ID` it is the subagent ID that works on
+/// it, next to the session and its other subagents. An issue that the repo's issues don't
+/// have, or have done, is refused. Never stored: all of it is gone when Ludwig restarts.
 #[command]
-pub fn doing(session: Session, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    let text = hub::check_doing(&text.0)?;
-    Ok(client(ctx)?.doing(sender(session)?, text)?)
+pub fn doing(
+    session: Session,
+    on: OnIssue,
+    agent: Agent,
+    text: DoingText,
+    ctx: &Ctx,
+) -> Result<(), Box<dyn Error>> {
+    let text = text.0.as_deref().map(hub::check_doing).transpose()?;
+    if let Some(agent) = &agent.0 {
+        if on.0.is_none() {
+            return Err("--agent names who works on the --issue, so it needs one".into());
+        }
+        hub::check_agent_id(agent)?;
+    }
+    // One request with --issue, so that a refused text leaves no issue named, nor the
+    // other way round.
+    match (on.0, text) {
+        (Some(issue), text) => client(ctx)?.on_issue(sender(session)?, issue, agent.0, text)?,
+        (None, Some(text)) => client(ctx)?.doing(sender(session)?, text)?,
+        (None, None) => {
+            return Err(
+                "say what this session does, or which issue it works on with --issue".into(),
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Why the session can't go on, as one argument
@@ -1039,16 +1084,31 @@ mod tests {
             issues_dir: PathBuf::new(),
             paths: crate::paths::Paths::from_env(|_| None),
         };
-        let doing = |text: &str| {
+        let saying = |text: Option<&str>, issue: Option<&str>, agent: Option<&str>| {
             let session = Session("a".parse().unwrap());
-            doing(session, Text(text.into()), &ctx)
+            let on = OnIssue(issue.map(|n| n.parse().unwrap()));
+            let agent = Agent(agent.map(str::to_owned));
+            let text = DoingText(text.map(str::to_owned));
+            doing(session, on, agent, text, &ctx)
                 .unwrap_err()
                 .to_string()
         };
+        let doing = |text: &str| saying(Some(text), None, None);
         assert_eq!(doing(" "), "the text is empty");
         assert!(doing(&"a".repeat(201)).contains("longer than 200"));
         assert!(doing("a\nb").contains("one line"));
         assert!(!doing("Writing the guide").contains("text"));
+        let nothing = saying(None, None, None);
+        assert!(nothing.contains("with --issue"), "{nothing}");
+        let alone = saying(None, None, Some("minion"));
+        assert!(alone.contains("needs one"), "{alone}");
+        let bad = saying(None, Some("47"), Some("a b"));
+        assert!(bad.contains("subagent's id"), "{bad}");
+        let issue = saying(None, Some("47"), Some("minion"));
+        assert!(
+            !issue.contains("--issue") && !issue.contains("id"),
+            "{issue}"
+        );
     }
 
     #[test]

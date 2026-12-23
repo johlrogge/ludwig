@@ -46,6 +46,11 @@ pub struct Deck {
     /// What a session of it said it does now, the latest if several did; until that session
     /// says a status, is blocked, or ends.
     pub doing: Option<NowDoing>,
+    /// The issues that its sessions and their subagents said they work on, the latest
+    /// first, then those marked as doing that none names; at most [`MOST_ON_ISSUES`].
+    pub on_issues: Vec<OnIssue>,
+    /// How many more there are than those.
+    pub more_on_issues: usize,
     /// The hosts that its session may reach by SSH, as `user@name`. Never the key.
     pub ssh: Vec<String>,
     /// Its newest runs of commands with a secret, newest first.
@@ -74,6 +79,23 @@ pub struct NowDoing {
     pub minutes: i64,
     /// Whether it is proven that a session of the repo said it.
     pub proven: bool,
+}
+
+/// The most issues that a deck shows in its header.
+pub const MOST_ON_ISSUES: usize = 4;
+
+/// An issue that is worked on, or marked so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OnIssue {
+    pub number: IssueNumber,
+    /// From its card; `None` while the repo's issues can't be read.
+    pub title: Option<String>,
+    /// Who works on it, when more than one session or subagent of the repo names an issue:
+    /// "session " and the start of its id, or "agent " and the subagent's id.
+    pub by: Vec<String>,
+    /// Marked as doing in the repo's issues, while no session or subagent names it.
+    pub stale: bool,
 }
 
 /// Whether a session of a repo runs.
@@ -130,8 +152,9 @@ pub struct Card {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Stage {
-    /// Marked as being worked on.
-    Doing { session: Presence },
+    /// Marked as being worked on; stale while no session or subagent of the repo says it
+    /// works on it.
+    Doing { session: Presence, stale: bool },
     /// Handed to the repo in this message, which has no reply yet.
     Handed { message: MessageId, taken: bool },
     /// Open, and all it waits for is done.
@@ -180,20 +203,54 @@ impl Sources<'_> {
     /// Whether a session goes on with what it said it does: not once Claude Code shows it
     /// idle at a look that began after it said it, or ended, or its run ended after it said
     /// it; and not after [`UNHEARD`] without a word from it, unless it is proven.
-    pub fn goes_on(&self, (repo, id): &progress::Key, said: &progress::Said) -> bool {
-        let activity = self.activities.activity(id, self.bus, self.runs);
+    pub fn goes_on(&self, key: &progress::Key, said: &progress::Said) -> bool {
         let idle = self
             .activities
-            .idle_since(id, self.bus, self.runs)
+            .idle_since(&key.1, self.bus, self.runs)
             .is_some_and(|at| at > said.at);
+        !idle && self.lives(key, said.at, said.proven)
+    }
+
+    /// Whether a session or subagent still works on the issue it named: not once the repo's
+    /// issues, as last read, have it done or don't have it, nor once the session ended or
+    /// its run did, nor after [`UNHEARD`] without a word from it unless it is proven. Idle
+    /// is no end.
+    pub fn still_on(&self, (key, _): &progress::Who, named: &progress::Named) -> bool {
+        let open = match self.shelves.of(&key.0) {
+            Some(Some(Shelf::Read(issues))) => issues
+                .iter()
+                .any(|issue| issue.number == named.issue && issue.status != Status::Done),
+            _ => true,
+        };
+        open && self.lives(key, named.at, named.proven)
+    }
+
+    /// Whether the session that said something `at` this time is still there.
+    fn lives(&self, (repo, id): &progress::Key, at: DateTime<Utc>, proven: bool) -> bool {
+        let activity = self.activities.activity(id, self.bus, self.runs);
         let heard = [
-            Some(said.at),
+            Some(at),
             self.bus.last_seen(id),
             self.progress.polled(&(repo.clone(), id.clone())),
         ];
-        let heard = heard.into_iter().flatten().max().unwrap_or(said.at);
-        let unheard = !said.proven && self.now - heard > UNHEARD;
-        activity != Activity::Ended && !idle && !unheard && !self.runs.ended_after(repo, said.at)
+        let heard = heard.into_iter().flatten().max().unwrap_or(at);
+        let unheard = !proven && self.now - heard > UNHEARD;
+        activity != Activity::Ended && !unheard && !self.runs.ended_after(repo, at)
+    }
+
+    /// Who of the repo works on which issue, as the issue numbers and labels of who.
+    fn named_of(&self, repo: &RepoName) -> Vec<(IssueNumber, DateTime<Utc>, String)> {
+        let naming = self.progress.naming(repo);
+        let naming = naming.filter(|(who, named)| self.still_on(who, named));
+        let label = |((_, session), agent): &progress::Who| match agent {
+            Some(agent) => format!("agent {agent}"),
+            None => {
+                let id = String::from(session.clone());
+                format!("session {}", id.chars().take(8).collect::<String>())
+            }
+        };
+        let named = naming.map(|(who, named)| (named.issue, named.at, label(who)));
+        named.collect()
     }
 
     /// What a session of the repo does now.
@@ -239,6 +296,8 @@ where
     let asking = calls.asking(repo, *now).into_iter();
     let block = sources.block_of(repo);
     let shelf = sources.shelves.of(repo);
+    let named = sources.named_of(repo);
+    let stale = |number: IssueNumber| !named.iter().any(|(named, ..)| *named == number);
     let goals = match sources.shelves.goals_of(repo) {
         None => Goals::None {
             why: "not on the list".into(),
@@ -260,12 +319,17 @@ where
         Some(Some(Shelf::Read(issues))) => {
             let mut cards: Vec<_> = issues
                 .iter()
-                .filter_map(|issue| card(repo, issue, graph, &threads, session, block))
+                .filter_map(|issue| {
+                    let stale = stale(issue.number);
+                    card(repo, issue, graph, &threads, (session, stale), block)
+                })
                 .collect();
             cards.sort_by_key(|card| (card.stage.rank(), card.number));
             Issues::Read { cards }
         }
     };
+    let on_issues = on_issues(shelf, &named, stale);
+    let more_on_issues = on_issues.len().saturating_sub(MOST_ON_ISSUES);
     Deck {
         repo: repo.clone(),
         color: sources.runs.colors.get(repo).copied(),
@@ -280,6 +344,8 @@ where
         for_you: threads.for_you,
         untaken: threads.untaken,
         doing: sources.doing_of(repo),
+        on_issues: on_issues.into_iter().take(MOST_ON_ISSUES).collect(),
+        more_on_issues,
         ssh: ssh_hosts(sources, repo),
         runs: sources.errands.recent(repo, zone, *now),
         blocked: block.map(|block| Blocked {
@@ -291,6 +357,57 @@ where
         issues,
         goals,
     }
+}
+
+/// One per distinct issue that is named, the latest named first, with who when more than
+/// one names an issue; then those marked as doing that nobody names, by number.
+fn on_issues(
+    shelf: Option<Option<&Shelf>>,
+    named: &[(IssueNumber, DateTime<Utc>, String)],
+    stale: impl Fn(IssueNumber) -> bool,
+) -> Vec<OnIssue> {
+    let issues = match shelf {
+        Some(Some(Shelf::Read(issues))) => issues.as_slice(),
+        _ => &[],
+    };
+    let title = |number| {
+        let issue = issues.iter().find(|issue| issue.number == number);
+        issue.map(|issue| issue.title.clone())
+    };
+    let mut latest: Vec<_> = named.iter().collect();
+    latest.sort_by_key(|(number, at, _)| (std::cmp::Reverse(*at), *number));
+    let mut numbers: Vec<IssueNumber> = Vec::new();
+    for (number, ..) in &latest {
+        if !numbers.contains(number) {
+            numbers.push(*number);
+        }
+    }
+    let several = named.len() >= 2;
+    let by = |number| {
+        let of = latest.iter().filter(|(of, ..)| *of == number);
+        of.filter(|_| several)
+            .map(|(.., who)| who.clone())
+            .collect()
+    };
+    let mut shown: Vec<OnIssue> = numbers
+        .into_iter()
+        .map(|number| OnIssue {
+            number,
+            title: title(number),
+            by: by(number),
+            stale: false,
+        })
+        .collect();
+    let doing = issues.iter().filter(|issue| issue.status == Status::Doing);
+    let stale = doing.filter(|issue| stale(issue.number));
+    let stale = stale.map(|issue| OnIssue {
+        number: issue.number,
+        title: Some(issue.title.clone()),
+        by: Vec::new(),
+        stale: true,
+    });
+    shown.extend(stale);
+    shown
 }
 
 /// As the operator's list has them now.
@@ -308,7 +425,7 @@ fn card(
     issue: &Issue,
     graph: &Graph,
     threads: &bus::Threads,
-    session: Presence,
+    (session, stale): (Presence, bool),
     block: Option<&bus::Block>,
 ) -> Option<Card> {
     let thread = threads
@@ -318,7 +435,7 @@ fn card(
         .unwrap_or_default();
     let stage = match (issue.status, thread.asked) {
         (Status::Done, _) => return None,
-        (Status::Doing, _) => Stage::Doing { session },
+        (Status::Doing, _) => Stage::Doing { session, stale },
         (Status::Open, Some((message, taken))) => Stage::Handed { message, taken },
         (Status::Open, None) if graph.ready(repo, issue.number) => Stage::Next,
         (Status::Open, None) => Stage::Waiting,

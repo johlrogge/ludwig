@@ -44,7 +44,7 @@ use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
 use tokio::sync::{Notify, watch};
 
 use calls::Calls;
-pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
+pub use decks::{Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage};
 use decks::{Sources, presence};
 use drafts::Keeper;
 pub use drafts::{Drafts, DraftsError, LARGEST_DRAFTS};
@@ -60,7 +60,7 @@ use issues::{Look, Shelves};
 use now::Nows;
 pub use now::{Now, RepoNow};
 use progress::Progress;
-pub use progress::{DoingError, LONGEST_DOING, check_doing};
+pub use progress::{DoingError, LONGEST_DOING, OnIssueError, check_agent_id, check_doing};
 use run::Doers;
 pub use run::{Job, RunError, on_a_thread};
 use runs::Runs;
@@ -95,6 +95,8 @@ pub enum HubError {
     Work(#[from] WorkError),
     #[error(transparent)]
     Doing(#[from] DoingError),
+    #[error(transparent)]
+    OnIssue(#[from] OnIssueError),
     #[error(transparent)]
     Pair(#[from] PairError),
     #[error(transparent)]
@@ -353,6 +355,7 @@ impl Hub {
         let mut owner = self.owner();
         if owner.issues_turn == turn {
             owner.shelves.take_in(look, began);
+            owner.keep_progress();
             owner.publish();
         }
     }
@@ -500,6 +503,51 @@ impl Hub {
         let mut owner = self.owner();
         let now = (owner.now)();
         owner.progress.set(speaker, text, now)?;
+        owner.publish();
+        Ok(())
+    }
+
+    /// The speaker, or its subagent `agent`, works on this issue of its repo now, instead
+    /// of the one it named before; until the issue is done in the repo's issues, or the
+    /// session ends. Idle is no end. Only an issue that the repo's issues have, not done.
+    /// With a text, the session says what it does too, as with [`Self::doing`]: both are
+    /// taken, or neither. Never stored.
+    pub fn on_issue(
+        &self,
+        speaker: &Speaker,
+        agent: Option<String>,
+        issue: IssueNumber,
+        text: Option<String>,
+    ) -> Result<(), HubError> {
+        if let Some(agent) = &agent {
+            progress::check_agent_id(agent)?;
+        }
+        let text = text.as_deref().map(check_doing).transpose()?;
+        let mut owner = self.owner();
+        let repo = speaker.repo();
+        let shelf = owner.shelves.of(repo);
+        let shelf = shelf.ok_or_else(|| OnIssueError::NotListed(repo.clone()))?;
+        let unknown = || OnIssueError::Unknown {
+            repo: repo.clone(),
+            issue,
+        };
+        let Some(Shelf::Read(issues)) = shelf else {
+            return Err(unknown().into());
+        };
+        let found = issues.iter().find(|known| known.number == issue);
+        if found.ok_or_else(unknown)?.status == issue::Status::Done {
+            let repo = repo.clone();
+            return Err(OnIssueError::Done { repo, issue }.into());
+        }
+        if text.is_some() && !owner.progress.may_say(speaker) {
+            return Err(DoingError::Proven.into());
+        }
+        let now = (owner.now)();
+        owner.progress.name(speaker, agent, issue, now)?;
+        if let Some(text) = text {
+            owner.progress.set(speaker, text, now)?;
+        }
+        owner.keep_progress();
         owner.publish();
         Ok(())
     }
@@ -893,7 +941,14 @@ impl Owner {
         self.activities.keep_reports(&self.runs);
         let sources = self.sources();
         let gone = self.progress.not(|key, said| sources.goes_on(key, said));
+        let ended: Vec<_> = self
+            .progress
+            .naming_all()
+            .filter(|(who, named)| !sources.still_on(who, named))
+            .map(|(who, _)| who.clone())
+            .collect();
         self.progress.forget(&gone);
+        self.progress.forget_named(&ended);
     }
 
     fn sources(&self) -> Sources<'_> {
@@ -1627,6 +1682,9 @@ mod tests {
         hub.next_message(&of(&utsikt, "session-c"));
         let probing = "Writing the probe".into();
         hub.doing(&of(&ludwig, "session-a"), probing).unwrap();
+        let overview = "13".parse().unwrap();
+        hub.on_issue(&of(&ludwig, "session-a"), None, overview, None)
+            .unwrap();
         hub.answer_to(&of(&ludwig, "session-a"), "3".parse().unwrap())
             .unwrap();
         // Ludwig ran `status` for ludwig, which asks to run `ci 4021`.
@@ -2267,6 +2325,8 @@ mod tests {
 
 #[cfg(test)]
 mod drafts_tests;
+#[cfg(test)]
+mod on_issue_tests;
 #[cfg(test)]
 mod overview_tests;
 

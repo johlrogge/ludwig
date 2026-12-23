@@ -435,6 +435,15 @@
         "minutes": 0,
         "proven": true
       },
+      "onIssues": [
+        {
+          "number": 13,
+          "title": "Overview of decks and cards",
+          "by": [],
+          "stale": false
+        }
+      ],
+      "moreOnIssues": 0,
       "ssh": [],
       "runs": [
         {
@@ -475,7 +484,8 @@
             "body": "One deck per repo.\n\nA card <b>per</b> issue.",
             "stage": {
               "session": "runs",
-              "state": "doing"
+              "state": "doing",
+              "stale": false
             },
             "forYou": 1,
             "waitsFor": [
@@ -586,6 +596,8 @@
       "untaken": 1,
       "blocked": null,
       "doing": null,
+      "onIssues": [],
+      "moreOnIssues": 0,
       "ssh": [],
       "runs": [],
       "issues": {
@@ -634,6 +646,8 @@
       "untaken": 0,
       "blocked": null,
       "doing": null,
+      "onIssues": [],
+      "moreOnIssues": 0,
       "ssh": [
         "admin@mdma-stage2.local"
       ],
@@ -662,6 +676,15 @@
       "untaken": 1,
       "blocked": null,
       "doing": null,
+      "onIssues": [
+        {
+          "number": 1,
+          "title": "Measure the memory",
+          "by": [],
+          "stale": true
+        }
+      ],
+      "moreOnIssues": 0,
       "ssh": [],
       "runs": [],
       "issues": {
@@ -673,7 +696,8 @@
             "body": "",
             "stage": {
               "session": "none",
-              "state": "doing"
+              "state": "doing",
+              "stale": true
             },
             "forYou": 0,
             "waitsFor": [],
@@ -783,6 +807,8 @@
       "untaken": 0,
       "blocked": null,
       "doing": null,
+      "onIssues": [],
+      "moreOnIssues": 0,
       "ssh": [],
       "runs": [],
       "issues": {

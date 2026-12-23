@@ -429,6 +429,14 @@ export interface Deck {
    */
   readonly doing: Doing | null;
   /**
+   * The issues that its sessions and their subagents said they work on, with `ludwig doing
+   * --issue`, the latest first; then those marked as doing that none names. At most a few.
+   * Never stored.
+   */
+  readonly onIssues: readonly OnIssue[];
+  /** How many more there are than those. */
+  readonly moreOnIssues: number;
+  /**
    * The hosts that its session may reach by SSH, as `user@name`, through an ssh agent
    * that has the key. Empty if none. Never the key or its id.
    */
@@ -472,6 +480,20 @@ export interface Doing {
   readonly minutes: number;
   /** Whether it is proven that a session of the repo said it, as for `Blocked`. */
   readonly proven: boolean;
+}
+
+/** An issue that is worked on, or marked so. */
+export interface OnIssue {
+  readonly number: number;
+  /** From its card; null while the repo's issues can't be read. */
+  readonly title: string | null;
+  /**
+   * Who works on it, when more than one session or subagent of the repo names an issue,
+   * ready to show; empty otherwise.
+   */
+  readonly by: readonly string[];
+  /** Marked as doing in the repo's issues, while no session or subagent names it. */
+  readonly stale: boolean;
 }
 
 /** Why a repo can't go on. */
@@ -614,8 +636,15 @@ export interface HeldUp {
 
 /** Where an issue is. Only `next` and `waiting` can be handed to the repo, with "work on this". */
 export type Stage =
-  /** Marked as being worked on; `session` tells whether a session of the repo runs. */
-  | { readonly state: "doing"; readonly session: "runs" | "none" | "unknown" }
+  /**
+   * Marked as being worked on; `session` tells whether a session of the repo runs, `stale`
+   * that no session or subagent of it says it works on it.
+   */
+  | {
+    readonly state: "doing";
+    readonly session: "runs" | "none" | "unknown";
+    readonly stale: boolean;
+  }
   /** It was handed to the repo in this message, which has no reply yet. */
   | {
     readonly state: "handed";

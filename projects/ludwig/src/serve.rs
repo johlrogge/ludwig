@@ -403,6 +403,7 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
         Request::Files(item) => Reply::Files(hub.files(speaker, item)?),
         Request::Guide => Reply::Guide(guide::served()),
         Request::Doing(text) => done(hub.doing(speaker, text)?),
+        Request::OnIssue { issue, agent, text } => done(hub.on_issue(speaker, agent, issue, text)?),
         Request::Told {
             reported,
             sequence,

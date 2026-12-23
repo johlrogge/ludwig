@@ -103,6 +103,14 @@ pub enum Request {
     Guide,
     /// What the session does now, until it says a status or is blocked. Never stored.
     Doing(String),
+    /// The local issue of its repo that the session, or its subagent `agent`, works on
+    /// now; until the issue is done, or the session ends. Never stored.
+    OnIssue {
+        issue: IssueNumber,
+        agent: Option<String>,
+        /// What it does as well, as with `Doing`: both are taken, or neither.
+        text: Option<String>,
+    },
     /// What Claude Code's hooks tell of the session. Only a repo's own door takes it.
     /// Never stored.
     Told {
@@ -318,6 +326,9 @@ mod tests {
             Request::Arrive | Request::Take(_) => Reply::Done,
             Request::Guide => Reply::Guide(guide()),
             Request::Doing(text) => Reply::Refused(format!("no: {text}")),
+            Request::OnIssue { issue, agent, text } => {
+                Reply::Refused(format!("no: {issue} by {agent:?}: {text:?}"))
+            }
             Request::Told {
                 reported,
                 sequence,
@@ -416,6 +427,12 @@ mod tests {
             assert_eq!(client.guide(sender()).unwrap(), guide());
             let refused = client.doing(sender(), "Testing".into()).unwrap_err();
             assert_eq!(refused.to_string(), "no: Testing");
+            let (on, agent) = ("47".parse().unwrap(), Some("x".into()));
+            let refused = client.on_issue(sender(), on, agent, Some("Testing".into()));
+            assert_eq!(
+                refused.unwrap_err().to_string(),
+                r#"no: #47 by Some("x"): Some("Testing")"#
+            );
             client.told(sender(), Reported::Started, 1, None).unwrap();
             let since = "2026-12-22T14:02:00Z".parse().unwrap();
             let missed = Some(Missed { count: 3, since });

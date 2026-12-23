@@ -1151,7 +1151,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
       lines: [
         "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
         "ludwig",
-        "working · 0 min · 2 questions for you",
+        "working · 0 min · 2 questions for you · #13 Overview of decks and cards",
         "Waits for an answer. Last heard from 21 Dec 12:12",
         "now: Writing the probe (0m ago)",
         "Waiting for you: 3",
@@ -1194,7 +1194,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
     {
       lines: [
         "beacon",
-        "not running",
+        "not running · #1 Measure the memory (stale)",
         "No session runs. Never heard from",
         "Messages not taken yet: 1",
         "goals 0/1 done · on: unknown goal spec::Gone",
@@ -1357,7 +1357,7 @@ Deno.test("a repo with nothing worked on shows only the counts, by stage", () =>
 });
 
 Deno.test("a deck where every card is listed has nothing to fold", () => {
-  const view = withStage(3, { state: "doing", session: "runs" });
+  const view = withStage(3, { state: "doing", session: "runs", stale: false });
   const { root } = open(arrived(view));
   const deck = section(root, "overview").all("section")[3]!;
   assert.deepEqual(
@@ -1499,13 +1499,18 @@ Deno.test("a failed start on a handed card says why until dismissed", () => {
   assert.equal(card().all("button").length, 0);
 });
 
-Deno.test("a card worked on where nothing runs, or nobody knows, says so", () => {
-  const notes = (session: "runs" | "none" | "unknown") => {
-    const view = withStage(3, { state: "doing", session });
+Deno.test("a card worked on where nothing runs, nobody knows, or nobody says so, says so", () => {
+  const notes = (session: "runs" | "none" | "unknown", stale = false) => {
+    const view = withStage(3, { state: "doing", session, stale });
     const { root } = open(arrived(view));
     return texts(linesIn(section(root, "overview").all("li").at(-1)!));
   };
   assert.deepEqual(notes("runs"), ["#3 Show the battery", WAITS]);
+  assert.deepEqual(notes("runs", true), [
+    "#3 Show the battery",
+    "Stale: marked as being worked on, but no session says it works on it",
+    WAITS,
+  ]);
   assert.deepEqual(notes("none"), [
     "#3 Show the battery",
     "Marked as being worked on, but no session runs",
@@ -1514,6 +1519,11 @@ Deno.test("a card worked on where nothing runs, or nobody knows, says so", () =>
   assert.deepEqual(notes("unknown"), [
     "#3 Show the battery",
     "Marked as being worked on; not known whether a session runs",
+    WAITS,
+  ]);
+  assert.deepEqual(notes("unknown", true), [
+    "#3 Show the battery",
+    "Stale: marked as being worked on, but no session says it works on it; not known whether a session runs",
     WAITS,
   ]);
 });
@@ -1732,10 +1742,47 @@ Deno.test("what a session does is a line of text, marked if only it says so", ()
   assert.equal(line(null), undefined);
 });
 
+Deno.test("next to what a repo does are the issues worked on, as text", () => {
+  const line = (onIssues: Deck["onIssues"], moreOnIssues = 0) => {
+    const { root } = open(
+      arrived(withDeck({ blocked: null, onIssues, moreOnIssues })),
+    );
+    const deck = section(root, "overview").all("section")[0]!;
+    const state = linesIn(deck)[1]!;
+    return [texts([state])[0], state.all("b").length];
+  };
+  const issue = (number: number, title: string | null) => ({
+    number,
+    title,
+    by: [],
+    stale: false,
+  });
+  assert.deepEqual(line([]), ["not running", 0]);
+  assert.deepEqual(line([issue(7, "Read <b>the</b> sensors")]), [
+    "not running · #7 Read <b>the</b> sensors",
+    0,
+  ]);
+  assert.deepEqual(
+    line(
+      [
+        { ...issue(7, "Sensors"), by: ["session a1b2c3d4", "agent minion"] },
+        { ...issue(1, null), stale: true },
+      ],
+      2,
+    ),
+    [
+      "not running · #7 Sensors (session a1b2c3d4, agent minion) · #1 (stale) · 2 more",
+      0,
+    ],
+  );
+});
+
 Deno.test("a deck says first what its repo does now, and since when", () => {
   const line = (now: RepoNow, questions = 0) => {
     const { root } = open(
-      arrived(withDeck({ blocked: null, now: { ...now, questions } })),
+      arrived(
+        withDeck({ blocked: null, onIssues: [], now: { ...now, questions } }),
+      ),
     );
     const deck = section(root, "overview").all("section")[0]!;
     return texts(linesIn(deck))[1];

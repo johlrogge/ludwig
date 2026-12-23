@@ -790,7 +790,7 @@ Deno.test("accepted work is under way until a view shows the card handed", () =>
     null,
   );
   // Done elsewhere, or gone: any stage but next is the end of it.
-  const doing = withStage(3, { state: "doing", session: "runs" });
+  const doing = withStage(3, { state: "doing", session: "runs", stale: false });
   assert.equal(battery(...start, handAccepted, showsBattery(doing)), null);
 });
 
@@ -845,7 +845,11 @@ Deno.test("a failed start shows on a card that was handed over all the same", ()
     const attempt = handingOf(state, BATTERY);
     assert.ok(attempt?.phase === "failed");
     assert.equal(attempt.error, "beacon couldn't be started");
-    const doing = withStage(3, { state: "doing", session: "none" });
+    const doing = withStage(3, {
+      state: "doing",
+      session: "none",
+      stale: false,
+    });
     const later = update(state, showsBattery(doing)).state;
     assert.equal(handingOf(later, BATTERY)?.phase, "failed", "any stage");
     const dismiss: Action = { type: "dismissHanding", card: BATTERY };
