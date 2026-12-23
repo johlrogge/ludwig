@@ -64,10 +64,17 @@ Deno.test("the sample view has the shape the page expects", () => {
   assert.deepEqual(
     beacon && "cards" in beacon ? beacon.cards.map(({ stage }) => stage) : [],
     [
-      { state: "doing", session: "none" },
+      { state: "doing", session: "none", stale: true },
       { state: "handed", message: 10, taken: false },
       { state: "waiting" },
     ],
+  );
+  assert.deepEqual(
+    decks.map(({ onIssues }) =>
+      onIssues.map(({ number, stale }) => [number, stale])
+    ),
+    [[[13, false]], [], [], [[1, true]], []],
+    "ludwig's session names #13; nobody names beacon's #1",
   );
   const needs = decks.flatMap(({ issues }) =>
     "cards" in issues ? issues.cards.flatMap(({ needs }) => needs) : []

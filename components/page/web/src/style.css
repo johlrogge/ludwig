@@ -711,6 +711,10 @@ li {
   font-size: 0.8125rem;
 }
 
+.stale-issue {
+  color: var(--bad);
+}
+
 .deck > .stale {
   margin-top: 0.25rem;
   color: var(--bad);

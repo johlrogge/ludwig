@@ -174,6 +174,16 @@ impl Client {
         done(self.request(sender, Request::Doing(text))?)
     }
 
+    /// Say which issue of its repo the session, or its subagent `agent`, works on now.
+    pub fn on_issue(
+        &self,
+        sender: Sender,
+        issue: IssueNumber,
+        agent: Option<String>,
+    ) -> Result<(), ClientError> {
+        done(self.request(sender, Request::OnIssue { issue, agent })?)
+    }
+
     /// What Claude Code's hooks tell of the session, and what didn't get through before.
     pub fn told(
         &self,

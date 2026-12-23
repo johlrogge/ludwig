@@ -18,6 +18,7 @@ import type {
   MessageReply,
   Need,
   Now,
+  OnIssue,
   Part,
   Run,
   RunCard,
@@ -220,7 +221,19 @@ function overview(state: State, { decks }: Data): View<Action>[] {
 
 /** Ids come from the position: a repo's name may have spaces, which split a reference. */
 function deckOf(state: State, deck: Deck, position: number): View<Action> {
-  const { repo, color, now, forYou, untaken, blocked, doing, ssh, runs } = deck;
+  const {
+    repo,
+    color,
+    now,
+    forYou,
+    untaken,
+    blocked,
+    doing,
+    onIssues,
+    moreOnIssues,
+    ssh,
+    runs,
+  } = deck;
   const id = `deck-${position}`;
   return h(
     "section",
@@ -237,7 +250,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
         blocked.proven,
       ),
       h("p", { id, class: "repo named" }, repo),
-      stateLine(now),
+      stateLine(now, onIssuesOf(onIssues, moreOnIssues)),
       h("p", { class: "heard" }, headline(deck)),
       doing === null ? null : nowLine(doing),
       ssh.length === 0
@@ -278,13 +291,13 @@ function blockedLine(
  * What the repo does now, and since when, then its questions for you; what it waits for is
  * text, never markup.
  */
-function stateLine(now: Now): View<Action> {
+function stateLine(now: Now, on: View<Action>[]): View<Action> {
   const { questions } = now;
   const asked = questions === 0
     ? ""
     : ` · ${questions} ${questions === 1 ? "question" : "questions"} for you`;
   const line = (text: string) =>
-    h("p", { class: `state now-${now.state}` }, text + asked);
+    h("p", { class: `state now-${now.state}` }, text + asked, ...on);
   switch (now.state) {
     case "waiting":
       return line(`waiting for you: ${now.for}`);
@@ -302,6 +315,23 @@ function stateLine(now: Now): View<Action> {
     case "unknown":
       return line(`not known what it does, since ${now.since}`);
   }
+}
+
+/**
+ * The issues being worked on, after what the repo does: "#N title", with who when several
+ * work, marked stale when marked as doing while nobody says so; titles are text.
+ */
+function onIssuesOf(on: readonly OnIssue[], more: number): View<Action>[] {
+  const one = ({ number, title, by, stale }: OnIssue): View<Action> =>
+    h(
+      "span",
+      { class: "on-issue" },
+      title === null ? `#${number}` : `#${number} ${title}`,
+      by.length === 0 ? null : ` (${by.join(", ")})`,
+      stale ? h("span", { class: "stale-issue" }, " (stale)") : null,
+    );
+  const shown = on.flatMap((issue) => [" · ", one(issue)]);
+  return more === 0 ? shown : [...shown, ` · ${more} more`];
 }
 
 /** What a session does now; its text, never markup. */
@@ -650,12 +680,14 @@ function written(text: string): View<Action> {
 function stageNote(stage: Stage): View<Action> | null {
   switch (stage.state) {
     case "doing":
-      return stage.session === "runs" ? null : h(
+      return stage.session === "runs" && !stage.stale ? null : h(
         "p",
         { class: "doubt" },
         stage.session === "none"
           ? "Marked as being worked on, but no session runs"
-          : "Marked as being worked on; not known whether a session runs",
+          : stage.session === "unknown"
+          ? "Marked as being worked on; not known whether a session runs"
+          : "Stale: marked as being worked on, but no session says it works on it",
       );
     case "handed":
       return h(

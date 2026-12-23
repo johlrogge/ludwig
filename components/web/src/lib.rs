@@ -623,7 +623,7 @@ fn status_of(error: &HubError) -> StatusCode {
             RunnerError::Units(_) => StatusCode::INTERNAL_SERVER_ERROR,
         },
         // Only sessions say what they do, not the page.
-        HubError::Doing(_) => StatusCode::BAD_REQUEST,
+        HubError::Doing(_) | HubError::OnIssue(_) => StatusCode::BAD_REQUEST,
         HubError::Work(error) => match error {
             WorkError::NotListed(_) | WorkError::UnknownIssue { .. } => StatusCode::NOT_FOUND,
             WorkError::NotOpen { .. } | WorkError::Handed { .. } | WorkError::CannotTell(_) => {
