@@ -12,6 +12,7 @@ mod errands;
 mod goal_tree;
 mod graph;
 mod issues;
+mod now;
 mod progress;
 mod run;
 mod runs;
@@ -48,6 +49,8 @@ pub use goal_tree::{
 use graph::Graph;
 pub use graph::{HeldUp, Need, NeedState};
 use issues::{Look, Shelves};
+use now::Nows;
+pub use now::RepoNow;
 use progress::Progress;
 pub use progress::{DoingError, LONGEST_DOING, check_doing};
 use run::Doers;
@@ -167,6 +170,7 @@ struct Owner {
     issues_turn: Turn,
     calls: Calls,
     progress: Progress,
+    nows: Nows,
     devices: Devices,
     errands: Errands,
     /// What is wrong with the page's door on the network now.
@@ -226,6 +230,7 @@ impl Hub {
             issues_turn: Turn::default(),
             calls: Calls::default(),
             progress: Progress::default(),
+            nows: Nows::default(),
             devices,
             errands,
             network: None,
@@ -234,6 +239,7 @@ impl Hub {
             handed_out: BTreeMap::new(),
             views: None,
         };
+        owner.fold_now();
         let first = (owner.show)(&owner.sources());
         owner.views = Some(watch::Sender::new(Arc::new(first)));
         Ok(Self(Arc::new(Shared {
@@ -840,6 +846,7 @@ impl Owner {
             shelves: &self.shelves,
             calls: &self.calls,
             progress: &self.progress,
+            nows: &self.nows,
             devices: &self.devices,
             errands: &self.errands,
             network: self.network.as_deref(),
@@ -856,9 +863,18 @@ impl Owner {
         self.errands.age(now);
     }
 
+    /// What each repo with a deck does now, folded into what it did before.
+    fn fold_now(&mut self) {
+        let mut nows = std::mem::take(&mut self.nows);
+        let sources = self.sources();
+        nows.fold(&sources, decks::repos(&sources));
+        self.nows = nows;
+    }
+
     /// Show the view, of what is not too old to show.
     fn publish(&mut self) {
         self.age((self.now)());
+        self.fold_now();
         let Some(views) = &self.views else { return };
         let view = (self.show)(&self.sources());
         views.send_if_modified(|last| {

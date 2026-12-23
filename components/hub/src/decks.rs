@@ -16,6 +16,7 @@ use crate::calls::Calls;
 use crate::goal_tree::Goals;
 use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
+use crate::now::{Nows, RepoNow};
 use crate::progress::{self, Progress, UNHEARD};
 use crate::runs::{Runs, Stale};
 use crate::sessions::{Activities, Activity};
@@ -27,6 +28,8 @@ pub struct Deck {
     /// `None` for a repo that isn't listed.
     pub color: Option<Color>,
     pub session: Presence,
+    /// What it does now, and since when.
+    pub now: RepoNow,
     /// When a session of it was last heard from.
     pub last_seen: Option<String>,
     /// Whether a session of it waits for its next message now.
@@ -157,6 +160,8 @@ pub struct Sources<'a> {
     pub shelves: &'a Shelves,
     pub calls: &'a Calls,
     pub progress: &'a Progress,
+    /// What each repo does, from the last fold.
+    pub nows: &'a Nows,
     pub devices: &'a devices::Devices,
     pub errands: &'a crate::errands::Errands,
     /// What is wrong with the page's door on the network now.
@@ -207,14 +212,18 @@ pub fn decks<Z: TimeZone>(sources: &Sources, zone: &Z) -> Vec<Deck>
 where
     Z::Offset: Display,
 {
-    let listed: Vec<_> = sources.shelves.repos().collect();
-    let others = sources.bus.repos().filter(|repo| !listed.contains(repo));
-    let repos: Vec<_> = listed.iter().copied().chain(others).collect();
     let graph = Graph::of(sources.shelves);
-    repos
+    repos(sources)
         .into_iter()
         .map(|repo| deck(sources, &graph, repo, zone))
         .collect()
+}
+
+/// The repos that have decks: the listed ones in the operator's order, then the others.
+pub fn repos<'a>(sources: &Sources<'a>) -> Vec<&'a RepoName> {
+    let listed: Vec<_> = sources.shelves.repos().collect();
+    let others = sources.bus.repos().filter(|repo| !listed.contains(repo));
+    listed.iter().copied().chain(others).collect()
 }
 
 fn deck<Z: TimeZone>(sources: &Sources, graph: &Graph, repo: &RepoName, zone: &Z) -> Deck
@@ -260,6 +269,7 @@ where
         repo: repo.clone(),
         color: sources.runs.colors.get(repo).copied(),
         session,
+        now: sources.nows.of(repo, zone, *now),
         last_seen: bus.last_heard(repo).map(|at| show_time(at, zone)),
         listening: calls.listening(repo, *now),
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),

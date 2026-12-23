@@ -170,10 +170,6 @@ impl Runs {
 
     /// Whether the repo's run used more than [`BUSY`] of processor time in the [`WINDOW`]
     /// before `now`, as far as the looks in it tell.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the fold of what a repo does uses it")
-    )]
     pub fn busy(&self, repo: &RepoName, now: DateTime<Utc>) -> bool {
         let Some(samples) = self.cpu.get(repo) else {
             return false;

@@ -747,14 +747,19 @@ impl Bus {
         self.session(session)?.proven.as_ref()
     }
 
+    /// Whether it is a question to the operator without an answer.
+    pub fn is_open_question_to_operator(&self, id: MessageId) -> bool {
+        self.messages.get(&id).is_some_and(|message| {
+            let open = matches!(message.kind.state(), Some(State::Open { .. }));
+            open && matches!(message.kind, Kind::Question { .. })
+        })
+    }
+
     /// Whether it is a question, to the operator or to a repo, without an answer.
     pub fn is_open_question(&self, id: MessageId) -> bool {
         match self.repo_messages.get(&id) {
             Some(message) => message.is_open(),
-            None => self.messages.get(&id).is_some_and(|message| {
-                let open = matches!(message.kind.state(), Some(State::Open { .. }));
-                open && matches!(message.kind, Kind::Question { .. })
-            }),
+            None => self.is_open_question_to_operator(id),
         }
     }
 

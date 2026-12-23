@@ -360,6 +360,38 @@ impl Activities {
         }
     }
 
+    /// How many subagents of the repo's sessions run, as their hooks report while the run
+    /// that they came during runs.
+    pub(crate) fn agents(&self, repo: &RepoName, runs: &Runs) -> usize {
+        let told = self
+            .told
+            .iter()
+            .filter(|((of, _), told)| of == repo && counts(runs, repo, told.at));
+        told.map(|(_, told)| told.agents.len()).sum()
+    }
+
+    /// What each of the repo's sessions does that runs and is known to do something: those
+    /// that the latest good look listed, those heard from, and those whose hooks report.
+    pub(crate) fn doings(&self, repo: &RepoName, bus: &Bus, runs: &Runs) -> Vec<Doing> {
+        let listed = self
+            .running
+            .iter()
+            .filter(|r| r.repo.as_ref() == Some(repo));
+        let listed = listed.map(|r| &r.session.id);
+        let told = self
+            .told
+            .keys()
+            .filter(|(of, _)| of == repo)
+            .map(|(_, id)| id);
+        let ids: BTreeSet<_> = listed.chain(bus.sessions_of(repo)).chain(told).collect();
+        let doing = ids.into_iter().map(|id| self.activity(id, bus, runs));
+        let doing = doing.filter_map(|activity| match activity {
+            Activity::Runs(doing) => Some(doing),
+            Activity::Ended | Activity::Unknown { .. } => None,
+        });
+        doing.collect()
+    }
+
     /// Whether a session of the repo runs; `None` if that can't be told from a good look.
     pub fn runs_in(&self, repo: &RepoName, bus: &Bus, runs: &Runs) -> Option<bool> {
         let Latest::Good { unreadable, .. } = self.latest else {

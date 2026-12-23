@@ -311,6 +311,7 @@
   "decks": [
     {
       "repo": "ludwig",
+      "now": { "state": "waiting", "for": "an answer to question 3" },
       "color": "amber",
       "session": "runs",
       "lastSeen": "21 Dec 12:12",
@@ -449,6 +450,7 @@
     },
     {
       "repo": "utsikt",
+      "now": { "state": "idle", "since": "12:03" },
       "color": "teal",
       "session": "runs",
       "lastSeen": null,
@@ -489,6 +491,7 @@
     },
     {
       "repo": "mdma",
+      "now": { "state": "waiting", "for": "permission prompt" },
       "color": "sky",
       "session": "runs",
       "lastSeen": "21 Dec 12:09",
@@ -510,6 +513,7 @@
     },
     {
       "repo": "beacon",
+      "now": { "state": "notRunning" },
       "color": "red",
       "session": "none",
       "lastSeen": null,
@@ -621,6 +625,7 @@
     },
     {
       "repo": "kiosk",
+      "now": { "state": "unknown", "since": "12:03" },
       "color": "violet",
       "session": "unknown",
       "lastSeen": null,

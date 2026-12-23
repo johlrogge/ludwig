@@ -17,6 +17,7 @@ fn name(name: &str) -> RepoName {
 struct Sandboxed {
     hub: Hub,
     sessions: MemorySessions,
+    units: MemoryUnits,
     clock: Arc<Mutex<DateTime<Utc>>>,
     /// The last report of each session.
     sequences: Mutex<BTreeMap<bus::SessionId, u64>>,
@@ -47,7 +48,7 @@ impl Sandboxed {
             FileStore::new(MemoryStorage::default()),
             now,
             Utc,
-            Runner::new(vec![utsikt], units),
+            Runner::new(vec![utsikt], units.clone()),
             watch,
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
@@ -58,6 +59,7 @@ impl Sandboxed {
         let sandboxed = Self {
             hub,
             sessions,
+            units,
             clock,
             sequences: Mutex::default(),
         };
@@ -110,6 +112,21 @@ impl Sandboxed {
             .iter()
             .find(|s| String::from(s.id.clone()) == id);
         session.unwrap().activity.clone()
+    }
+
+    /// What the deck says utsikt does now.
+    fn now(&self) -> RepoNow {
+        self.view().decks[0].now.clone()
+    }
+
+    /// The session of utsikt has used this much processor time so far, at a look.
+    fn used(&self, millis: u64) {
+        let usage = runner::Usage {
+            cpu: std::time::Duration::from_millis(millis),
+            ..runner::Usage::default()
+        };
+        self.units.uses(&name("utsikt"), usage);
+        self.hub.refresh();
     }
 
     fn doing(&self) -> Option<String> {
@@ -479,4 +496,129 @@ fn a_report_is_never_stored() {
         .unwrap();
     hub.told(&a, Reported::Ended, 2, None).unwrap();
     assert_eq!(log.read().unwrap().len(), facts);
+}
+
+fn works(minutes: i64, agents: usize) -> RepoNow {
+    RepoNow::Working { minutes, agents }
+}
+
+fn idle(since: &str) -> RepoNow {
+    RepoNow::Idle {
+        since: since.into(),
+    }
+}
+
+#[test]
+fn a_deck_says_what_its_repo_does_now_and_since_when() {
+    let utsikt = Sandboxed::new();
+    let unknown = RepoNow::Unknown {
+        since: "14:00".into(),
+    };
+    assert_eq!(utsikt.now(), unknown, "nothing told yet");
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, Reported::Started);
+    assert_eq!(
+        utsikt.now(),
+        unknown,
+        "it runs, but what it does isn't told"
+    );
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    utsikt.tick(12 * 60);
+    utsikt.hub.refresh();
+    assert_eq!(utsikt.now(), works(12, 0));
+    utsikt.told(&a, agent("x", true));
+    utsikt.told(&a, agent("y", true));
+    utsikt.told(&a, agent("y", true));
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    assert_eq!(utsikt.now(), works(12, 2), "its subagents work on");
+    utsikt.tick(60);
+    utsikt.told(&a, agent("y", false));
+    utsikt.told(&a, agent("y", false));
+    assert_eq!(
+        utsikt.now(),
+        works(13, 1),
+        "an end that didn't begin is none"
+    );
+    utsikt.told(&a, agent("x", false));
+    assert_eq!(utsikt.now(), idle("14:13"));
+    utsikt.tick(5 * 60);
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    assert_eq!(utsikt.now(), works(0, 0), "a new turn after idle");
+    utsikt.told(&a, Reported::Doing(waiting("Allow Bash?")));
+    let allow = RepoNow::Waiting {
+        what: "Allow Bash?".into(),
+    };
+    assert_eq!(utsikt.now(), allow);
+    utsikt.told(&a, Reported::Doing(Doing::Waiting { what: None }));
+    let terminal = RepoNow::Waiting {
+        what: "something in its terminal".into(),
+    };
+    assert_eq!(utsikt.now(), terminal);
+    utsikt.told(&a, agent("z", true));
+    utsikt.told(&a, Reported::Ended);
+    assert_eq!(
+        utsikt.now(),
+        unknown_since("14:18"),
+        "it ended, its run not yet"
+    );
+    let Run::Running { id, .. } = utsikt.hub.run_of(&name("utsikt")).unwrap() else {
+        panic!("it doesn't run");
+    };
+    utsikt.hub.stop(&name("utsikt"), &id).unwrap();
+    utsikt.listed(&[]);
+    assert_eq!(utsikt.now(), RepoNow::NotRunning);
+}
+
+fn unknown_since(since: &str) -> RepoNow {
+    RepoNow::Unknown {
+        since: since.into(),
+    }
+}
+
+#[test]
+fn a_question_to_the_operator_that_a_session_waits_on_is_waiting_for_you() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    let to_mdma = utsikt
+        .hub
+        .ask(&a, bus::Ask::new(Some(name("mdma")), "Which port?"), vec![])
+        .unwrap();
+    utsikt.hub.answer_to(&a, to_mdma).unwrap();
+    assert_eq!(utsikt.now(), works(0, 0), "a question to a repo is not");
+    let question = utsikt
+        .hub
+        .ask(&a, bus::Ask::new(None, "Merge it?"), vec![])
+        .unwrap();
+    assert_eq!(utsikt.now(), works(0, 0), "until a session waits on it");
+    utsikt.hub.answer_to(&a, question).unwrap();
+    let waiting = RepoNow::Waiting {
+        what: format!("an answer to question {question}"),
+    };
+    assert_eq!(utsikt.now(), waiting);
+    utsikt.hub.reply(question, "Yes".into()).unwrap();
+    assert_eq!(utsikt.now(), works(0, 0));
+}
+
+#[test]
+fn processor_time_says_it_works_but_never_that_it_is_idle() {
+    let utsikt = Sandboxed::new();
+    utsikt.used(500);
+    assert_eq!(utsikt.now(), unknown_since("14:00"), "too little to tell");
+    utsikt.tick(2);
+    utsikt.used(2_000);
+    assert_eq!(utsikt.now(), works(0, 0), "a build, before any hook");
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    assert_eq!(utsikt.now(), works(0, 0), "what it runs goes on");
+    utsikt.tick(30);
+    utsikt.used(2_100);
+    assert_eq!(utsikt.now(), idle("14:00"));
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    utsikt.tick(60);
+    utsikt.used(2_100);
+    assert_eq!(utsikt.now(), works(1, 0), "thinking uses none");
 }
