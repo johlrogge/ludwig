@@ -29,6 +29,27 @@ pub enum DoingError {
     NotOwnDoor,
     #[error("the text must be one line, without control or format characters: {0:?}")]
     Unprintable(String),
+    #[error("a subagent's id must be 1 to {LONGEST_AGENT_ID} bytes of printable characters")]
+    BadAgentId,
+    #[error(
+        "the hooks of {0} sessions of this repo report already, the most that are kept while \
+         its run runs"
+    )]
+    TooManySessions(usize),
+}
+
+/// The longest id of a subagent, in bytes.
+pub const LONGEST_AGENT_ID: usize = 64;
+
+/// Whether it can be the id of a subagent: short, and nothing in it that doesn't show.
+pub fn check_agent_id(id: &str) -> Result<(), DoingError> {
+    let fits = !id.is_empty() && id.len() <= LONGEST_AGENT_ID;
+    let shows = id.chars().all(|c| shows(c) && !c.is_whitespace());
+    if fits && shows {
+        Ok(())
+    } else {
+        Err(DoingError::BadAgentId)
+    }
 }
 
 /// What a session does, as it may be shown: trimmed, one line of at most

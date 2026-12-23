@@ -12,6 +12,7 @@ use runner::Run;
 use serde::Serialize;
 use sessions::{Doing, Look, Missed, Reported, Running, SessionsError};
 
+use crate::progress::DoingError;
 use crate::runs::{Runs, Stale};
 
 /// A session that runs or was heard from.
@@ -108,6 +109,10 @@ const MOST_AGENTS: usize = 64;
 /// After how long without a report from its session, while its run is not busy, a subagent
 /// that is counted is taken to have ended: its end may have been lost.
 pub const AGENTS_UNHEARD: TimeDelta = TimeDelta::minutes(30);
+
+/// The most sessions of one repo whose reports are kept: a client of the repo's own door
+/// may claim any id.
+pub const MOST_TOLD: usize = 32;
 
 impl Told {
     fn activity(&self) -> Activity {
@@ -234,8 +239,19 @@ impl Activities {
     }
 
     /// What a session's hooks report `at` this time.
-    pub fn tell(&mut self, repo: &RepoName, id: &SessionId, report: Report, at: DateTime<Utc>) {
+    /// Refused for a session that is new to it, if [`MOST_TOLD`] of the repo's report.
+    pub fn tell(
+        &mut self,
+        repo: &RepoName,
+        id: &SessionId,
+        report: Report,
+        at: DateTime<Utc>,
+    ) -> Result<(), DoingError> {
         let key = (repo.clone(), id.clone());
+        let of_repo = self.told.keys().filter(|(of, _)| of == repo).count();
+        if !self.told.contains_key(&key) && of_repo >= MOST_TOLD {
+            return Err(DoingError::TooManySessions(MOST_TOLD));
+        }
         let before = self.told.remove(&key);
         let gap = gap(before.as_ref(), &report, at);
         let (reported, since, agents) = after(before.as_ref(), report.reported, at);
@@ -248,6 +264,7 @@ impl Activities {
             heard: at,
         };
         self.told.insert(key, told);
+        Ok(())
     }
 
     /// Forget the subagents of each session that wasn't heard from for [`AGENTS_UNHEARD`]

@@ -211,7 +211,7 @@ fn a_subagent_s_report_leaves_what_the_session_does_as_it_was() {
     utsikt.hub.doing(&a, "Waiting for a minion".into()).unwrap();
     utsikt.tick(1);
     utsikt.told(&a, agent("x", false));
-    utsikt.told(&a, agent("never began", false));
+    utsikt.told(&a, agent("never-began", false));
     assert_eq!(utsikt.activity("a"), runs(Doing::Idle));
     assert_eq!(
         utsikt.doing().as_deref(),
@@ -672,4 +672,46 @@ fn a_subagent_whose_end_was_lost_is_forgotten_after_half_an_hour_unheard_and_idl
     utsikt.told(&a, agent("x", false));
     utsikt.told(&a, agent("y", true));
     assert_eq!(utsikt.now(), works(0, 1), "a new one counts");
+}
+
+#[test]
+fn an_agent_id_is_short_and_printable_and_a_repo_has_only_so_many_sessions() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    let id = |id: &str| utsikt.hub.told(&a, agent(id, true), 1, None);
+    for bad in [
+        "",
+        "a b",
+        "a\nb",
+        "a\u{202e}b",
+        &"x".repeat(65),
+        &"ä".repeat(33),
+    ] {
+        assert!(
+            matches!(id(bad), Err(HubError::Doing(DoingError::BadAgentId))),
+            "{bad:?}"
+        );
+    }
+    assert!(id(&"x".repeat(64)).is_ok());
+    assert_eq!(utsikt.now(), works(0, 1), "only the one that fits counts");
+
+    for n in 1..sessions::MOST_TOLD {
+        let other = utsikt.proven(&format!("s{n}"));
+        utsikt.told(&other, Reported::Doing(Doing::Idle));
+    }
+    let one_more = utsikt.proven("one more");
+    let refused = utsikt
+        .hub
+        .told(&one_more, Reported::Doing(Doing::Working), 1, None);
+    assert!(matches!(
+        refused,
+        Err(HubError::Doing(DoingError::TooManySessions(32)))
+    ));
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    assert_eq!(
+        utsikt.activity("a"),
+        runs(Doing::Working),
+        "one it knows goes on"
+    );
 }

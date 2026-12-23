@@ -499,6 +499,9 @@ impl Hub {
         {
             return Err(DoingError::Unprintable(what.clone()).into());
         }
+        if let Reported::Agent { id, .. } = &reported {
+            progress::check_agent_id(id)?;
+        }
         let mut owner = self.owner();
         let now = (owner.now)();
         let (repo, session) = (speaker.repo(), speaker.session());
@@ -507,7 +510,7 @@ impl Hub {
             sequence,
             missed,
         };
-        owner.activities.tell(repo, session, report, now);
+        owner.activities.tell(repo, session, report, now)?;
         owner.keep_progress();
         owner.publish();
         Ok(())
