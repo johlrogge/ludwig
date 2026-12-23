@@ -297,6 +297,7 @@ where
     let block = sources.block_of(repo);
     let shelf = sources.shelves.of(repo);
     let named = sources.named_of(repo);
+    let stale = |number: IssueNumber| !named.iter().any(|(named, ..)| *named == number);
     let goals = match sources.shelves.goals_of(repo) {
         None => Goals::None {
             why: "not on the list".into(),
@@ -319,7 +320,7 @@ where
             let mut cards: Vec<_> = issues
                 .iter()
                 .filter_map(|issue| {
-                    let stale = !named.iter().any(|(number, ..)| *number == issue.number);
+                    let stale = stale(issue.number);
                     card(repo, issue, graph, &threads, (session, stale), block)
                 })
                 .collect();
@@ -327,7 +328,7 @@ where
             Issues::Read { cards }
         }
     };
-    let on_issues = on_issues(shelf, &named);
+    let on_issues = on_issues(shelf, &named, stale);
     let more_on_issues = on_issues.len().saturating_sub(MOST_ON_ISSUES);
     Deck {
         repo: repo.clone(),
@@ -363,6 +364,7 @@ where
 fn on_issues(
     shelf: Option<Option<&Shelf>>,
     named: &[(IssueNumber, DateTime<Utc>, String)],
+    stale: impl Fn(IssueNumber) -> bool,
 ) -> Vec<OnIssue> {
     let issues = match shelf {
         Some(Some(Shelf::Read(issues))) => issues.as_slice(),
@@ -374,23 +376,30 @@ fn on_issues(
     };
     let mut latest: Vec<_> = named.iter().collect();
     latest.sort_by_key(|(number, at, _)| (std::cmp::Reverse(*at), *number));
-    let mut shown: Vec<OnIssue> = Vec::new();
-    for (number, _, who) in latest {
-        match shown.iter_mut().find(|on| on.number == *number) {
-            Some(on) => on.by.push(who.clone()),
-            None => shown.push(OnIssue {
-                number: *number,
-                title: title(*number),
-                by: vec![who.clone()],
-                stale: false,
-            }),
+    let mut numbers: Vec<IssueNumber> = Vec::new();
+    for (number, ..) in &latest {
+        if !numbers.contains(number) {
+            numbers.push(*number);
         }
     }
-    if named.len() < 2 {
-        shown.iter_mut().for_each(|on| on.by.clear());
-    }
+    let several = named.len() >= 2;
+    let by = |number| {
+        let of = latest.iter().filter(|(of, ..)| *of == number);
+        of.filter(|_| several)
+            .map(|(.., who)| who.clone())
+            .collect()
+    };
+    let mut shown: Vec<OnIssue> = numbers
+        .into_iter()
+        .map(|number| OnIssue {
+            number,
+            title: title(number),
+            by: by(number),
+            stale: false,
+        })
+        .collect();
     let doing = issues.iter().filter(|issue| issue.status == Status::Doing);
-    let stale = doing.filter(|issue| !named.iter().any(|(number, ..)| *number == issue.number));
+    let stale = doing.filter(|issue| stale(issue.number));
     let stale = stale.map(|issue| OnIssue {
         number: issue.number,
         title: Some(issue.title.clone()),
