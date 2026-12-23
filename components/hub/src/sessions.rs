@@ -125,8 +125,8 @@ impl Told {
 }
 
 /// What the session does after this report, since when, and which of its subagents run. A
-/// subagent's report says only that the session runs, and an end that didn't begin is no
-/// end; when the session ends, so do they.
+/// subagent's report says only that the session runs, or that a prompt it waited at was
+/// answered; an end that didn't begin is no end; when the session ends, so do they.
 fn after(
     before: Option<&Told>,
     reported: Reported,
@@ -140,8 +140,15 @@ fn after(
             } else if agents.len() < MOST_AGENTS {
                 agents.insert(id);
             }
-            let (reported, at) =
-                before.map_or((Reported::Started, at), |b| (b.reported.clone(), b.at));
+            let (reported, at) = match before {
+                None => (Reported::Started, at),
+                // Something went on after the prompt, so it was answered.
+                Some(Told {
+                    reported: Reported::Doing(Doing::Waiting { .. }),
+                    ..
+                }) => (Reported::Doing(Doing::Working), at),
+                Some(before) => (before.reported.clone(), before.at),
+            };
             (reported, at, agents)
         }
         Reported::Ended => (Reported::Ended, at, BTreeSet::new()),

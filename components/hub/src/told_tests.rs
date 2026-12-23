@@ -715,3 +715,19 @@ fn an_agent_id_is_short_and_printable_and_a_repo_has_only_so_many_sessions() {
         "one it knows goes on"
     );
 }
+
+#[test]
+fn a_subagent_s_report_after_a_prompt_says_the_prompt_was_answered() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, agent("x", true));
+    utsikt.told(&a, Reported::Doing(waiting("Allow Bash?")));
+    utsikt.tick(60);
+    utsikt.told(&a, agent("x", true));
+    assert_eq!(utsikt.activity("a"), runs(Doing::Working));
+    assert_eq!(utsikt.now(), works(0, 1));
+    utsikt.told(&a, Reported::Doing(waiting("Allow Bash?")));
+    utsikt.told(&a, agent("x", false));
+    assert_eq!(utsikt.now(), works(0, 0), "an end too");
+}
