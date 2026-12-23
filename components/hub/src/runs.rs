@@ -77,7 +77,7 @@ impl Runs {
         let names: Vec<_> = listed.iter().map(|repo| repo.name.to_string()).collect();
         let wishes = names.iter().map(String::as_str);
         let wishes: Vec<_> = wishes.zip(listed.iter().map(|repo| repo.color)).collect();
-        let given = palette::assign(&wishes);
+        let given = palette::assign(&wishes, &palette::Remembered::new());
         lasting.extend(given.refused.iter().map(|refused| {
             let color = refused.color;
             let (repo, holder) = (&names[refused.repo], &names[refused.holder]);
