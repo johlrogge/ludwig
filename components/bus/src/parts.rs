@@ -272,8 +272,8 @@ impl Ask {
     }
 }
 
-/// How far a question to the operator has come: the answers to its parts, by part. Room
-/// for amendments: each answer has its time and the submit that gave it.
+/// How far a question to the operator has come: the answers to its parts, by part, each
+/// with its time, the submit that gave it, and the texts it had before it was amended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Answers {
     parts: Parts,
@@ -290,6 +290,32 @@ pub(crate) struct Given {
     pub(crate) at: DateTime<Utc>,
     /// The first submit is 1.
     pub(crate) submit: u32,
+    /// The texts it had before, oldest first; none unless it was amended.
+    pub(crate) was: Vec<Earlier>,
+    /// The latest amendment, if there was one.
+    pub(crate) amended: Option<Amendment>,
+}
+
+/// A text that an answer had before it was amended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Earlier {
+    pub(crate) text: String,
+    /// When it was given: answered or amended.
+    pub(crate) at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Amendment {
+    pub(crate) at: DateTime<Utc>,
+    /// The operator's message that told the repo of it.
+    pub(crate) notice: MessageId,
+}
+
+impl Given {
+    /// When it got the text it has now.
+    fn since(&self) -> DateTime<Utc> {
+        self.amended.map_or(self.at, |amended| amended.at)
+    }
 }
 
 impl Answers {
@@ -347,12 +373,58 @@ impl Answers {
         let submit = self.submits + 1;
         for (part, text) in answers {
             if self.parts.contains(part) && !self.given.contains_key(&part) {
-                let given = Given { text, at, submit };
+                let given = Given {
+                    text,
+                    at,
+                    submit,
+                    was: Vec::new(),
+                    amended: None,
+                };
                 self.given.insert(part, given);
                 self.submits = submit;
             }
         }
         matches!(self.state(), State::Closed { .. })
+    }
+
+    /// Folds in an amendment of an answer; a part without one is skipped. The submits and
+    /// the time it closed stay as they were: it is the same answer, in other words.
+    pub(crate) fn amend(
+        &mut self,
+        part: PartNo,
+        text: String,
+        at: DateTime<Utc>,
+        notice: MessageId,
+    ) {
+        if let Some(given) = self.given.get_mut(&part) {
+            let earlier = Earlier {
+                at: given.since(),
+                text: std::mem::replace(&mut given.text, text),
+            };
+            given.was.push(earlier);
+            given.amended = Some(Amendment { at, notice });
+        }
+    }
+
+    /// The answer that `text` would amend: refuses a part that the question doesn't have,
+    /// that has no answer, or whose answer is that text already.
+    pub(crate) fn amendable(
+        &self,
+        item: MessageId,
+        part: PartNo,
+        text: &str,
+    ) -> Result<&Given, Refusal> {
+        if !self.parts.contains(part) {
+            return Err(Refusal::UnknownPart { item, part });
+        }
+        let given = self
+            .given
+            .get(&part)
+            .ok_or(Refusal::NotAnswered { item, part })?;
+        if given.text == text {
+            return Err(Refusal::SameAnswer { item, part });
+        }
+        Ok(given)
     }
 
     /// The fact that records these answers, if the question takes them.
@@ -384,9 +456,13 @@ impl Answers {
             return Answer::Open { later: self.later };
         }
         match &self.parts {
-            Parts::One(_) => Answer::Closed {
-                reply: self.given.values().next().map(|given| given.text.clone()),
-            },
+            Parts::One(_) => {
+                let given = self.given.values().next();
+                Answer::Closed {
+                    reply: given.map(|given| given.text.clone()),
+                    amended: given.is_some_and(|given| given.amended.is_some()),
+                }
+            }
             Parts::Many(_) => Answer::Parts {
                 given: self
                     .parts
@@ -398,6 +474,7 @@ impl Answers {
                             text: text.unwrap_or_default().to_owned(),
                             answer: given.text.clone(),
                             submit: given.submit,
+                            amended: given.amended.is_some(),
                         })
                     })
                     .collect(),
@@ -421,8 +498,11 @@ pub struct GivenPart {
     /// What the part asks.
     pub text: String,
     pub answer: String,
-    /// Which of the operator's submits gave it; the first is 1.
+    /// Which of the operator's submits gave it; the first is 1. An amendment is none.
     pub submit: u32,
+    /// Whether the operator amended it: `answer` is the latest text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub amended: bool,
 }
 
 /// A part that still waits for its answer.
@@ -536,6 +616,7 @@ mod tests {
             text: text.into(),
             answer: answer.into(),
             submit,
+            amended: false,
         };
         let open = |part, text: &str| OpenPart {
             part: no(part),

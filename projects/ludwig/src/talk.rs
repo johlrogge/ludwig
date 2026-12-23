@@ -461,10 +461,17 @@ impl Report {
         let (out, note, code) = match answer {
             Answer::Open { later: true } => (None, Some("is put off"), STILL_OPEN),
             Answer::Open { later: false } => (None, Some("has no answer yet"), STILL_OPEN),
-            Answer::Closed { reply: None } => (None, Some("was read, without a reply"), 0),
-            Answer::Closed { reply: Some(reply) } => (
+            Answer::Closed { reply: None, .. } => (None, Some("was read, without a reply"), 0),
+            Answer::Closed {
+                reply: Some(reply),
+                amended,
+            } => (
                 Some(format!("{reply}\n")),
-                Some("was answered by the operator"),
+                Some(if *amended {
+                    "was answered by the operator (amended)"
+                } else {
+                    "was answered by the operator"
+                }),
                 0,
             ),
             Answer::Answered { by, proven, reply } => {
@@ -492,10 +499,17 @@ impl Report {
 /// The answers to a question in parts, one part a line, and the parts still open.
 fn by_part(item: MessageId, given: &[GivenPart], open: &[OpenPart]) -> String {
     let mut out = String::new();
-    for GivenPart { part, answer, .. } in given {
+    for GivenPart {
+        part,
+        answer,
+        amended,
+        ..
+    } in given
+    {
         let answer = answer.replace("\r\n", "\n");
         let lines: Vec<_> = answer.split(bus::text::is_line_break).collect();
-        out += &format!("part {part}: {}\n", lines.join("\n  "));
+        let amended = if *amended { " (amended)" } else { "" };
+        out += &format!("part {part}{amended}: {}\n", lines.join("\n  "));
     }
     if !open.is_empty() {
         let open: Vec<_> = open
@@ -589,8 +603,14 @@ mod tests {
             reply: "Yes".into(),
         };
         for closed in [
-            Answer::Closed { reply },
-            Answer::Closed { reply: None },
+            Answer::Closed {
+                reply,
+                amended: false,
+            },
+            Answer::Closed {
+                reply: None,
+                amended: false,
+            },
             by_repo,
         ] {
             let open = |later| Ok(Answer::Open { later });
@@ -612,7 +632,10 @@ mod tests {
     fn a_wait_outlasts_a_daemon_that_is_down_and_ends_on_another_error() {
         let open = || Ok(Answer::Open { later: false });
         let down = || Err(ClientError::NotRunning);
-        let closed = Answer::Closed { reply: None };
+        let closed = Answer::Closed {
+            reply: None,
+            amended: false,
+        };
         let mut answers = [open(), down(), down(), Ok(closed.clone())].into_iter();
         let seen = Seen::default();
         let end = poll(|| answers.next().unwrap(), || {}, 0, &mut seen.patience());
@@ -634,6 +657,7 @@ mod tests {
         let open = Answer::Open { later: false };
         let closed = Answer::Closed {
             reply: Some("Yes".into()),
+            amended: false,
         };
         let first = daemon(address, &open, &asked);
         let mut running = Some(first);
@@ -659,7 +683,10 @@ mod tests {
     fn a_wait_starts_while_the_daemon_is_absent_and_ends_once_it_is_there() {
         let address = "inproc://absent";
         let asked = Arc::new(Counted::default());
-        let closed = Answer::Closed { reply: None };
+        let closed = Answer::Closed {
+            reply: None,
+            amended: false,
+        };
         let mut running = None;
         let seen = Seen::default();
         let mut patience = seen.patience_and(|| {
@@ -690,7 +717,10 @@ mod tests {
     fn a_question_waits_for_a_daemon_that_is_absent_before_it_is_posted() {
         let address = "inproc://absent-at-first";
         let asked = Arc::new(Counted::default());
-        let closed = Answer::Closed { reply: None };
+        let closed = Answer::Closed {
+            reply: None,
+            amended: false,
+        };
         let mut running = None;
         let seen = Seen::default();
         let mut patience = seen.patience_and(|| {
@@ -747,7 +777,10 @@ mod tests {
         let seen = Seen::default();
 
         let asked = Arc::new(Counted::default());
-        let closed = Answer::Closed { reply: None };
+        let closed = Answer::Closed {
+            reply: None,
+            amended: false,
+        };
         let mut running = None;
         let mut patience = seen.patience_and(|| {
             running.get_or_insert_with(|| daemon(address, &closed, &asked));
@@ -766,6 +799,7 @@ mod tests {
             id,
             &Answer::Closed {
                 reply: Some("Yes".into()),
+                amended: false,
             },
             0,
         );
@@ -798,6 +832,7 @@ mod tests {
             text: format!("Part {n}?"),
             answer: answer.into(),
             submit,
+            amended: false,
         });
         let open = open.iter().map(|&n| OpenPart {
             part: part(n),
@@ -836,6 +871,41 @@ mod tests {
         assert_eq!((report.out.as_str(), report.code), ("", STILL_OPEN));
         let note = "11 has no answer since submit 2";
         assert_eq!(report.note.as_deref(), Some(note));
+    }
+
+    #[test]
+    fn an_amended_answer_is_printed_as_it_is_now_and_says_so() {
+        let id = "12".parse().unwrap();
+        let one = Answer::Closed {
+            reply: Some("No".into()),
+            amended: true,
+        };
+        let report = Report::of(id, &one, 0);
+        assert_eq!(report.out, "No\n");
+        let note = "12 was answered by the operator (amended)";
+        assert_eq!(report.note.as_deref(), Some(note));
+
+        let Answer::Parts {
+            mut given,
+            open,
+            later,
+        } = in_parts(&[(1, "0.3.0", 2)], &[2])
+        else {
+            unreachable!()
+        };
+        given[0].amended = true;
+        let parts = Answer::Parts { given, open, later };
+        let report = Report::of(id, &parts, 0);
+        assert_eq!(
+            report.out,
+            "part 1 (amended): 0.3.0\n\
+             still open: part 2; wait for them with: ludwig answer 12 --after 2\n"
+        );
+        assert_eq!(
+            Report::of(id, &parts, 2).out,
+            "",
+            "an amendment is no submit"
+        );
     }
 
     #[test]
@@ -900,7 +970,10 @@ mod tests {
                     .into()
             )
         );
-        let closed = Answer::Closed { reply: None };
+        let closed = Answer::Closed {
+            reply: None,
+            amended: false,
+        };
         assert_eq!(beyond(id, &closed, 5), Ok(()));
     }
 

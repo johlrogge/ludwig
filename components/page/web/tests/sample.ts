@@ -42,6 +42,8 @@ export function onePart(options: readonly string[] = []): Part {
     answer: null,
     answeredAt: null,
     draft: null,
+    amended: null,
+    amendable: false,
   };
 }
 
@@ -57,6 +59,8 @@ export function part(
     answer: null,
     answeredAt: null,
     draft: null,
+    amended: null,
+    amendable: false,
     ...change,
   };
 }

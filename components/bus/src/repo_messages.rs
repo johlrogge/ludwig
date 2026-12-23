@@ -116,6 +116,7 @@ impl RepoMessage {
             Some(reply) => match reply.from.clone() {
                 None => Answer::Closed {
                     reply: Some(reply.text.clone()),
+                    amended: false,
                 },
                 Some(Origin { repo, proven }) => Answer::Answered {
                     by: repo,
@@ -436,6 +437,7 @@ mod tests {
         assert_eq!(bus.answer_to(&of("a"), one), answered("b", "5839"));
         let by_operator = Answer::Closed {
             reply: Some("Mine".into()),
+            amended: false,
         };
         assert_eq!(bus.answer_to(&of("a"), two), Ok(by_operator));
     }

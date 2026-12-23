@@ -3,6 +3,7 @@
 //! The facts are in [`fact`], [`Bus`] is their one fold, and [`view`] derives what
 //! the page shows. Nothing here reads a clock or does I/O.
 
+mod amend;
 mod blocks;
 mod door;
 mod errands;
@@ -97,6 +98,18 @@ pub enum Refusal {
     NotBlockedOn { repo: RepoName, issue: IssueNumber },
     #[error("{item} is neither from nor to the repo {repo}, so its files aren't for it")]
     NotAParty { item: MessageId, repo: RepoName },
+    #[error("part {part} of {item} has no answer yet, so there is none to amend")]
+    NotAnswered { item: MessageId, part: PartNo },
+    #[error("the answer to part {part} of {item} is that text already")]
+    SameAnswer { item: MessageId, part: PartNo },
+    #[error("{0} is a document: only the answers to questions can be amended")]
+    AmendsNoDocument(MessageId),
+    #[error(
+        "{0} is between repos, or to one: only the answers to questions to the operator can be amended"
+    )]
+    AmendsOnlyOwn(MessageId),
+    #[error("it isn't known which repo asked {0}, so no amendment can reach it")]
+    UnknownAsker(MessageId),
 }
 
 /// Where an item stands, for the session that sent it. Closed is the operator's doing.
@@ -106,7 +119,12 @@ pub enum Answer {
     /// `later` if the operator put it off.
     Open { later: bool },
     /// Without a reply if it is a document that was only marked as read.
-    Closed { reply: Option<String> },
+    Closed {
+        reply: Option<String>,
+        /// Whether the operator amended his answer: `reply` is the latest text.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        amended: bool,
+    },
     /// A question in several parts, of which the operator answered some or all.
     Parts {
         /// In the order of the parts.
@@ -424,6 +442,20 @@ impl Bus {
                     asked.give(answers.into_iter().map(|a| (a.part, a.text)), at)
                 }
             }),
+            Value::Amended {
+                item,
+                part,
+                text,
+                notice,
+            } if source == Source::Operator => {
+                if let Some(Kind::Question { asked, .. }) =
+                    self.messages.get_mut(&item).map(|m| &mut m.kind)
+                {
+                    asked.amend(part, text, at, notice);
+                }
+            }
+            // Only the operator amends his answers.
+            Value::Amended { .. } => {}
             Value::Read { document } => self.close(document, |kind| match kind {
                 Kind::Status | Kind::Question { .. } => false,
                 Kind::Document { state, .. } => state.close(at, None),
@@ -731,6 +763,7 @@ impl Bus {
             (None, State::Open { later }) => Answer::Open { later },
             (None, State::Closed { .. }) => Answer::Closed {
                 reply: message.kind.reply().map(str::to_owned),
+                amended: false,
             },
         })
     }
@@ -946,7 +979,8 @@ mod tests {
         assert_eq!(
             bus.answer_to(&sender("a"), id),
             Ok(Answer::Closed {
-                reply: Some("5839".into())
+                reply: Some("5839".into()),
+                amended: false,
             })
         );
     }
@@ -959,12 +993,16 @@ mod tests {
         bus.apply(bus.reply(two, "Nice".into(), at(1)).unwrap());
         assert_eq!(
             bus.answer_to(&sender("a"), one),
-            Ok(Answer::Closed { reply: None })
+            Ok(Answer::Closed {
+                reply: None,
+                amended: false
+            })
         );
         assert_eq!(
             bus.answer_to(&sender("a"), two),
             Ok(Answer::Closed {
-                reply: Some("Nice".into())
+                reply: Some("Nice".into()),
+                amended: false,
             })
         );
     }
@@ -991,7 +1029,8 @@ mod tests {
             assert_eq!(
                 bus.answer_to(&sender("a"), id),
                 Ok(Answer::Closed {
-                    reply: Some("Now".into())
+                    reply: Some("Now".into()),
+                    amended: false,
                 })
             );
         }
@@ -1082,6 +1121,7 @@ mod tests {
             text: "Port?".into(),
             answer: "8080".into(),
             submit: 1,
+            amended: false,
         };
         assert_eq!(
             bus.answer_to(&a, id),
@@ -1121,6 +1161,7 @@ mod tests {
             text: "Who?".into(),
             answer: "Me".into(),
             submit: 2,
+            amended: false,
         };
         assert_eq!(
             bus.answer_to(&a, id),

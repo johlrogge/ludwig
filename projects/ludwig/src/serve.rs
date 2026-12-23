@@ -558,7 +558,8 @@ mod tests {
         assert_eq!(
             send(Request::AnswerTo(second)),
             Reply::Answer(Answer::Closed {
-                reply: Some("Yes".into())
+                reply: Some("Yes".into()),
+                amended: false,
             })
         );
         assert_eq!(

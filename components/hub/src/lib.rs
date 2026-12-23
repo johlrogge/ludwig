@@ -734,6 +734,12 @@ impl Hub {
         self.settle(|bus, now| bus.answer(item, filled, now))
     }
 
+    /// The operator amends his answer to a part of a question to him; the repo that asked
+    /// is told in a message from him, which wants a reply.
+    pub fn amend(&self, item: MessageId, part: PartNo, text: String) -> Result<(), HubError> {
+        self.settle(|bus, now| bus.amend(item, part, text, now))
+    }
+
     /// What the operator wrote in the boxes of a question but didn't submit: these parts
     /// replace those kept for it, and a blank one is none. Only parts not answered yet of
     /// an open question to him have drafts.
@@ -1130,7 +1136,8 @@ mod tests {
         assert_eq!(
             hub.answer_to(&sender(), answered),
             Ok(Answer::Closed {
-                reply: Some("5839".into())
+                reply: Some("5839".into()),
+                amended: false,
             })
         );
         assert_eq!(
@@ -1139,7 +1146,10 @@ mod tests {
         );
         assert_eq!(
             hub.answer_to(&sender(), document),
-            Ok(Answer::Closed { reply: None })
+            Ok(Answer::Closed {
+                reply: None,
+                amended: false
+            })
         );
         assert_eq!(
             hub.file(document, 1).unwrap(),
@@ -1484,7 +1494,7 @@ mod tests {
         let ended = session("session-d");
         let noon = "2026-12-21T11:00:00Z".parse().unwrap();
         log.append(&Bus::default().arrive(&ended, noon)).unwrap();
-        let logs = ["old", "new", "issues", "parts"];
+        let logs = ["old", "new", "issues", "parts", "amended"];
         let logs = logs.map(|log| format!("bus/tests/{log}.jsonl"));
         for file in logs {
             // In the sample, Ludwig started the session of ludwig, and nobody that of mdma.

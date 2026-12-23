@@ -165,6 +165,15 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ],
     ["ludwig 21 Dec 12:00", "Ended", "No status yet", "/projects/ludwig"],
     [
+      "You to repo ludwig 21 Dec 12:12",
+      "Not taken yet",
+      'Amended answer to 12 part 1 ("Before the release"):',
+      "0.3.0",
+      "It was:",
+      "0.2.0",
+      "If you acted on the earlier answer, say in your reply what you did about it.",
+    ],
+    [
       "You to repo beacon 21 Dec 12:12",
       "Not taken yet",
       "work on #2 (Read the sensors)",
@@ -192,12 +201,12 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Before the release",
       "Which version?",
       "You:",
-      "0.2.0",
+      "0.3.0",
       "Notes?",
       "You:",
       "None",
     ],
-    ["Which version?", "You:", "0.2.0"],
+    ["Which version?", "You:", "0.3.0"],
     ["Notes?", "You:", "None"],
     ["mdma 21 Dec 12:07", "The release notes", "NOTES.md", "Read"],
     ["ludwig 21 Dec 12:06", "Merge the page branch?", "You:", "Yes"],
@@ -524,7 +533,7 @@ Deno.test("a lost connection shows, and nothing claims to be current", () => {
 Deno.test("a repo called You doesn't look like the operator", () => {
   const bylines = (party: string | null) => {
     const reply = { from: party, at: "12:01", text: "Yes", proven: true };
-    const sent = sample.messages.slice(0, 1).map((message) => ({
+    const sent = sample.messages.slice(1, 2).map((message) => ({
       ...message,
       from: party,
       at: "12:00",
@@ -1155,6 +1164,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "Waits for an answer. Last heard from 21 Dec 12:12",
         "now: Writing the probe (0m ago)",
         "Waiting for you: 3",
+        "Messages not taken yet: 1",
         "Command ci, 21 Dec 12:12: waits for you",
         "Command status, 21 Dec 12:12: ran, exit 0",
         "goals 1/3 done · on: Decks show work",

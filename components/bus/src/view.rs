@@ -116,6 +116,30 @@ pub struct PartView {
     pub answered_at: Option<String>,
     /// What the operator wrote but didn't submit; the hub fills it in.
     pub draft: Option<String>,
+    /// If the operator amended `answer`, which is then its latest text.
+    pub amended: Option<Amended>,
+    /// Whether the operator can amend `answer`: it has one, and the repo that asked is
+    /// known.
+    pub amendable: bool,
+}
+
+/// How an answer was amended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Amended {
+    /// When it was last amended.
+    pub at: String,
+    /// The texts it had before, the latest first.
+    pub was: Vec<Earlier>,
+    /// The operator's message that told the repo of the latest amendment.
+    pub notice: MessageId,
+}
+
+/// A text that an answer had before it was amended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Earlier {
+    pub text: String,
+    /// When it was given, or amended to it.
+    pub at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -228,6 +252,19 @@ where
                 answer: given.map(|given| given.text.clone()),
                 answered_at: given.map(|given| show(given.at)),
                 draft: None,
+                amended: given.and_then(|given| {
+                    let amended = given.amended?;
+                    let was = given.was.iter().rev().map(|earlier| Earlier {
+                        text: earlier.text.clone(),
+                        at: show(earlier.at),
+                    });
+                    Some(Amended {
+                        at: show(amended.at),
+                        was: was.collect(),
+                        notice: amended.notice,
+                    })
+                }),
+                amendable: bus.amendable(message, given),
             }
         });
         parts.collect()
@@ -389,6 +426,10 @@ mod tests {
     /// sample.
     const PARTS_LOG: &str = include_str!("../tests/parts.jsonl");
 
+    /// An answer to a part, amended, and the message that told its repo. The hub's tests
+    /// add it to the sample.
+    const AMENDED_LOG: &str = include_str!("../tests/amended.jsonl");
+
     fn parse(log: &str) -> impl Iterator<Item = Fact> {
         log.trim()
             .lines()
@@ -430,7 +471,9 @@ mod tests {
                                 "options": [],
                                 "answer": null,
                                 "answeredAt": null,
-                                "draft": null
+                                "draft": null,
+                                "amended": null,
+                                "amendable": false
                             }
                         ],
                         "at": "21 Dec 12:03",
@@ -479,7 +522,9 @@ mod tests {
                                 "options": [],
                                 "answer": null,
                                 "answeredAt": null,
-                                "draft": null
+                                "draft": null,
+                                "amended": null,
+                                "amendable": false
                             }
                         ],
                         "at": "21 Dec 12:04",
@@ -543,7 +588,9 @@ mod tests {
                                 "options": [],
                                 "answer": "Yes",
                                 "answeredAt": "21 Dec 12:06",
-                                "draft": null
+                                "draft": null,
+                                "amended": null,
+                                "amendable": false
                             }
                         ]
                     },
@@ -573,13 +620,21 @@ mod tests {
             .chain(parse(STARTED_LOG))
             .chain(parse(ISSUES_LOG))
             .chain(parse(PARTS_LOG))
+            .chain(parse(AMENDED_LOG))
             .map(|fact| fact.to_line().unwrap())
             .collect();
         assert_eq!(
             lines.join("\n"),
-            [OLD_LOG, NEW_LOG, STARTED_LOG, ISSUES_LOG, PARTS_LOG]
-                .map(str::trim)
-                .join("\n")
+            [
+                OLD_LOG,
+                NEW_LOG,
+                STARTED_LOG,
+                ISSUES_LOG,
+                PARTS_LOG,
+                AMENDED_LOG
+            ]
+            .map(str::trim)
+            .join("\n")
         );
     }
 
@@ -717,7 +772,9 @@ mod tests {
                     "options": [],
                     "answer": "Joakim, on his phone too",
                     "answeredAt": "21 Dec 12:10",
-                    "draft": null
+                    "draft": null,
+                    "amended": null,
+                    "amendable": false
                 },
                 {
                     "part": 2,
@@ -725,7 +782,9 @@ mod tests {
                     "options": ["5839", "8080"],
                     "answer": null,
                     "answeredAt": null,
-                    "draft": null
+                    "draft": null,
+                    "amended": null,
+                    "amendable": false
                 }
             ])
         );
@@ -741,6 +800,46 @@ mod tests {
             "the last answer closes it"
         );
         assert_eq!(newest.reply, None);
+    }
+
+    #[test]
+    fn an_amended_answer_shows_its_latest_text_and_the_earlier_in_its_old_place() {
+        let logs = [OLD_LOG, NEW_LOG, PARTS_LOG, AMENDED_LOG];
+        let bus = Bus::replay(logs.into_iter().flat_map(parse));
+        let view = bus.view(&cet(), &Colors::new());
+        let newest = &view.history[0];
+        assert_eq!(
+            (newest.item.id.to_string(), newest.item.at.as_str()),
+            ("12".to_owned(), "21 Dec 12:12")
+        );
+        assert_eq!(
+            serde_json::to_value(&newest.parts[0]).unwrap(),
+            json!({
+                "part": 1,
+                "text": "Which version?",
+                "options": [],
+                "answer": "0.3.0",
+                "answeredAt": "21 Dec 12:12",
+                "draft": null,
+                "amended": {
+                    "at": "21 Dec 12:12",
+                    "was": [{ "text": "0.2.0", "at": "21 Dec 12:12" }],
+                    "notice": 13
+                },
+                "amendable": true
+            })
+        );
+        assert_eq!(newest.parts[1].amended, None);
+        let waiting = view.waiting.iter().find(|i| i.item.id.to_string() == "11");
+        let amendable: Vec<_> = waiting.unwrap().parts.iter().map(|p| p.amendable).collect();
+        assert_eq!(amendable, [true, false], "only the part with an answer");
+        let notice = &view.messages[0];
+        assert_eq!(
+            (notice.id.to_string(), notice.from.as_ref()),
+            ("13".into(), None)
+        );
+        assert_eq!(notice.to.to_string(), "ludwig");
+        assert!(notice.text.starts_with("Amended answer to 12 part 1"));
     }
 
     #[test]

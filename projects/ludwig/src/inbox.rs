@@ -423,6 +423,58 @@ Answer with: ludwig reply 7 \"…\"
         assert!(print.ends_with("\nThe operator has answered it:\n\n  5839\n"));
     }
 
+    /// The operator's notice that he amended his answer to question 1, as the bus writes it.
+    fn amendment_notice() -> Incoming {
+        let mut bus = bus::Bus::default();
+        let speaker = bus::Door::Shared.admit(sender(), &bus).unwrap();
+        let now = "2026-12-21T11:00:00Z".parse().unwrap();
+        let ask = bus::Ask::new(None, "Merge the page branch?");
+        let (item, facts) = bus.ask(&speaker, ask, vec![], now).unwrap();
+        bus.apply(facts);
+        bus.apply(bus.reply(item, "Yes".into(), now).unwrap());
+        let part = bus::PartNo::FIRST;
+        bus.apply(bus.amend(item, part, "No, not yet".into(), now).unwrap());
+        bus.untaken(&speaker).next().unwrap()
+    }
+
+    #[test]
+    fn an_amended_answer_comes_from_the_operator_and_wants_a_reply() {
+        let notice = amendment_notice();
+        let print = render(&notice);
+        assert_eq!(
+            print,
+            "Message 2 from the operator
+
+  Amended answer to 1 (\"Merge the page branch?\"):
+
+  No, not yet
+
+  It was:
+
+  Yes
+
+  If you acted on the earlier answer, say in your reply what you did about it.
+
+It stays in `ludwig inbox --open` until it has a reply. When you have acted on it, reply with: \
+             ludwig reply 2 \"…\"
+"
+        );
+
+        let address = "inproc://inbox-amended";
+        let counted = Arc::new(Counted::default());
+        let canned = Canned {
+            unanswered: vec![notice],
+            ..canned(Some("1"), false)
+        };
+        let running = daemon_with(address, canned, &counted);
+        let mut patience = Patience::new(|_| panic!("waited"), |line| panic!("{line}"));
+        let mut out = watched(|| {});
+        let open = receiving(address, false, true, &mut patience, &mut out);
+        running.stop();
+        assert_eq!(open.unwrap(), Success::code(0));
+        assert_eq!(String::from_utf8(out.written).unwrap(), print);
+    }
+
     #[test]
     fn a_wait_ends_with_a_message_or_an_error() {
         let seen = Seen::default();
@@ -621,6 +673,7 @@ Answer with: ludwig reply 7 \"…\"
             answer: Answer::Open { later: false },
             guide: guide.map(str::to_owned),
             message,
+            unanswered: vec![],
         }
     }
 

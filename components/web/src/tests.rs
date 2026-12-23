@@ -204,7 +204,8 @@ async fn a_reply_is_recorded() {
         assert_eq!(
             answer_to(&hub, "1"),
             Answer::Closed {
-                reply: Some("Yes".into())
+                reply: Some("Yes".into()),
+                amended: false,
             }
         );
     }
@@ -250,6 +251,7 @@ async fn answers_are_recorded_part_by_part() {
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let yes = Answer::Closed {
         reply: Some("Yes".into()),
+        amended: false,
     };
     assert_eq!(answer_to(&hub, "2"), yes);
 }
@@ -314,6 +316,93 @@ async fn an_answer_to_parts_is_refused_with_its_reason() {
     );
     let response = send(&hub, post("/answers"), "nonsense").await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn an_answer_is_amended_and_its_repo_told() {
+    let hub = asked_in_parts();
+    for (path, body) in [
+        ("/answers", r#"{"item":1,"parts":[{"part":1,"text":"Me"}]}"#),
+        ("/replies", r#"{"item":2,"text":"Yes"}"#),
+    ] {
+        let response = send(&hub, post(path), body).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path}");
+    }
+    let body = r#"{"item":1,"part":1,"text":"Joakim"}"#;
+    let response = send(&hub, post("/amendments"), body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let Answer::Parts { given, .. } = answer_to(&hub, "1") else {
+        panic!("{:?}", answer_to(&hub, "1"));
+    };
+    assert_eq!(
+        (given[0].answer.as_str(), given[0].amended),
+        ("Joakim", true)
+    );
+    let body = r#"{"item":2,"part":1,"text":"No"}"#;
+    let response = send(&hub, post("/amendments"), body).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let no = Answer::Closed {
+        reply: Some("No".into()),
+        amended: true,
+    };
+    assert_eq!(answer_to(&hub, "2"), no);
+    let told: Vec<_> = std::iter::from_fn(|| hub.next_message(&sender()))
+        .take(3)
+        .collect();
+    let told: Vec<_> = told
+        .iter()
+        .map(|m| (m.id.to_string(), m.from.clone()))
+        .collect();
+    let from_operator = |id: &str| (id.to_owned(), None);
+    assert_eq!(told, [from_operator("3"), from_operator("4")]);
+
+    let to_utsikt = Ask::new(Some("utsikt".parse().unwrap()), "Port?");
+    hub.ask(&sender(), to_utsikt, vec![]).unwrap();
+    let long = format!(r#"{{"item":2,"part":1,"text":"{}"}}"#, "a".repeat(1001));
+    for (body, status, error) in [
+        (
+            r#"{"item":1,"part":2,"text":"80"}"#,
+            409,
+            "part 2 of 1 has no answer yet, so there is none to amend",
+        ),
+        (
+            r#"{"item":1,"part":1,"text":"Joakim"}"#,
+            400,
+            "the answer to part 1 of 1 is that text already",
+        ),
+        (
+            r#"{"item":1,"part":1,"text":" "}"#,
+            400,
+            "the text is empty",
+        ),
+        (r#"{"item":1,"part":3,"text":"x"}"#, 400, "1 has no part 3"),
+        (
+            &long,
+            400,
+            "the answer to part 1 is longer than 1000 characters",
+        ),
+        (
+            r#"{"item":5,"part":1,"text":"x"}"#,
+            400,
+            "5 is between repos, or to one: only the answers to questions to the operator can be amended",
+        ),
+        (
+            r#"{"item":9,"part":1,"text":"x"}"#,
+            404,
+            "there is no question or document 9",
+        ),
+    ] {
+        let response = send(&hub, post("/amendments"), body).await;
+        assert_eq!(response.status(), status, "{body}");
+        assert_eq!(error_of(response).await, error);
+    }
+    let elsewhere = Request::post("/amendments")
+        .header(HOST, HOST_OK)
+        .header(ORIGIN, "http://evil.example")
+        .header(CONTENT_TYPE, "application/json");
+    let body = r#"{"item":2,"part":1,"text":"Maybe"}"#;
+    let response = send(&hub, elsewhere, body).await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -460,7 +549,14 @@ async fn a_document_is_put_off_taken_back_and_read() {
             r#"{"item":2,"later":false}"#,
             Answer::Open { later: false },
         ),
-        ("/read", r#"{"item":2}"#, Answer::Closed { reply: None }),
+        (
+            "/read",
+            r#"{"item":2}"#,
+            Answer::Closed {
+                reply: None,
+                amended: false,
+            },
+        ),
     ] {
         let response = send(&hub, post(path), body).await;
         assert_eq!(response.status(), StatusCode::NO_CONTENT, "{path} {body}");
@@ -564,7 +660,8 @@ async fn the_operator_answers_a_repos_question_once() {
     assert_eq!(
         answer_to(&hub, "2"),
         Answer::Closed {
-            reply: Some("80".into())
+            reply: Some("80".into()),
+            amended: false,
         }
     );
 }
@@ -951,7 +1048,8 @@ async fn a_device_pairs_with_the_code_from_this_computer() {
     assert_eq!(
         answer_to(&hub, "1"),
         Answer::Closed {
-            reply: Some("Yes".into())
+            reply: Some("Yes".into()),
+            amended: false,
         }
     );
     let view = hub.subscribe().unwrap().borrow().clone();

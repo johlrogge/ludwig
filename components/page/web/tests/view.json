@@ -27,7 +27,9 @@
           ],
           "answer": null,
           "answeredAt": null,
-          "draft": null
+          "draft": null,
+          "amended": null,
+          "amendable": false
         }
       ]
     },
@@ -68,7 +70,9 @@
           "options": [],
           "answer": "Joakim, on his phone too",
           "answeredAt": "21 Dec 12:10",
-          "draft": null
+          "draft": null,
+          "amended": null,
+          "amendable": true
         },
         {
           "part": 2,
@@ -79,7 +83,9 @@
           ],
           "answer": null,
           "answeredAt": null,
-          "draft": null
+          "draft": null,
+          "amended": null,
+          "amendable": false
         }
       ]
     }
@@ -103,7 +109,9 @@
           "options": [],
           "answer": null,
           "answeredAt": null,
-          "draft": null
+          "draft": null,
+          "amended": null,
+          "amendable": false
         }
       ]
     }
@@ -188,9 +196,20 @@
           "part": 1,
           "text": "Which version?",
           "options": [],
-          "answer": "0.2.0",
+          "answer": "0.3.0",
           "answeredAt": "21 Dec 12:12",
-          "draft": null
+          "draft": null,
+          "amended": {
+            "at": "21 Dec 12:12",
+            "was": [
+              {
+                "text": "0.2.0",
+                "at": "21 Dec 12:12"
+              }
+            ],
+            "notice": 13
+          },
+          "amendable": true
         },
         {
           "part": 2,
@@ -198,7 +217,9 @@
           "options": [],
           "answer": "None",
           "answeredAt": "21 Dec 12:11",
-          "draft": null
+          "draft": null,
+          "amended": null,
+          "amendable": true
         }
       ]
     },
@@ -237,7 +258,9 @@
           "options": [],
           "answer": "Yes",
           "answeredAt": "21 Dec 12:06",
-          "draft": null
+          "draft": null,
+          "amended": null,
+          "amendable": true
         }
       ]
     },
@@ -255,6 +278,20 @@
     }
   ],
   "messages": [
+    {
+      "id": 13,
+      "from": null,
+      "to": "ludwig",
+      "color": null,
+      "at": "21 Dec 12:12",
+      "text": "Amended answer to 12 part 1 (\"Before the release\"):\n\n0.3.0\n\nIt was:\n\n0.2.0\n\nIf you acted on the earlier answer, say in your reply what you did about it.",
+      "files": [],
+      "taken": false,
+      "open": false,
+      "reply": null,
+      "proven": true,
+      "issue": null
+    },
     {
       "id": 10,
       "from": null,
@@ -423,7 +460,7 @@
         3
       ],
       "forYou": 3,
-      "untaken": 0,
+      "untaken": 1,
       "blocked": {
         "reason": "The sandbox has no network, so the probe can't run",
         "at": "21 Dec 12:11",

@@ -22,7 +22,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use bus::{ErrandId, Filled, MessageId, PartAnswer, Refusal, RepoName};
+use bus::{ErrandId, Filled, MessageId, PartAnswer, PartNo, Refusal, RepoName};
 use devices::{DeviceId, DeviceName, PairError, Token};
 use hub::{DraftsError, Hub, HubError, RunError, View, WorkError};
 use issue::IssueNumber;
@@ -107,6 +107,7 @@ pub fn router(hub: Hub, door: Door) -> Router {
         .route("/files/{item}/{n}", get(file))
         .route("/replies", post(reply))
         .route("/answers", post(answer))
+        .route("/amendments", post(amend))
         .route("/drafts", post(save_drafts))
         .route("/runs", post(answer_run))
         .route("/read", post(read))
@@ -350,6 +351,15 @@ struct AnswersRequest {
     parts: Vec<PartAnswer>,
 }
 
+/// A new text for the operator's answer to a part of a question to him; a question in one
+/// part has only the part 1.
+#[derive(Deserialize)]
+struct AmendRequest {
+    item: MessageId,
+    part: PartNo,
+    text: String,
+}
+
 /// What the operator wrote in the boxes of a question but didn't submit: it replaces what
 /// was kept for it.
 #[derive(Deserialize)]
@@ -514,6 +524,13 @@ async fn answer(State(hub): State<Hub>, body: Bytes) -> Response {
     .await
 }
 
+async fn amend(State(hub): State<Hub>, body: Bytes) -> Response {
+    record(body, move |r: AmendRequest| {
+        hub.amend(r.item, r.part, r.text)
+    })
+    .await
+}
+
 async fn save_drafts(State(hub): State<Hub>, body: Bytes) -> Response {
     record(body, move |r: DraftsRequest| {
         let parts = r.parts.into_iter().map(|a| (a.part, a.text));
@@ -600,7 +617,10 @@ fn status_of(error: &HubError) -> StatusCode {
             | Refusal::OwnMessage(_)
             | Refusal::ForARepo(_)
             | Refusal::NotFor { .. }
-            | Refusal::NotFrom { .. } => StatusCode::BAD_REQUEST,
+            | Refusal::NotFrom { .. }
+            | Refusal::SameAnswer { .. }
+            | Refusal::AmendsNoDocument(_)
+            | Refusal::AmendsOnlyOwn(_) => StatusCode::BAD_REQUEST,
             Refusal::AnotherRepo { .. }
             | Refusal::AnothersSession { .. }
             | Refusal::OperatorOnly(_)
@@ -610,6 +630,8 @@ fn status_of(error: &HubError) -> StatusCode {
             }
             Refusal::AlreadyClosed(_)
             | Refusal::PartAnswered { .. }
+            | Refusal::NotAnswered { .. }
+            | Refusal::UnknownAsker(_)
             | Refusal::AlreadyTaken(_)
             | Refusal::NotBlockedOn { .. } => StatusCode::CONFLICT,
         },
