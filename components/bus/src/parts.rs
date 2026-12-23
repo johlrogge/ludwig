@@ -17,6 +17,9 @@ pub const MOST_PARTS: usize = 8;
 /// The most characters in the text of one part.
 pub const LONGEST_PART: usize = 1000;
 
+/// The most characters in the answer to one part, or its draft, through the page's form.
+pub const LONGEST_ANSWER: usize = 1000;
+
 /// A part of a question, counted from 1.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -95,6 +98,10 @@ pub enum BadParts {
     NoAnswer,
     #[error("part {0} is answered twice")]
     Twice(PartNo),
+    #[error("the answer to part {0} is longer than {LONGEST_ANSWER} characters")]
+    AnswerTooLong(PartNo),
+    #[error("the draft of part {0} is longer than {LONGEST_ANSWER} characters")]
+    DraftTooLong(PartNo),
 }
 
 impl Parts {
@@ -211,6 +218,18 @@ impl Filled {
     /// The answer to a question in one part.
     pub fn one(text: String) -> Result<Self, Refusal> {
         Self::new(vec![(PartNo::FIRST, text)])
+    }
+
+    /// Refuses an answer longer than [`LONGEST_ANSWER`].
+    pub(crate) fn bounded(self) -> Result<Self, Refusal> {
+        match self
+            .0
+            .iter()
+            .find(|(_, text)| text.chars().count() > LONGEST_ANSWER)
+        {
+            Some((part, _)) => Err(BadParts::AnswerTooLong(*part).into()),
+            None => Ok(self),
+        }
     }
 }
 

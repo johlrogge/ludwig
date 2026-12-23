@@ -36,12 +36,14 @@
 // POST /replies  ReplyRequest: answers a question, or replies to a document. Closes it.
 //                Also answers a question that one repo asked another.
 // POST /answers  AnswersRequest: answers some parts of a question to the operator, each
-//                once; it closes when every part is answered. 400 for no part, a blank
-//                answer, a part twice or a part it doesn't have; 409 for a part that is
-//                answered already.
+//                once, at most 1000 characters each; it closes when every part is
+//                answered. 400 for no part, a blank or too long answer, a part twice or a
+//                part it doesn't have; 409 for a part that is answered already.
 // POST /drafts   DraftsRequest: keeps each part's text as its draft in place of the one
 //                kept, until the part is answered; a blank one is none. Other parts keep
-//                theirs, so drafts from several devices meet part by part.
+//                theirs, so drafts from several devices meet part by part. 400 for a draft
+//                longer than 1000 characters, 413 when all drafts together would take
+//                more than 256 KiB.
 //                Not a fact: it outlives a restart, but isn't in the log. 400 for a part
 //                the question doesn't have, 409 for one that is answered already.
 // POST /read     ReadRequest: marks a document as read, without a reply. Closes it.

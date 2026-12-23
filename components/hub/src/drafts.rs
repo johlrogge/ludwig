@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use bus::{Bus, MessageId, PartNo, Refusal};
+use bus::{BadParts, Bus, LONGEST_ANSWER, MessageId, PartNo, Refusal};
 use chrono::{DateTime, Utc};
 
 /// The drafts, by question and part; never a blank one.
@@ -22,7 +22,12 @@ pub enum DraftsError {
     /// replace them.
     #[error("drafts are not kept until the drafts that could not be read are moved away: {0}")]
     Stuck(String),
+    #[error("the drafts would take more than {} KiB: submit or clear some first", LARGEST_DRAFTS / 1024)]
+    TooLarge,
 }
+
+/// The most bytes that all drafts together take.
+pub const LARGEST_DRAFTS: usize = 256 * 1024;
 
 /// Where the drafts are kept, as the bytes of one JSON document.
 pub trait DraftStore: Send {
@@ -137,6 +142,12 @@ impl Drafts {
         parts: Vec<(PartNo, String)>,
     ) -> Result<Self, Refusal> {
         bus.may_draft(item, parts.iter().map(|(part, _)| *part))?;
+        let long = parts
+            .iter()
+            .find(|(_, text)| text.chars().count() > LONGEST_ANSWER);
+        if let Some((part, _)) = long {
+            return Err(BadParts::DraftTooLong(*part).into());
+        }
         let mut drafts = self.0.clone();
         let of_item = drafts.entry(item).or_default();
         for (part, text) in parts {
@@ -153,9 +164,13 @@ impl Drafts {
         Ok(Self(drafts))
     }
 
-    /// As they are kept.
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(&self.0).expect("drafts are plain data")
+    /// As they are kept; refused if that takes more than [`LARGEST_DRAFTS`].
+    pub(crate) fn to_bytes(&self) -> Result<Vec<u8>, DraftsError> {
+        let bytes = serde_json::to_vec(&self.0).expect("drafts are plain data");
+        if bytes.len() > LARGEST_DRAFTS {
+            return Err(DraftsError::TooLarge);
+        }
+        Ok(bytes)
     }
 
     /// The draft of a part, if there is one.

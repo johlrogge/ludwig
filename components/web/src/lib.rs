@@ -24,7 +24,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use bus::{ErrandId, Filled, MessageId, PartAnswer, Refusal, RepoName};
 use devices::{DeviceId, DeviceName, PairError, Token};
-use hub::{Hub, HubError, RunError, View, WorkError};
+use hub::{DraftsError, Hub, HubError, RunError, View, WorkError};
 use issue::IssueNumber;
 use runner::{Conversation, RunId, RunnerError};
 use serde::de::DeserializeOwned;
@@ -633,7 +633,10 @@ fn status_of(error: &HubError) -> StatusCode {
         HubError::Pair(PairError::Wrong) => StatusCode::BAD_REQUEST,
         HubError::Pair(PairError::Expired | PairError::Spent) => StatusCode::GONE,
         HubError::Device(_) => StatusCode::NOT_FOUND,
-        HubError::Log(_) | HubError::Files(_) | HubError::Drafts(_) => {
+        HubError::Drafts(DraftsError::TooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
+        HubError::Log(_)
+        | HubError::Files(_)
+        | HubError::Drafts(DraftsError::Write(_) | DraftsError::Stuck(_)) => {
             StatusCode::INTERNAL_SERVER_ERROR
         }
         HubError::Run(error) => match error {

@@ -33,8 +33,8 @@ pub use fact::{
 pub use options::{BadOptions, LONGEST_OPTION, MOST_OPTIONS, Options};
 use parts::Answers;
 pub use parts::{
-    Ask, BadParts, Filled, GivenPart, LONGEST_PART, MOST_PARTS, OpenPart, Part, PartAnswer, PartNo,
-    Parts,
+    Ask, BadParts, Filled, GivenPart, LONGEST_ANSWER, LONGEST_PART, MOST_PARTS, OpenPart, Part,
+    PartAnswer, PartNo, Parts,
 };
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
@@ -597,7 +597,7 @@ impl Bus {
                 Message {
                     kind: Kind::Question { .. },
                     ..
-                } => return self.answer(item, Filled::one(text)?, now),
+                } => return self.record_answer(item, Filled::one(text)?, now),
                 message => &message.session,
             },
             Some(message) => match &message.from {
@@ -618,9 +618,18 @@ impl Bus {
         )])
     }
 
-    /// The facts that record the operator's answers to some parts of a question to him.
-    /// It closes once every part is answered.
+    /// The facts that record the operator's answers to some parts of a question to him,
+    /// each at most [`LONGEST_ANSWER`] characters. It closes once every part is answered.
     pub fn answer(
+        &self,
+        item: MessageId,
+        filled: Filled,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Fact>, Refusal> {
+        self.record_answer(item, filled.bounded()?, now)
+    }
+
+    fn record_answer(
         &self,
         item: MessageId,
         filled: Filled,

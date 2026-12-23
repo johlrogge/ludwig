@@ -274,3 +274,37 @@ fn a_save_changes_only_the_parts_it_gives() {
     hub.save_drafts(item, vec![(part(1), "".into())]).unwrap();
     assert_eq!(drafts_shown(&hub), [None, Some("From here".into()), None]);
 }
+
+#[test]
+fn drafts_and_answers_are_bounded() {
+    let hub = asked(MemoryLog::default(), MemoryDrafts::default());
+    let item: MessageId = "1".parse().unwrap();
+    let long = "é".repeat(bus::LONGEST_ANSWER + 1);
+    let refused = hub.save_drafts(item, vec![(part(2), long.clone())]);
+    let too_long = "the draft of part 2 is longer than 1000 characters";
+    assert!(matches!(refused, Err(HubError::Refused(r)) if r.to_string() == too_long));
+    let filled = Filled::new(vec![(part(2), long)]).unwrap();
+    let refused = hub.answer(item, filled).unwrap_err().to_string();
+    assert_eq!(
+        refused,
+        "the answer to part 2 is longer than 1000 characters"
+    );
+
+    let longest = "a".repeat(bus::LONGEST_ANSWER);
+    let parts: Vec<_> = (1..=8).map(|n| (format!("{n}?"), vec![])).collect();
+    let refused = (0..40).find_map(|_| {
+        let ask = Ask {
+            parts: bus::Parts::new(vec![], parts.clone()).unwrap(),
+            ..Ask::new(None, "More")
+        };
+        let id = hub.ask(&speaker(), ask, vec![]).unwrap();
+        let all = (1..=8).map(|n| (part(n), longest.clone())).collect();
+        hub.save_drafts(id, all).err()
+    });
+    let refused = refused.expect("40 questions of 8 long drafts are too much");
+    assert!(matches!(refused, HubError::Drafts(DraftsError::TooLarge)));
+    assert_eq!(
+        refused.to_string(),
+        "the drafts would take more than 256 KiB: submit or clear some first"
+    );
+}
