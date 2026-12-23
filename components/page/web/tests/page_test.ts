@@ -332,7 +332,7 @@ Deno.test("save keeps every box of a question in parts on the daemon", () => {
       path: "/drafts",
       body: {
         item: 3,
-        parts: [{ part: 1, text: "Joakim" }, { part: 3, text: "Maybe" }],
+        parts: [{ part: 1, text: "Joakim" }],
       },
     },
   });

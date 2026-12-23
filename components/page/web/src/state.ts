@@ -85,7 +85,10 @@ export type Pairing =
 export interface Drafts {
   /** By item id. */
   readonly items: Readonly<Record<number, string>>;
-  /** In the boxes of questions in several parts: by item id, then by part. */
+  /**
+   * Typed in the boxes of questions in several parts and not saved: by item id, then by
+   * part.
+   */
   readonly parts: Readonly<Record<number, PartTexts>>;
   readonly outgoing: Pick<Outgoing, "to" | "text">;
 }
@@ -111,12 +114,15 @@ export interface Work {
   /** What is typed in the item's box. */
   readonly text: string;
   /**
-   * Of a question in several parts, what is in the box of each part not answered yet: what
-   * was typed, else the draft that the daemon keeps. Empty for anything else.
+   * Of a question in several parts, what was typed in this page in the box of a part not
+   * answered yet, until the daemon keeps it as the part's draft. A box shows what was
+   * typed, else the draft. Empty for anything else.
    */
   readonly parts: PartTexts;
-  /** The drafts that the daemon keeps of those parts, as the view shows them. */
+  /** The drafts that the daemon keeps of the parts, as the view shows them. */
   readonly saved: PartTexts;
+  /** The parts not answered yet, of a question in several parts. */
+  readonly open: readonly number[];
   /** The last thing done with the item, until it is over. */
   readonly attempt: Attempt | null;
   /** What was typed before a chosen option took its place, while that is sent. */
@@ -314,6 +320,7 @@ const UNTOUCHED: Work = {
   text: "",
   parts: {},
   saved: {},
+  open: [],
   attempt: null,
   typed: null,
 };
@@ -472,20 +479,27 @@ export function requestFor(
   return isBusy(work) ? null : ACTS[act].request(item, work);
 }
 
-/** The parts whose boxes are filled, in order. */
-function filled({ parts }: Work): AnswersRequest["parts"] {
-  return Object.entries(parts)
-    .filter(([, text]) => text.trim() !== "")
-    .map(([part, text]) => ({ part: Number(part), text }))
-    .sort((a, b) => a.part - b.part);
+/** What the box of a part shows: what was typed in it, else its draft. */
+export function boxOf({ parts, saved }: Work, part: number): string {
+  return parts[part] ?? saved[part] ?? "";
 }
 
-/** Whether the daemon keeps what is in each box of the parts; a blank one is none. */
+/** The parts whose boxes are filled, in order. */
+function filled(work: Work): AnswersRequest["parts"] {
+  return work.open
+    .map((part) => ({ part, text: boxOf(work, part) }))
+    .filter(({ text }) => text.trim() !== "");
+}
+
+/** The same text, as the daemon keeps it: a blank one is none. */
+function kept(text: string | undefined | null): string {
+  return text?.trim() ? text : "";
+}
+
+/** Whether the daemon keeps what was typed in each box. */
 export function isSaved({ parts, saved }: Work): boolean {
-  const kept = (text: string | undefined) => text?.trim() ? text : "";
-  const keys = new Set([...Object.keys(parts), ...Object.keys(saved)]);
-  return [...keys].every((key) =>
-    kept(parts[Number(key)]) === kept(saved[Number(key)])
+  return Object.entries(parts).every(([part, text]) =>
+    kept(text) === kept(saved[Number(part)])
   );
 }
 
@@ -495,22 +509,29 @@ export function inParts(item: Answerable): item is Item {
 }
 
 /**
- * The boxes of the parts not answered yet, of a question in several parts: what was typed
- * in them, else what the daemon keeps as a draft. Answered parts have none.
+ * Of a question in several parts, the parts not answered yet, their drafts, and what was
+ * typed in them that the daemon doesn't keep as their drafts: once it does, another
+ * device's draft shows here too.
  */
 function boxesOf(
   item: Answerable,
   { parts }: Work,
-): Pick<Work, "parts" | "saved"> {
-  if (!inParts(item)) return { parts: {}, saved: {} };
+): Pick<Work, "parts" | "saved" | "open"> {
+  if (!inParts(item)) return { parts: {}, saved: {}, open: [] };
   const open = item.parts.filter(({ answer }) => answer === null);
   return {
     parts: Object.fromEntries(
-      open.map(({ part, draft }) => [part, parts[part] ?? draft ?? ""]),
+      open.flatMap(({ part, draft }) => {
+        const typed = parts[part];
+        return typed === undefined || kept(typed) === kept(draft)
+          ? []
+          : [[part, typed]];
+      }),
     ),
     saved: Object.fromEntries(
       open.flatMap(({ part, draft }) => draft === null ? [] : [[part, draft]]),
     ),
+    open: open.map(({ part }) => part),
   };
 }
 
@@ -668,7 +689,9 @@ export function update(state: State, action: Action): Step<State, Effect> {
     case "draftPart": {
       const { item, part, text } = action;
       const work = state.work[item];
-      if (!work || isBusy(work) || !(part in work.parts)) return still(state);
+      if (!work || isBusy(work) || !work.open.includes(part)) {
+        return still(state);
+      }
       return still(
         withWork(state, item, { parts: { ...work.parts, [part]: text } }),
       );

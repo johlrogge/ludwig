@@ -127,8 +127,9 @@ impl Drafts {
         (Self::default(), Keeper { store, stuck }, Some(problem))
     }
 
-    /// The drafts with the parts of `item` replaced by those given, blank ones left out,
-    /// and without those of items that closed. Refused unless every part given is open.
+    /// The drafts with each part given in place of the one kept, a blank one being none,
+    /// and the other parts as they were; without those of parts that were answered or
+    /// questions that closed. Refused unless every part given is open.
     pub(crate) fn with(
         &self,
         bus: &Bus,
@@ -137,16 +138,18 @@ impl Drafts {
     ) -> Result<Self, Refusal> {
         bus.may_draft(item, parts.iter().map(|(part, _)| *part))?;
         let mut drafts = self.0.clone();
-        drafts.retain(|id, _| bus.may_draft(*id, []).is_ok());
-        let kept: BTreeMap<_, _> = parts
-            .into_iter()
-            .filter(|(_, text)| !text.trim().is_empty())
-            .collect();
-        if kept.is_empty() {
-            drafts.remove(&item);
-        } else {
-            drafts.insert(item, kept);
+        let of_item = drafts.entry(item).or_default();
+        for (part, text) in parts {
+            if text.trim().is_empty() {
+                of_item.remove(&part);
+            } else {
+                of_item.insert(part, text);
+            }
         }
+        for (id, of_item) in &mut drafts {
+            of_item.retain(|part, _| bus.may_draft(*id, [*part]).is_ok());
+        }
+        drafts.retain(|_, of_item| !of_item.is_empty());
         Ok(Self(drafts))
     }
 

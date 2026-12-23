@@ -256,3 +256,21 @@ fn drafts_are_written_outside_the_hubs_lock() {
     assert_eq!(*store.free.lock().unwrap(), [true]);
     store.hub.lock().unwrap().take();
 }
+
+#[test]
+fn a_save_changes_only_the_parts_it_gives() {
+    let hub = asked(MemoryLog::default(), MemoryDrafts::default());
+    let item = "1".parse().unwrap();
+    hub.save_drafts(item, vec![(part(1), "From the phone".into())])
+        .unwrap();
+    hub.save_drafts(item, vec![(part(2), "From here".into())])
+        .unwrap();
+    let both = [
+        Some("From the phone".into()),
+        Some("From here".into()),
+        None,
+    ];
+    assert_eq!(drafts_shown(&hub), both);
+    hub.save_drafts(item, vec![(part(1), "".into())]).unwrap();
+    assert_eq!(drafts_shown(&hub), [None, Some("From here".into()), None]);
+}
