@@ -259,8 +259,14 @@ impl Activities {
         if !self.told.contains_key(&key) && of_repo >= MOST_TOLD {
             return Err(DoingError::TooManySessions(MOST_TOLD));
         }
-        let before = self.told.remove(&key);
+        let mut before = self.told.remove(&key);
         let gap = gap(before.as_ref(), &report, at);
+        // A report that didn't come may have been a subagent's end.
+        if let Some(before) = &mut before
+            && report.sequence > before.sequence.saturating_add(1)
+        {
+            before.agents.clear();
+        }
         let (reported, since, agents) = after(before.as_ref(), report.reported, at);
         let told = Told {
             gap,

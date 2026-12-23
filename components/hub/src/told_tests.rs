@@ -731,3 +731,22 @@ fn a_subagent_s_report_after_a_prompt_says_the_prompt_was_answered() {
     utsikt.told(&a, agent("x", false));
     assert_eq!(utsikt.now(), works(0, 0), "an end too");
 }
+
+#[test]
+fn a_gap_in_the_reports_forgets_the_subagents() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    let tell = |reported, sequence| utsikt.hub.told(&a, reported, sequence, None).unwrap();
+    tell(Reported::Doing(Doing::Idle), 1);
+    tell(agent("x", true), 2);
+    tell(agent("y", true), 3);
+    tell(agent("y", true), 3);
+    assert_eq!(utsikt.now(), works(0, 2), "one sent twice is no gap");
+    tell(agent("z", true), 6);
+    assert_eq!(
+        utsikt.now(),
+        works(0, 1),
+        "x and y may have ended in 4 and 5"
+    );
+}
