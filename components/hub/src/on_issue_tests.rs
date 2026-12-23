@@ -165,20 +165,31 @@ fn only_an_issue_that_the_repo_has_and_isnt_done_can_be_named() {
 }
 
 #[test]
-fn a_claim_never_replaces_the_issue_of_a_proven_session() {
+fn a_claim_never_replaces_the_issue_of_a_proven_session_nor_adds_its_subagents() {
     let overview = Overview::new();
     overview.on(&overview.door("a"), None, "10").unwrap();
-    let claim = Sender {
-        id: "a".parse().unwrap(),
-        dir: "/projects/ludwig".into(),
-        repo: name("ludwig"),
+    let doing = overview.door("b");
+    overview.hub.doing(&doing, "Writing".into()).unwrap();
+    let claimed = |id: &str| {
+        let claim = Sender {
+            id: id.parse().unwrap(),
+            dir: "/projects/ludwig".into(),
+            repo: name("ludwig"),
+        };
+        overview.hub.admit(&Door::Shared, claim).unwrap()
     };
-    let claimed = overview.hub.admit(&Door::Shared, claim).unwrap();
-    let refused = overview.on(&claimed, None, "11");
-    assert!(matches!(
-        refused,
-        Err(HubError::OnIssue(OnIssueError::Doing(DoingError::Proven)))
-    ));
+    let proven = |refused: Result<(), HubError>| {
+        matches!(
+            refused,
+            Err(HubError::OnIssue(OnIssueError::Doing(DoingError::Proven)))
+        )
+    };
+    assert!(proven(overview.on(&claimed("a"), None, "11")));
+    assert!(proven(overview.on(&claimed("a"), Some("minion"), "11")));
+    assert!(proven(overview.on(&claimed("b"), Some("minion"), "11")));
+    let start = named("10", "Start sessions");
+    assert_eq!(overview.on_issues(), [start, stale_hooks()]);
+    overview.on(&doing, Some("minion"), "11").unwrap();
 }
 
 #[test]

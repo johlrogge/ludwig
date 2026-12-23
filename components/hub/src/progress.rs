@@ -158,7 +158,8 @@ impl Progress {
     }
 
     /// The speaker, or its subagent `agent`, works on `issue` now, instead of the one it
-    /// named before. A claim never replaces what was proven. The cap never refuses a
+    /// named before. A claim never replaces what was proven, nor names an issue for a
+    /// subagent of a session that its repo's own door proved. The cap never refuses a
     /// proven speaker: it pushes out the oldest claim of the repo, or, with none, the
     /// oldest naming.
     pub fn name(
@@ -170,7 +171,7 @@ impl Progress {
     ) -> Result<(), OnIssueError> {
         let who = (key(speaker), agent);
         let before = self.named.get(&who);
-        if before.is_some_and(|named| named.proven) && !speaker.is_proven() {
+        if !speaker.is_proven() && self.is_proven(&who.0) {
             return Err(DoingError::Proven.into());
         }
         let proven = speaker.is_proven();
@@ -191,6 +192,16 @@ impl Progress {
         }
         self.named.insert(who, Named { issue, at, proven });
         Ok(())
+    }
+
+    /// Whether the session's own door proved it: by what it said it does, or an issue that
+    /// it or a subagent of it named.
+    fn is_proven(&self, key: &Key) -> bool {
+        let said = self.said.get(key).is_some_and(|said| said.proven);
+        said || self
+            .named
+            .iter()
+            .any(|((of, _), named)| of == key && named.proven)
     }
 
     /// Who of the repo names an issue, and which.
