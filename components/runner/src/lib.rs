@@ -66,8 +66,8 @@ pub struct RunId(pub String);
 pub struct Usage {
     pub memory: Bytes,
     pub processes: usize,
-    /// The processor time that they used since the run started, as systemd's
-    /// `CPUUsageNSec` has it.
+    /// The processor time that they used since the run started: `usage_usec` in its control
+    /// group's `cpu.stat`, the counter that systemd's `CPUUsageNSec` reports too.
     pub cpu: Duration,
 }
 
