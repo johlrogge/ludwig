@@ -5,7 +5,7 @@ use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
-use bus::{Ask, Door, MessageId, Options, Refusal, RepoName, Speaker};
+use bus::{Ask, Door, MessageId, Parts, RepoName, Speaker};
 use chrono::{Local, Utc};
 use errand::BoxedErrands;
 use fact_log::FileLog;
@@ -27,6 +27,7 @@ use tokio::time::MissedTickBehavior;
 
 use crate::Ctx;
 use crate::doors::Doors;
+use crate::drafts::DraftFile;
 use crate::guide;
 use crate::lan;
 
@@ -92,6 +93,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         watch,
         DirFiles,
         goals::DirFiles,
+        DraftFile::in_dir(&data_dir),
         problems,
     )?;
     // The commands that sessions ask for run in a box of their own, never in theirs.
@@ -368,16 +370,18 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
             files,
             issue,
             options,
+            parts,
         } => {
             let to_repo = to.is_some();
-            let options = Options::new(options).map_err(Refusal::from)?;
+            let parts = parts.into_iter().map(|part| (part.text, part.options));
+            let parts = Parts::new(options, parts.collect())?;
             let ask = Ask {
                 to,
                 text,
                 issue,
-                options,
+                parts,
             };
-            ask.check().map_err(Refusal::from)?;
+            ask.check()?;
             sent(hub, to_repo, hub.ask(speaker, ask, files)?)
         }
         Request::Show { text, files, issue } => {
@@ -506,6 +510,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -525,6 +530,7 @@ mod tests {
             files: vec![],
             issue: Some("13".parse().unwrap()),
             options: vec!["Yes".into()],
+            parts: vec![],
         };
         let show = |contents: Vec<u8>| Request::Show {
             text: String::new(),
@@ -567,6 +573,7 @@ mod tests {
             files: vec![],
             issue: None,
             options: options.iter().map(|&o| o.to_owned()).collect(),
+            parts: vec![],
         };
         assert_eq!(
             send(offering(&["Yes", "No\nor yes"])),
@@ -582,11 +589,39 @@ mod tests {
             files: vec![],
             issue: None,
             options: vec!["8080".into()],
+            parts: vec![],
         };
         assert_eq!(
             send(to_a_repo),
             refused("options are for questions to the operator: the repo utsikt sees no buttons")
         );
+        let part = |text: &str, options: &[&str]| ipc::PartRequest {
+            text: text.into(),
+            options: options.iter().map(|&o| o.to_owned()).collect(),
+        };
+        let asking = |to: Option<&str>, options: &[&str], parts| Request::Ask {
+            to: to.map(|to| to.parse().unwrap()),
+            text: "Vision".into(),
+            files: vec![],
+            issue: None,
+            options: options.iter().map(|&o| o.to_owned()).collect(),
+            parts,
+        };
+        let in_parts = |to, options| {
+            let parts = vec![part("Who?", &[]), part("Port?", &["8080"])];
+            asking(to, options, parts)
+        };
+        assert!(
+            matches!(send(in_parts(None, &["Yes"])), Reply::Refused(why) if why.contains("before the first part"))
+        );
+        assert_eq!(
+            send(in_parts(Some("utsikt"), &[])),
+            refused(
+                "parts are for questions to the operator: the repo utsikt sees no answer boxes"
+            )
+        );
+        let one_part = asking(None, &[], vec![part("Who?", &[])]);
+        assert!(matches!(send(one_part), Reply::Refused(why) if why.contains("at least 2")));
         assert_eq!(hub.subscribe().unwrap().borrow().bus.waiting.len(), 1);
 
         let blocked = |reason: &str| Request::Blocked {
@@ -667,6 +702,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap()
@@ -735,6 +771,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -756,6 +793,7 @@ mod tests {
             files: vec![],
             issue: None,
             options: vec![],
+            parts: vec![],
         };
         let known_repos = vec![a.repo.clone()];
         assert_eq!(
@@ -823,6 +861,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -896,6 +935,7 @@ mod tests {
             Watch::new(slow, |_| Ok(None)),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -931,6 +971,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -967,6 +1008,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -993,6 +1035,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -1055,6 +1098,7 @@ mod tests {
             no_sessions(),
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();

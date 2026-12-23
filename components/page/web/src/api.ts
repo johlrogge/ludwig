@@ -35,6 +35,17 @@
 //
 // POST /replies  ReplyRequest: answers a question, or replies to a document. Closes it.
 //                Also answers a question that one repo asked another.
+// POST /answers  AnswersRequest: answers some parts of a question to the operator, each
+//                once, at most 1000 characters each; it closes when every part is
+//                answered. 400 for no part, a blank or too long answer, a part twice or a
+//                part it doesn't have; 409 for a part that is answered already.
+// POST /drafts   DraftsRequest: keeps each part's text as its draft in place of the one
+//                kept, until the part is answered; a blank one is none. Other parts keep
+//                theirs, so drafts from several devices meet part by part. 400 for a draft
+//                longer than 1000 characters, 413 when all drafts together would take
+//                more than 256 KiB.
+//                Not a fact: it outlives a restart, but isn't in the log. 400 for a part
+//                the question doesn't have, 409 for one that is answered already.
 // POST /read     ReadRequest: marks a document as read, without a reply. Closes it.
 //                400 for a question.
 // POST /later    LaterRequest: puts an open item off, or takes it back.
@@ -314,12 +325,33 @@ export interface Item {
   readonly files: readonly FileLink[];
   /** An issue of the repo it comes from, or null. */
   readonly issue: number | null;
+  /** Whether it is a question in parts, answered in one form: each part in its box. */
+  readonly inParts: boolean;
   /**
-   * The answers a question offers, in the order given: each one line of at most 80
-   * characters, at most 6, as the session wrote them; text, never markup. Each is a button
-   * whose answer is exactly its text. Empty for a document and for most questions.
+   * What a question asks, in order: one part, without a text of its own, or from 2 to 8,
+   * each with its text. Empty for a document.
+   */
+  readonly parts: readonly Part[];
+}
+
+/** A part of a question; a question in one part is that part. */
+export interface Part {
+  /** Counted from 1. */
+  readonly part: number;
+  /** What it asks, at most 1000 characters; null for the question itself. */
+  readonly text: string | null;
+  /**
+   * The answers it offers, in the order given: each one line of at most 80 characters, at
+   * most 6, as the session wrote them; text, never markup. Each is a button whose answer
+   * is exactly its text. Empty for most.
    */
   readonly options: readonly string[];
+  /** The operator's answer, once it is given. */
+  readonly answer: string | null;
+  /** When it was given, ready to show. */
+  readonly answeredAt: string | null;
+  /** What the operator saved but didn't submit, for a part not answered yet. */
+  readonly draft: string | null;
 }
 
 /** A file as it was when it was sent. */
@@ -605,12 +637,35 @@ export interface HistoryEntry {
   readonly at: string;
   readonly text: string;
   readonly files: readonly FileLink[];
-  /** Null for a status, and for a document that was only marked as read. */
+  /**
+   * A document's reply, or the answer to a question that isn't in parts; null for a
+   * status, a question in parts, and a document that was only marked as read.
+   */
   readonly reply: string | null;
+  /** Whether it is a question in parts, whose answers are in `parts`. */
+  readonly inParts: boolean;
+  /** What a question asked, with every answer; empty for anything else. */
+  readonly parts: readonly Part[];
 }
 
 export interface ReplyRequest {
   readonly item: number;
+  readonly text: string;
+}
+
+export interface AnswersRequest {
+  readonly item: number;
+  readonly parts: readonly PartText[];
+}
+
+/** The boxes of a question that the operator keeps for later: those typed in. */
+export interface DraftsRequest {
+  readonly item: number;
+  readonly parts: readonly PartText[];
+}
+
+export interface PartText {
+  readonly part: number;
   readonly text: string;
 }
 

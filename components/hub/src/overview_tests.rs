@@ -78,6 +78,7 @@ impl Overview {
             watch,
             issues.clone(),
             goals.clone(),
+            crate::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();

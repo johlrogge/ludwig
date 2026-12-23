@@ -227,12 +227,19 @@ export function saved(store: () => DraftStore): Drafts {
     const json = store().getItem(DRAFTS_KEY);
     store().removeItem(DRAFTS_KEY);
     if (json === null) return NO_DRAFTS;
-    const { items, outgoing } = JSON.parse(json) as Partial<Drafts>;
+    const { items, parts = {}, outgoing } = JSON.parse(json) as Partial<
+      Drafts
+    >;
     const isText = (value: unknown) => typeof value === "string";
-    const valid = typeof items === "object" && items !== null &&
-      Object.values(items).every(isText) && isText(outgoing?.to) &&
-      isText(outgoing?.text);
-    return valid ? { items, outgoing: outgoing! } : NO_DRAFTS;
+    const isTexts = (value: unknown): value is Record<string, string> =>
+      typeof value === "object" && value !== null &&
+      Object.values(value).every(isText);
+    // A page from before parts kept none.
+    const valid = isTexts(items) && isTexts(outgoing) &&
+      isText(outgoing?.to) && isText(outgoing?.text) &&
+      typeof parts === "object" && parts !== null &&
+      Object.values(parts).every(isTexts);
+    return valid ? { items, parts, outgoing: outgoing! } : NO_DRAFTS;
   } catch {
     return NO_DRAFTS;
   }

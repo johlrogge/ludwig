@@ -145,6 +145,7 @@ mod tests {
             Watch::new(MemorySessions::default(), |_| Ok(None)),
             issue::MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            hub::MemoryDrafts::default(),
             vec![],
         )
         .unwrap()

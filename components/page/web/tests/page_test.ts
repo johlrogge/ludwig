@@ -9,6 +9,8 @@ import { FakeDocument, FakeElement } from "./dom.ts";
 import {
   after,
   init,
+  onePart,
+  part,
   question,
   running,
   sample,
@@ -82,7 +84,7 @@ const isDisabled = (node: FakeElement) =>
 
 Deno.test("the sample view is shown in full, what waits first", () => {
   const { root, shown } = open(arrived());
-  assert.equal(shown.title, "(3) Ludwig");
+  assert.equal(shown.title, "(4) Ludwig");
   assert.deepEqual(texts(root.all("h2")), [
     "Overview",
     "Waiting for you",
@@ -97,10 +99,20 @@ Deno.test("the sample view is shown in full, what waits first", () => {
   assert.deepEqual(root.all("article").map((item) => texts(linesIn(item))), [
     ["ludwig 21 Dec 12:03", "Is this the right vision?", "VISION.md"],
     ["ludwig 21 Dec 12:05", "shots/dark.png"],
+    [
+      "ludwig 21 Dec 12:09",
+      "Vision questions",
+      "Who is it for?",
+      "You, 21 Dec 12:10:",
+      "Joakim, on his phone too",
+      "Which port?",
+    ],
   ]);
   const cards = section(root, "overview").all("li");
   const outside = root.all("li").filter((li) => !cards.includes(li));
   assert.deepEqual(outside.map((li) => texts(linesIn(li))), [
+    ["Who is it for?", "You, 21 Dec 12:10:", "Joakim, on his phone too"],
+    ["Which port?"],
     [
       "ludwig /projects/ludwig",
       "Running since 21 Dec 12:01, using 1.2 GB of 8 GB, 14 processes",
@@ -131,7 +143,7 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Working",
       "Building the page",
       "/home/nannette/projects/ludwig",
-      "Waiting for you: 2",
+      "Waiting for you: 3",
     ],
     [
       "mdma 21 Dec 12:09",
@@ -175,6 +187,18 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Can you use this view?",
       "view.ts",
     ],
+    [
+      "ludwig 21 Dec 12:12",
+      "Before the release",
+      "Which version?",
+      "You:",
+      "0.2.0",
+      "Notes?",
+      "You:",
+      "None",
+    ],
+    ["Which version?", "You:", "0.2.0"],
+    ["Notes?", "You:", "None"],
     ["mdma 21 Dec 12:07", "The release notes", "NOTES.md", "Read"],
     ["ludwig 21 Dec 12:06", "Merge the page branch?", "You:", "Yes"],
     ["ludwig 21 Dec 12:02", "Building the page"],
@@ -188,6 +212,7 @@ Deno.test("a question can be answered, a document read or replied to", () => {
     [
       ["Yes", "Not yet", "Send answer", "Later"],
       ["Mark as read", "Send reply", "Later"],
+      ["5839", "8080", "Submit", "Save", "Later"],
     ],
   );
 });
@@ -195,7 +220,9 @@ Deno.test("a question can be answered, a document read or replied to", () => {
 Deno.test("an answer the question offers is a button that answers with its text", () => {
   const options = ["<b>No</b>", "Yes, but\tlater"];
   const { root, effects, dispatch } = open(
-    arrived(withItems([{ ...question(3), options }, question(4)])),
+    arrived(
+      withItems([{ ...question(3), parts: [onePart(options)] }, question(4)]),
+    ),
   );
   const [offering, plain] = root.all("article");
   assert.deepEqual(texts(offering!.all("button")).slice(0, 2), options);
@@ -218,6 +245,111 @@ Deno.test("an answer the question offers is a button that answers with its text"
   dispatch({ type: "failed", item: 3, error: "Disk full" });
   assert.equal(box!.value, "half an ans", "what he had typed is back");
   assert.ok(!isDisabled(button(offering!, "Yes, but\tlater")));
+});
+
+/** A question in three parts, of which the second is answered and the third offers two. */
+const inThree = {
+  ...question(3),
+  inParts: true,
+  parts: [
+    part(1),
+    part(2, { answer: "**Me**", answeredAt: "21 Dec 12:05" }),
+    part(3, { options: ["Yes", "No"], draft: "Maybe" }),
+  ],
+};
+
+Deno.test("a question in parts has a box for each open part and one submit", () => {
+  const { root, effects, dispatch } = open(arrived(withItems([inThree])));
+  const [article] = root.all("article");
+  assert.deepEqual(texts(article!.all("label")), [
+    "Your answer to part 1",
+    "Your answer to part 3",
+  ]);
+  assert.deepEqual(texts(article!.all("strong")), ["Me"]);
+  const [first, third] = article!.all("textarea");
+  assert.equal(third!.value, "Maybe", "the saved draft is in its box");
+  assert.deepEqual(texts(article!.all("button")), [
+    "Yes",
+    "No",
+    "Submit",
+    "Save",
+    "Later",
+  ]);
+
+  button(article!, "No").fire("click");
+  assert.equal(third!.value, "No", "an option fills its part's box");
+  assert.equal(effects.length, 1, "and sends nothing");
+  first!.type("  ");
+  button(article!, "Submit").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: {
+      path: "/answers",
+      body: { item: 3, parts: [{ part: 3, text: "No" }] },
+    },
+  });
+  assert.ok(article!.all("button").every(isDisabled));
+  dispatch({ type: "failed", item: 3, error: "Disk full" });
+  assert.ok(article!.text.includes("Disk full"));
+  assert.equal(third!.value, "No");
+
+  third!.type("");
+  first!.type("Joakim");
+  button(article!, "Submit").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: {
+      path: "/answers",
+      body: { item: 3, parts: [{ part: 1, text: "Joakim" }] },
+    },
+  });
+  dispatch({ type: "sent", item: 3 });
+  const [one, two, three] = inThree.parts;
+  const firstAnswered = { ...one!, answer: "Joakim", answeredAt: "12:06" };
+  dispatch(
+    arrived(withItems([{ ...inThree, parts: [firstAnswered, two!, three!] }])),
+  );
+  const after = root.all("article")[0]!;
+  assert.deepEqual(texts(after.all("label")), ["Your answer to part 3"]);
+  assert.equal(
+    after.all("textarea")[0]!.value,
+    "",
+    "what was typed stays, even where the draft was taken out",
+  );
+});
+
+Deno.test("save keeps every box of a question in parts on the daemon", () => {
+  const { root, effects, dispatch } = open(arrived(withItems([inThree])));
+  const article = root.all("article")[0]!;
+  assert.ok(isDisabled(button(article, "Save")), "the draft is kept already");
+  assert.ok(article.text.includes("Saved."));
+  const [first] = article.all("textarea");
+  first!.type("Joakim");
+  assert.ok(article.text.includes("Not saved."));
+  button(article, "Save").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: {
+      path: "/drafts",
+      body: {
+        item: 3,
+        parts: [{ part: 1, text: "Joakim" }],
+      },
+    },
+  });
+  dispatch({ type: "sent", item: 3 });
+  const [one, two, three] = inThree.parts;
+  const kept = { ...one!, draft: "Joakim" };
+  dispatch(arrived(withItems([{ ...inThree, parts: [kept, two!, three!] }])));
+  assert.ok(isDisabled(button(article, "Save")));
+  assert.ok(article.text.includes("Saved."));
+
+  first!.type("");
+  button(article, "Save").fire("click");
+  dispatch({ type: "failed", item: 3, error: "cannot keep the drafts" });
+  assert.ok(article.text.includes("cannot keep the drafts"));
+  assert.ok(article.text.includes("Not saved."));
+  assert.ok(!isDisabled(button(article, "Save")), "it can be tried again");
 });
 
 Deno.test("a picture is shown in its link, which opens in a new tab", () => {
@@ -358,6 +490,7 @@ Deno.test("the boxes are labelled", () => {
   assert.deepEqual(texts(labels), [
     "Your answer",
     "Your reply",
+    "Your answer to part 2",
     "Repo",
     "Message",
     "Answer it yourself (optional)",
@@ -384,7 +517,7 @@ Deno.test("a lost connection shows, and nothing claims to be current", () => {
   assert.match(root.text, /Not connected to the daemon/);
   assert.doesNotMatch(root.text, /Nothing is waiting/);
   dispatch(arrived());
-  assert.equal(shown.title, "(3) Ludwig");
+  assert.equal(shown.title, "(4) Ludwig");
   assert.doesNotMatch(root.text, /Not connected/);
 });
 
@@ -530,7 +663,7 @@ Deno.test("what isn't told of a session isn't made up", () => {
 
 Deno.test("a session that is stuck doesn't count as an item in the title", () => {
   const { shown } = open(doing(STUCK, STUCK, STUCK));
-  assert.equal(shown.title, "(3) Ludwig");
+  assert.equal(shown.title, "(4) Ludwig");
 });
 
 Deno.test("ended sessions are folded away until the user opens them", () => {
@@ -1018,10 +1151,10 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
       lines: [
         "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
         "ludwig",
-        "working · 0 min · 1 question for you",
+        "working · 0 min · 2 questions for you",
         "Waits for an answer. Last heard from 21 Dec 12:12",
         "now: Writing the probe (0m ago)",
-        "Waiting for you: 2",
+        "Waiting for you: 3",
         "Command ci, 21 Dec 12:12: waits for you",
         "Command status, 21 Dec 12:12: ran, exit 0",
         "goals 1/3 done · on: Decks show work",
@@ -1779,7 +1912,7 @@ const runCards = (root: FakeElement) =>
 
 Deno.test("a run waits as Ludwig's question for its repo, each argument in a box", () => {
   const { root, shown } = open(arrived());
-  assert.equal(shown.title, "(3) Ludwig");
+  assert.equal(shown.title, "(4) Ludwig");
   const [card, ...more] = runCards(root);
   assert.ok(card);
   assert.deepEqual(more, []);
@@ -1850,7 +1983,7 @@ Deno.test("a session's question that looks like a run is no run, and answers as 
     ...question(3),
     session: "ludwig",
     text: "Ludwig for ludwig: Run ci with ludwig's secret?",
-    options: ["Run", "Refuse"],
+    parts: [onePart(["Run", "Refuse"])],
   };
   const { root, effects } = open(
     arrived({ ...withItems([lookalike]), runs: [] }),

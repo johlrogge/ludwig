@@ -3,6 +3,7 @@ import type { Run } from "../src/api.ts";
 import {
   type Act,
   type Action,
+  boxOf,
   draftsOf,
   handingOf,
   initWith,
@@ -21,6 +22,7 @@ import {
 import {
   after,
   init,
+  part,
   question,
   running,
   sample,
@@ -100,7 +102,11 @@ Deno.test("a daemon that serves another page reloads this one, drafts and all", 
   assert.equal(step.state.outdated, true);
   assert.deepEqual(step.effects, [{
     type: "reload",
-    drafts: { items: { 3: "yes" }, outgoing: { to: "utsikt", text: "Hi" } },
+    drafts: {
+      items: { 3: "yes" },
+      parts: {},
+      outgoing: { to: "utsikt", text: "Hi" },
+    },
   }]);
   const newer = { type: "view", view: withItems([question(9)]) } as const;
   assert.equal(update(step.state, newer).state, step.state);
@@ -109,6 +115,7 @@ Deno.test("a daemon that serves another page reloads this one, drafts and all", 
 Deno.test("the drafts of a reload stay for the items still open", () => {
   const drafts = {
     items: { 3: "yes", 8: "gone" },
+    parts: {},
     outgoing: { to: "utsikt", text: "Hi" },
   };
   const start = initWith("a", drafts, "auto");
@@ -122,8 +129,75 @@ Deno.test("the drafts of a reload stay for the items still open", () => {
   assert.deepEqual(state.outgoing, { to: "utsikt", text: "Hi", attempt: null });
   assert.deepEqual(draftsOf(state), {
     items: { 3: "yes" },
+    parts: {},
     outgoing: { to: "utsikt", text: "Hi" },
   });
+});
+
+Deno.test("what was typed in parts outlasts a reload, and an answered part's goes", () => {
+  const view = (answer: string | null) =>
+    withItems([{
+      ...question(11),
+      inParts: true,
+      parts: [part(1, { answer }), part(2, { draft: "saved" })],
+    }]);
+  const typed: Action = { type: "draftPart", item: 11, part: 1, text: "Me" };
+  const state = after({ type: "view", view: view(null) }, typed);
+  assert.deepEqual(workOn(state, 11).parts, { 1: "Me" });
+  assert.deepEqual(boxOf(workOn(state, 11), 2), "saved");
+  const drafts = draftsOf(state);
+  assert.deepEqual(drafts.parts, { 11: { 1: "Me" } }, "only what isn't saved");
+  const reloaded = update(initWith("a", drafts, "auto").state, {
+    type: "view",
+    view: view(null),
+  }).state;
+  assert.deepEqual(workOn(reloaded, 11).parts, { 1: "Me" });
+  const answered = update(reloaded, { type: "view", view: view("Me") }).state;
+  assert.deepEqual(workOn(answered, 11).parts, {});
+  const late: Action = { type: "draftPart", item: 11, part: 1, text: "x" };
+  assert.equal(
+    update(answered, late).state,
+    answered,
+    "an answered part has no box",
+  );
+});
+
+Deno.test("a newer draft from another device shows, unless something else is typed here", () => {
+  const view = (one: string | null, two: string | null) => ({
+    type: "view",
+    view: withItems([{
+      ...question(11),
+      inParts: true,
+      parts: [part(1, { draft: one }), part(2, { draft: two })],
+    }]),
+  } as const);
+  const typed: Action = { type: "draftPart", item: 11, part: 2, text: "Mine" };
+  const saving: Action = { type: "act", item: 11, act: "save" };
+  const step = update(after(view("Phone", null), typed), saving);
+  assert.deepEqual(step.effects, [{
+    type: "send",
+    request: {
+      path: "/drafts",
+      body: { item: 11, parts: [{ part: 2, text: "Mine" }] },
+    },
+  }], "only the part typed here");
+  const saved = after(
+    view("Phone", null),
+    typed,
+    saving,
+    { type: "sent", item: 11 },
+    view("Phone", "Mine"),
+  );
+  assert.deepEqual(workOn(saved, 11).parts, {});
+  const newer = update(saved, view("Phone, later", "Mine")).state;
+  assert.equal(boxOf(workOn(newer, 11), 1), "Phone, later");
+  assert.equal(boxOf(workOn(newer, 11), 2), "Mine");
+});
+
+Deno.test("a question in one part has no boxes of parts, nor a submit", () => {
+  const state = after(arrived, draft(3, "yes"));
+  assert.deepEqual(workOn(state, 3).parts, {});
+  assert.deepEqual(update(state, act("submit")).effects, []);
 });
 
 Deno.test("an outgoing message that is being sent or was is no draft", () => {
@@ -225,7 +299,14 @@ Deno.test("a recorded reply can't be sent again before the view shows it", () =>
 Deno.test("an item put off and taken back keeps its draft, in either order of view and response", () => {
   const putOff: Action = { type: "view", view: withItems([], [question(3)]) };
   const back: Action = { type: "view", view: withItems([question(3)]) };
-  const free = { text: "half", attempt: null, typed: null };
+  const free = {
+    text: "half",
+    parts: {},
+    saved: {},
+    open: [],
+    attempt: null,
+    typed: null,
+  };
   for (
     const order of [
       (view: Action) => [sent, view],
@@ -299,6 +380,9 @@ for (const act of ["putOff", "takeBack"] as const) {
   const usable = (state: ReturnType<typeof after>) =>
     assert.deepEqual(workOn(state, 3), {
       text: "half",
+      parts: {},
+      saved: {},
+      open: [],
       attempt: null,
       typed: null,
     });

@@ -52,6 +52,7 @@ impl Sandboxed {
             watch,
             MemoryFiles::default(),
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -486,6 +487,7 @@ fn a_report_is_never_stored() {
         Watch::new(MemorySessions::default(), |_| Ok(None)),
         MemoryFiles::default(),
         goals::MemoryFiles::default(),
+        crate::MemoryDrafts::default(),
         vec![],
     )
     .unwrap();

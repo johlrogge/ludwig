@@ -21,6 +21,7 @@ repos.workspace = true
 runner.workspace = true
 secrets.workspace = true
 serde.workspace = true
+serde_json.workspace = true
 sessions.workspace = true
 stainless-facts.workspace = true
 thiserror.workspace = true
@@ -28,7 +29,6 @@ tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
 repos = { workspace = true, features = ["test-support"] }
-serde_json.workspace = true
 
 [lints]
 workspace = true

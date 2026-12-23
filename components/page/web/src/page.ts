@@ -18,6 +18,7 @@ import type {
   MessageReply,
   Need,
   Now,
+  Part,
   Run,
   RunCard,
   RunLine,
@@ -31,14 +32,17 @@ import {
   type Action,
   answeringOf,
   answerRequest,
+  boxOf,
   canHand,
   canStart,
   type CardSubject,
   type ClosedDraft,
   type FileContent,
   handingOf,
+  inParts,
   isBusy,
   isOpened,
+  isSaved,
   type Outgoing,
   outgoingRequest,
   type Pairing,
@@ -87,6 +91,23 @@ type LabelledAct = readonly [act: Act, label: string];
 
 const PUT_OFF: LabelledAct = ["putOff", "Later"];
 const ANSWER: LabelledAct = ["reply", "Send answer"];
+
+/** What a question in several parts offers, below its parts. */
+const PARTS_ACTS: readonly LabelledAct[] = [
+  ["submit", "Submit"],
+  ["save", "Save"],
+  PUT_OFF,
+];
+
+const SUBMIT_HINT =
+  "Submit sends the parts you filled; the rest stay open. Ctrl+Enter submits.";
+
+/** Whether what is in the boxes is kept, for later or another device. */
+function savedNote(work: Work): string {
+  if (!isSaved(work)) return " Not saved.";
+  const kept = Object.values(work.saved).some((text) => text.trim() !== "");
+  return kept ? " Saved." : "";
+}
 
 /** What a waiting item offers, by kind. */
 const KINDS: Readonly<
@@ -770,14 +791,76 @@ function outcomeOf(stage: RunState): string {
 }
 
 function waitingItem(state: State, item: Item): View<Action> {
-  const { id, session, color, proven, at, kind, options } = item;
+  const { id, session, color, proven, at, kind, parts } = item;
   const { box, acts } = KINDS[kind];
+  const work = workOn(state, id);
   return h(
     "article",
     { key: id, class: `item ${band(color)}` },
     byline(sender(named(session), proven), at),
     h("div", { id: `item-${id}`, class: "content" }, content(state, item)),
-    answerBox(id, box, acts, workOn(state, id), options),
+    inParts(item)
+      ? partsForm(id, parts, work)
+      : answerBox(id, box, acts, work, parts[0]?.options),
+  );
+}
+
+/**
+ * A question in several parts: each part with its answer, or with a box and a button for
+ * each answer it offers, which fills the box. One submit sends the filled boxes.
+ */
+function partsForm(
+  id: number,
+  parts: readonly Part[],
+  work: Work,
+): View<Action>[] {
+  return [
+    h("ol", { class: "parts" }, parts.map((part) => partOf(id, part, work))),
+    h(
+      "div",
+      { class: "acts" },
+      PARTS_ACTS.map((act) => actButton(id, act, work)),
+      h("span", { class: "hint" }, SUBMIT_HINT + savedNote(work)),
+    ),
+    ...failure(work),
+  ];
+}
+
+function partOf(item: number, part: Part, work: Work): View<Action> {
+  const { part: n, text, options, answer, answeredAt } = part;
+  const asks = `part-${item}-${n}`;
+  const box = `answer-${item}-${n}`;
+  return h(
+    "li",
+    { key: n, class: answer === null ? "part" : "part answered" },
+    h("div", { id: asks, class: "asks" }, written(text ?? "")),
+    answer === null
+      ? [
+        h("label", { for: box }, `Your answer to part ${n}`),
+        h("textarea", {
+          id: box,
+          name: `${item}:${n}`,
+          "aria-describedby": asks,
+          rows: 2,
+          value: boxOf(work, n),
+          readonly: isBusy(work),
+          on: { input: draftPart, keydown: submitOnModEnter },
+        }),
+        ...(options.length === 0
+          ? []
+          : [optionButtons(item, options, work, asks, (text) => ({
+            type: "draftPart",
+            item,
+            part: n,
+            text,
+          }))]),
+      ]
+      : h(
+        "div",
+        { class: "quote" },
+        h("p", { class: "reply-label" }, `You, ${answeredAt}:`),
+        written(answer),
+      ),
   );
 }
 
@@ -814,11 +897,16 @@ function answerBox(
   ];
 }
 
-/** One button for each answer a question offers; a click answers with its text. */
+/**
+ * One button for each answer a question offers, described by its question; a click answers
+ * with its text, unless `chosen` makes another action of it.
+ */
 function optionButtons(
   item: number,
   options: readonly string[],
   work: Work,
+  describedBy = `item-${item}`,
+  chosen = (text: string): Action => ({ type: "choose", item, text }),
 ): View<Action> {
   return h(
     "div",
@@ -830,9 +918,9 @@ function optionButtons(
           key: `option-${n}`,
           class: "option",
           type: "button",
-          "aria-describedby": `item-${item}`,
+          "aria-describedby": describedBy,
           disabled: isBusy(work),
-          on: { click: { type: "choose", item, text } },
+          on: { click: chosen(text) },
         },
         text,
       )
@@ -1344,6 +1432,26 @@ function draft({ currentTarget }: EventOn<"textarea", "input">): Action {
   };
 }
 
+/** The box of a part is named `<item>:<part>`. */
+function draftPart({ currentTarget }: EventOn<"textarea", "input">): Action {
+  const [item, part] = currentTarget.name.split(":").map(Number);
+  return {
+    type: "draftPart",
+    item: item ?? 0,
+    part: part ?? 0,
+    text: currentTarget.value,
+  };
+}
+
+function submitOnModEnter(
+  event: EventOn<"textarea", "keydown">,
+): Action | null {
+  const [item] = event.currentTarget.name.split(":").map(Number);
+  return onKey<Action>({
+    "Mod+Enter": { type: "act", item: item ?? 0, act: "submit" },
+  })(event);
+}
+
 function replyOnModEnter(
   event: EventOn<"textarea", "keydown">,
 ): Action | null {
@@ -1637,7 +1745,28 @@ function historyEntry(state: State, entry: HistoryEntry): View<Action> {
   );
 }
 
-function outcome({ kind, reply }: HistoryEntry): View<Action> | null {
+function outcome(
+  { kind, reply, inParts, parts }: HistoryEntry,
+): View<Action> | null {
+  if (inParts) {
+    return h(
+      "ol",
+      { class: "parts" },
+      parts.map(({ part, text, answer }) =>
+        h(
+          "li",
+          { key: part, class: "part answered" },
+          h("div", { class: "asks" }, written(text ?? "")),
+          h(
+            "div",
+            { class: "quote" },
+            h("p", { class: "reply-label" }, "You:"),
+            written(answer ?? ""),
+          ),
+        )
+      ),
+    );
+  }
   if (reply !== null) {
     return h(
       "div",

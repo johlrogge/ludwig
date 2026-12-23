@@ -16,9 +16,19 @@
       ],
       "proven": true,
       "issue": 13,
-      "options": [
-        "Yes",
-        "Not yet"
+      "inParts": false,
+      "parts": [
+        {
+          "part": 1,
+          "text": null,
+          "options": [
+            "Yes",
+            "Not yet"
+          ],
+          "answer": null,
+          "answeredAt": null,
+          "draft": null
+        }
       ]
     },
     {
@@ -37,7 +47,41 @@
       ],
       "proven": true,
       "issue": null,
-      "options": []
+      "inParts": false,
+      "parts": []
+    },
+    {
+      "kind": "question",
+      "id": 11,
+      "session": "ludwig",
+      "color": "amber",
+      "at": "21 Dec 12:09",
+      "text": "Vision questions",
+      "files": [],
+      "proven": true,
+      "issue": null,
+      "inParts": true,
+      "parts": [
+        {
+          "part": 1,
+          "text": "Who is it for?",
+          "options": [],
+          "answer": "Joakim, on his phone too",
+          "answeredAt": "21 Dec 12:10",
+          "draft": null
+        },
+        {
+          "part": 2,
+          "text": "Which port?",
+          "options": [
+            "5839",
+            "8080"
+          ],
+          "answer": null,
+          "answeredAt": null,
+          "draft": null
+        }
+      ]
     }
   ],
   "later": [
@@ -51,7 +95,17 @@
       "files": [],
       "proven": false,
       "issue": null,
-      "options": []
+      "inParts": false,
+      "parts": [
+        {
+          "part": 1,
+          "text": null,
+          "options": [],
+          "answer": null,
+          "answeredAt": null,
+          "draft": null
+        }
+      ]
     }
   ],
   "sessions": [
@@ -62,7 +116,7 @@
       "dir": "/home/nannette/projects/ludwig",
       "lastSeen": "21 Dec 12:12",
       "status": "Building the page",
-      "waiting": 2,
+      "waiting": 3,
       "activity": {
         "state": "working"
       }
@@ -120,6 +174,35 @@
   ],
   "history": [
     {
+      "kind": "question",
+      "id": 12,
+      "session": "ludwig",
+      "color": "amber",
+      "at": "21 Dec 12:12",
+      "text": "Before the release",
+      "files": [],
+      "reply": null,
+      "inParts": true,
+      "parts": [
+        {
+          "part": 1,
+          "text": "Which version?",
+          "options": [],
+          "answer": "0.2.0",
+          "answeredAt": "21 Dec 12:12",
+          "draft": null
+        },
+        {
+          "part": 2,
+          "text": "Notes?",
+          "options": [],
+          "answer": "None",
+          "answeredAt": "21 Dec 12:11",
+          "draft": null
+        }
+      ]
+    },
+    {
       "kind": "document",
       "id": 6,
       "session": "mdma",
@@ -133,7 +216,9 @@
           "kind": "text"
         }
       ],
-      "reply": null
+      "reply": null,
+      "inParts": false,
+      "parts": []
     },
     {
       "kind": "question",
@@ -143,7 +228,18 @@
       "at": "21 Dec 12:06",
       "text": "Merge the page branch?",
       "files": [],
-      "reply": "Yes"
+      "reply": "Yes",
+      "inParts": false,
+      "parts": [
+        {
+          "part": 1,
+          "text": null,
+          "options": [],
+          "answer": "Yes",
+          "answeredAt": "21 Dec 12:06",
+          "draft": null
+        }
+      ]
     },
     {
       "kind": "status",
@@ -153,7 +249,9 @@
       "at": "21 Dec 12:02",
       "text": "Building the page",
       "files": [],
-      "reply": null
+      "reply": null,
+      "inParts": false,
+      "parts": []
     }
   ],
   "messages": [
@@ -311,7 +409,12 @@
   "decks": [
     {
       "repo": "ludwig",
-      "now": { "state": "working", "minutes": 0, "agents": 0, "questions": 1 },
+      "now": {
+        "state": "working",
+        "minutes": 0,
+        "agents": 0,
+        "questions": 2
+      },
       "color": "amber",
       "session": "runs",
       "lastSeen": "21 Dec 12:12",
@@ -319,7 +422,7 @@
       "asking": [
         3
       ],
-      "forYou": 2,
+      "forYou": 3,
       "untaken": 0,
       "blocked": {
         "reason": "The sandbox has no network, so the probe can't run",
@@ -337,16 +440,30 @@
         {
           "id": 2,
           "name": "ci",
-          "argv": ["/nix/store/abc-gh/bin/gh", "run", "view", "4021"],
+          "argv": [
+            "/nix/store/abc-gh/bin/gh",
+            "run",
+            "view",
+            "4021"
+          ],
           "at": "21 Dec 12:12",
-          "stage": { "state": "waiting" }
+          "stage": {
+            "state": "waiting"
+          }
         },
         {
           "id": 1,
           "name": "status",
-          "argv": ["/nix/store/abc-gh/bin/gh", "auth", "status"],
+          "argv": [
+            "/nix/store/abc-gh/bin/gh",
+            "auth",
+            "status"
+          ],
           "at": "21 Dec 12:12",
-          "stage": { "state": "exited", "exit": 0 }
+          "stage": {
+            "state": "exited",
+            "exit": 0
+          }
         }
       ],
       "issues": {
@@ -394,7 +511,10 @@
       },
       "goals": {
         "done": 1,
-        "fresh": { "state": "notFresh", "why": "no source (tests/spec.goals)" },
+        "fresh": {
+          "state": "notFresh",
+          "why": "no source (tests/spec.goals)"
+        },
         "marked": {
           "name": "spec::DecksShowWork",
           "state": "known",
@@ -404,7 +524,9 @@
           {
             "kind": "goal",
             "failingMore": 0,
-            "failing": ["spec::cards_sort"],
+            "failing": [
+              "spec::cards_sort"
+            ],
             "marked": false,
             "name": "spec::Overview",
             "next": [
@@ -450,7 +572,11 @@
     },
     {
       "repo": "utsikt",
-      "now": { "state": "idle", "since": "12:03", "questions": 0 },
+      "now": {
+        "state": "idle",
+        "since": "12:03",
+        "questions": 0
+      },
       "color": "teal",
       "session": "runs",
       "lastSeen": null,
@@ -487,11 +613,18 @@
           }
         ]
       },
-      "goals": { "state": "none", "why": "no goals file" }
+      "goals": {
+        "state": "none",
+        "why": "no goals file"
+      }
     },
     {
       "repo": "mdma",
-      "now": { "state": "waiting", "for": "permission prompt", "questions": 0 },
+      "now": {
+        "state": "waiting",
+        "for": "permission prompt",
+        "questions": 0
+      },
       "color": "sky",
       "session": "runs",
       "lastSeen": "21 Dec 12:09",
@@ -509,11 +642,17 @@
         "state": "none",
         "why": "no issues directory"
       },
-      "goals": { "state": "none", "why": "no goals file" }
+      "goals": {
+        "state": "none",
+        "why": "no goals file"
+      }
     },
     {
       "repo": "beacon",
-      "now": { "state": "notRunning", "questions": 0 },
+      "now": {
+        "state": "notRunning",
+        "questions": 0
+      },
       "color": "red",
       "session": "none",
       "lastSeen": null,
@@ -602,8 +741,13 @@
       },
       "goals": {
         "done": 0,
-        "fresh": { "state": "fresh" },
-        "marked": { "name": "spec::Gone", "state": "unknown" },
+        "fresh": {
+          "state": "fresh"
+        },
+        "marked": {
+          "name": "spec::Gone",
+          "state": "unknown"
+        },
         "open": [
           {
             "kind": "goal",
@@ -625,7 +769,11 @@
     },
     {
       "repo": "kiosk",
-      "now": { "state": "unknown", "since": "12:03", "questions": 0 },
+      "now": {
+        "state": "unknown",
+        "since": "12:03",
+        "questions": 0
+      },
       "color": "violet",
       "session": "unknown",
       "lastSeen": null,
@@ -648,14 +796,23 @@
     }
   ],
   "devices": [
-    { "id": 2, "name": "Phone", "pairedAt": "21 Dec 12:12" }
+    {
+      "id": 2,
+      "name": "Phone",
+      "pairedAt": "21 Dec 12:12"
+    }
   ],
   "runs": [
     {
       "id": 2,
       "repo": "ludwig",
       "name": "ci",
-      "argv": ["/nix/store/abc-gh/bin/gh", "run", "view", "4021"],
+      "argv": [
+        "/nix/store/abc-gh/bin/gh",
+        "run",
+        "view",
+        "4021"
+      ],
       "at": "21 Dec 12:12",
       "until": "21 Dec 12:42",
       "color": "amber"

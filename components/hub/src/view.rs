@@ -92,6 +92,7 @@ impl View {
             errands,
             network,
             now,
+            drafts,
             ..
         } = sources;
         let network = network.map(str::to_owned);
@@ -104,6 +105,7 @@ impl View {
         Self {
             bus: bus
                 .view(zone, &runs.colors)
+                .with_drafts(|item, part| drafts.of(item, part).map(str::to_owned))
                 .with_sessions(|heard| activities.with(heard, bus, runs)),
             decks: decks(sources, zone),
             managed: runs

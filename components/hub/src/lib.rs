@@ -8,6 +8,7 @@
 
 mod calls;
 mod decks;
+mod drafts;
 mod errands;
 mod goal_tree;
 mod graph;
@@ -25,7 +26,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
-use bus::{Answer, Ask, Bus, Door, Fact, Incoming, MessageId, Refusal, RepoName, Sender, Speaker};
+use bus::{
+    Answer, Ask, Bus, Door, Fact, Filled, Incoming, MessageId, PartNo, Refusal, RepoName, Sender,
+    Speaker,
+};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use devices::{
     Code, DeviceId, DeviceName, Devices, OsRandom, PairError, Pairing, Random, Token, UnknownDevice,
@@ -40,6 +44,10 @@ use tokio::sync::{Notify, watch};
 use calls::Calls;
 pub use decks::{Blocked, Card, Deck, Issues, NowDoing, Presence, Stage};
 use decks::{Sources, presence};
+use drafts::Keeper;
+pub use drafts::{
+    DraftStore, Drafts, DraftsError, LARGEST_DRAFTS, MemoryDrafts, SetAside, unreadable_name,
+};
 use errands::Errands;
 pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
 pub use goal_tree::{
@@ -92,6 +100,8 @@ pub enum HubError {
     Device(#[from] UnknownDevice),
     #[error(transparent)]
     Run(#[from] RunError),
+    #[error(transparent)]
+    Drafts(#[from] DraftsError),
 }
 
 /// Why an issue was not handed to its repo.
@@ -142,6 +152,8 @@ struct Shared {
     /// What runs the commands that sessions ask for, and fetches their secrets: outside
     /// the owner's lock, since a run takes its time.
     doers: Doers,
+    /// Where the drafts are kept: outside the owner's lock too, for the disk.
+    keeper: Mutex<Keeper>,
 }
 
 /// Which looks count: those that began since the last time that one was given up.
@@ -179,6 +191,8 @@ struct Owner {
     pairing: Pairing,
     /// Where device keys come from.
     random: Box<dyn Random>,
+    /// What the operator wrote in the boxes of questions but didn't submit.
+    drafts: Drafts,
     /// The messages that were handed to a session that hasn't taken them yet, and when.
     /// Not a fact: after a restart a message may be handed out twice, but never lost.
     handed_out: BTreeMap<MessageId, DateTime<Utc>>,
@@ -192,7 +206,8 @@ impl Hub {
     /// first [look](Self::refresh), what `watch` sees from the first look
     /// [there](Self::refresh_sessions), the issues of the listed repos in `issues` from the
     /// first look [there](Self::refresh_issues), their goals in `goals` in the same look,
-    /// and `problems` always.
+    /// and `problems` always. The operator's drafts are kept in `drafts`; ones it can't
+    /// read are set aside, with a problem that says so.
     #[expect(clippy::too_many_arguments, reason = "each is a source of its own")]
     pub fn open<Z>(
         log: impl Log + 'static,
@@ -203,7 +218,8 @@ impl Hub {
         watch: Watch,
         issues: impl IssueFiles + 'static,
         goals: impl GoalFiles + 'static,
-        problems: Vec<String>,
+        drafts: impl DraftStore + 'static,
+        mut problems: Vec<String>,
     ) -> Result<Self, LogError>
     where
         Z: TimeZone + Send + 'static,
@@ -216,6 +232,8 @@ impl Hub {
             .filter_map(bus::device_fact)
             .for_each(|fact| devices.apply(fact));
         let errands = Errands::replay(&facts, now());
+        let (drafts, keeper, problem) = Drafts::open(Box::new(drafts), now());
+        problems.extend(problem);
         let mut owner = Owner {
             bus: Bus::replay(facts),
             log: Box::new(log),
@@ -236,6 +254,7 @@ impl Hub {
             network: None,
             pairing: Pairing::new(OsRandom),
             random: Box::new(OsRandom),
+            drafts,
             handed_out: BTreeMap::new(),
             views: None,
         };
@@ -253,6 +272,7 @@ impl Hub {
             looking_at_issues: Mutex::new(()),
             visits: Notify::new(),
             doers: Doers::default(),
+            keeper: Mutex::new(keeper),
         })))
     }
 
@@ -657,6 +677,38 @@ impl Hub {
         self.settle(|bus, now| bus.reply(item, text, now))
     }
 
+    /// The operator's answers to some parts of a question to him, which closes once every
+    /// part is answered.
+    pub fn answer(&self, item: MessageId, filled: Filled) -> Result<(), HubError> {
+        self.settle(|bus, now| bus.answer(item, filled, now))
+    }
+
+    /// What the operator wrote in the boxes of a question but didn't submit: these parts
+    /// replace those kept for it, and a blank one is none. Only parts not answered yet of
+    /// an open question to him have drafts.
+    pub fn save_drafts(
+        &self,
+        item: MessageId,
+        parts: Vec<(PartNo, String)>,
+    ) -> Result<(), HubError> {
+        // Saves go one at a time, so the last one written is the last one decided.
+        let keeper = self.0.keeper.lock().expect("a save of drafts panicked");
+        if let Some(stuck) = &keeper.stuck {
+            return Err(DraftsError::Stuck(stuck.clone()).into());
+        }
+        let (drafts, bytes) = {
+            let owner = self.owner();
+            let drafts = owner.drafts.with(&owner.bus, item, parts)?;
+            let bytes = drafts.to_bytes(&owner.drafts)?;
+            (drafts, bytes)
+        };
+        keeper.store.write(&bytes).map_err(DraftsError::Write)?;
+        let mut owner = self.owner();
+        owner.drafts = drafts;
+        owner.publish();
+        Ok(())
+    }
+
     /// The operator read a document, which closes it.
     pub fn read(&self, document: MessageId) -> Result<(), HubError> {
         self.settle(|bus, now| bus.read(document, now))
@@ -852,6 +904,7 @@ impl Owner {
             nows: &self.nows,
             devices: &self.devices,
             errands: &self.errands,
+            drafts: &self.drafts,
             network: self.network.as_deref(),
             now: (self.now)(),
         }
@@ -944,6 +997,7 @@ mod tests {
             no_sessions(),
             no_issues(),
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         )
         .unwrap()
@@ -1141,6 +1195,7 @@ mod tests {
             no_sessions(),
             no_issues(),
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         );
         let sessions = ["a", "b"].map(session);
@@ -1349,6 +1404,7 @@ mod tests {
             no_sessions(),
             issues,
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         )
         .unwrap()
@@ -1370,7 +1426,8 @@ mod tests {
         let ended = session("session-d");
         let noon = "2026-12-21T11:00:00Z".parse().unwrap();
         log.append(&Bus::default().arrive(&ended, noon)).unwrap();
-        let logs = ["old", "new", "issues"].map(|log| format!("bus/tests/{log}.jsonl"));
+        let logs = ["old", "new", "issues", "parts"];
+        let logs = logs.map(|log| format!("bus/tests/{log}.jsonl"));
         for file in logs {
             // In the sample, Ludwig started the session of ludwig, and nobody that of mdma.
             let lines = read(&file);
@@ -1513,6 +1570,7 @@ mod tests {
             watching(sessions.clone()),
             issues,
             goals,
+            crate::MemoryDrafts::default(),
             vec!["line 9: there is no directory /projects/gone".into()],
         )
         .unwrap()
@@ -1606,6 +1664,7 @@ mod tests {
                 to,
                 issue: None,
                 options,
+                parts,
             } if ["3", "7"].contains(&&*id.to_string()) => {
                 let offered = ["Yes", "Not yet"].map(str::to_owned).into();
                 let offered = bus::Options::new(offered).unwrap();
@@ -1616,6 +1675,7 @@ mod tests {
                     issue: Some("13".parse().unwrap()),
                     options: if to.is_none() { offered } else { options },
                     to,
+                    parts,
                 }
             }
             value => value,
@@ -1818,6 +1878,7 @@ mod tests {
             watch,
             issues,
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         )
         .unwrap();
@@ -2103,6 +2164,7 @@ mod tests {
             watch,
             issues,
             goals::MemoryFiles::default(),
+            crate::MemoryDrafts::default(),
             vec![],
         );
         let hub = hub.unwrap();
@@ -2200,6 +2262,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod drafts_tests;
 #[cfg(test)]
 mod overview_tests;
 

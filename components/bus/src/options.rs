@@ -1,6 +1,5 @@
 //! The answers that a question offers, which the page shows as buttons.
 
-use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 
 use crate::RepoName;
@@ -75,36 +74,6 @@ fn check(option: &str) -> Result<(), BadOptions> {
     }
 }
 
-/// A question as a session puts it, without its files.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Ask {
-    /// The operator unless it names a repo.
-    pub to: Option<RepoName>,
-    pub text: String,
-    /// An issue of the speaker's repo.
-    pub issue: Option<IssueNumber>,
-    pub options: Options,
-}
-
-impl Ask {
-    /// Without an issue or options.
-    pub fn new(to: Option<RepoName>, text: impl Into<String>) -> Self {
-        Self {
-            to,
-            text: text.into(),
-            ..Self::default()
-        }
-    }
-
-    /// Refuses options on a question to a repo: only the page offers them as buttons.
-    pub fn check(&self) -> Result<(), BadOptions> {
-        match &self.to {
-            Some(repo) if !self.options.is_empty() => Err(BadOptions::ToARepo(repo.clone())),
-            _ => Ok(()),
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,22 +111,5 @@ mod tests {
         assert_eq!(options(&[&long]), Err(BadOptions::TooLong(long.clone())));
         let error = options(&seven).unwrap_err().to_string();
         assert_eq!(error, "7 options are too many: a question offers at most 6");
-    }
-
-    #[test]
-    fn only_a_question_to_the_operator_offers_options() {
-        let utsikt: RepoName = "utsikt".parse().unwrap();
-        let offering = |to: Option<RepoName>| Ask {
-            options: options(&["Yes"]).unwrap(),
-            ..Ask::new(to, "Merge?")
-        };
-        assert_eq!(offering(None).check(), Ok(()));
-        assert_eq!(Ask::new(Some(utsikt.clone()), "Port?").check(), Ok(()));
-        let refused = offering(Some(utsikt.clone())).check();
-        assert_eq!(refused, Err(BadOptions::ToARepo(utsikt)));
-        assert_eq!(
-            refused.unwrap_err().to_string(),
-            "options are for questions to the operator: the repo utsikt sees no buttons"
-        );
     }
 }
