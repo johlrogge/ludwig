@@ -399,8 +399,9 @@ fn settings() -> String {
 /// What ran in the background ended with the session before this one.
 const RESUME_PROMPT: &str = "Ludwig started this session again in the background; the \
     operator can join it in a terminal. Run `ludwig inbox --open` for messages that still \
-    need a reply, and start `ludwig inbox` in the background again. Then go on with what \
-    was in progress.";
+    need a reply, and start `ludwig inbox` in the background again. Say the issue that you \
+    work on again with `ludwig doing --issue N`, for each subagent that works on one with \
+    `--agent`. Then go on with what was in progress.";
 
 fn first_prompt(kickoff: bool) -> String {
     let kickoff = if kickoff {
@@ -654,6 +655,7 @@ mod tests {
         ];
         assert_eq!(args[..5], start);
         assert!(args[6].contains("ludwig inbox --open") && args.len() == 7);
+        assert!(args[6].contains("ludwig doing --issue"), "the issue again");
         assert!(args[6].ends_with(" In a box."));
     }
 

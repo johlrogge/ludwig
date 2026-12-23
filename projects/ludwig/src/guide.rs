@@ -118,6 +118,10 @@ mod tests {
         for command in [
             "ludwig say",
             "ludwig doing",
+            "ludwig doing --issue",
+            "--agent",
+            "status: doing",
+            "status: done",
             "ludwig ask",
             "--option",
             "ludwig show",

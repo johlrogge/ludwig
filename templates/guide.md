@@ -6,6 +6,7 @@ Ludwig is the operator's bus between sessions, repos and him, and a page, http:/
 
 - `ludwig say "…"` posts a status. Say one when a step is done.
 - `ludwig doing "…"` says what you do now: one line, at most 200 characters. The page shows it on your repo as "now: …" with its age, until you `say` a status, are `blocked`, go idle, or the session ends. Run it at each step of a task, so that he never wonders what you do. It is never stored.
+- `ludwig doing --issue N` says which issue of your repo you work on; add a text to say what you do as well. Run it when you start an issue. The page shows "#N" and its title on your repo, next to whether it works, until you name another issue, the issue is done in your repo's `issues/`, or the session ends: going idle doesn't end it. A subagent's issue goes with `--agent <id>`, such as its name: a subagent runs it itself, or its coordinator does for it. An issue that `issues/` doesn't have, or has done, is refused. After a restart of the session, say the issue again. It is never stored.
 - `ludwig ask "…"` asks him a question and prints his answer. `--option "…"` (repeatable, at most 6, one line of at most 80 characters each) offers answers as buttons, on questions to him only. `--file <path>` attaches a text file or a picture. The question's number goes to stderr; if the wait is cut off, `ludwig answer <id>` resumes it.
 - `ludwig ask "…" --part "…" --part "…"` asks him one question in several parts, 2 to 8 of at most 1000 characters each, so that he needn't answer what isn't asked, nor you guess which text answers what. An `--option` after a `--part` is that part's button. He may answer some parts and the rest later: the answer prints one part a line, `part N: …`, the later lines of one answer indented by two spaces, and a last line `still open: part …; wait for them with: ludwig answer <id> --after <n>`. Run that, in the background, to get his next answers.
 - `ludwig show <path>… --note "…"` shows him files without a question.
@@ -37,6 +38,8 @@ A message that begins with "Task from Ludwig's coordinator" is approved work: do
 ## Issues and needs
 
 Issues are files in `issues/`; the format is in `issues/README.md`. An issue lists what it waits for in `needs`: `12` in this repo, `repo#N` in another. When you find a prerequisite, file it as an issue of its own in the repo that owns it (in another repo: ask it with `ludwig ask --to <repo>` to file it, and use the number it answers with), add it to `needs`, and work on it first. Ludwig shows an issue as ready once all it needs is done.
+
+The page reads the issues of your repo's main checkout, on develop. When you start an issue, set its `status: doing` on develop, and say it with `ludwig doing --issue N`. The merge that finishes an issue sets its `status: done` in the same branch, so that develop has it done the moment the work lands. An issue that develop has as doing while no session or subagent names it shows as stale.
 
 ## Commands with a secret
 
