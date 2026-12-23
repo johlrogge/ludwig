@@ -158,7 +158,9 @@ impl Progress {
     }
 
     /// The speaker, or its subagent `agent`, works on `issue` now, instead of the one it
-    /// named before. A claim never replaces what was proven.
+    /// named before. A claim never replaces what was proven. The cap never refuses a
+    /// proven speaker: it pushes out the oldest claim of the repo, or, with none, the
+    /// oldest naming.
     pub fn name(
         &mut self,
         speaker: &Speaker,
@@ -171,15 +173,22 @@ impl Progress {
         if before.is_some_and(|named| named.proven) && !speaker.is_proven() {
             return Err(DoingError::Proven.into());
         }
-        let naming = self
-            .named
-            .keys()
-            .filter(|(key, _)| key.0 == who.0.0)
-            .count();
-        if before.is_none() && naming >= MOST_NAMING {
-            return Err(OnIssueError::TooMany(naming));
-        }
         let proven = speaker.is_proven();
+        let naming: Vec<(Who, Named)> = self
+            .naming(&who.0.0)
+            .map(|(who, named)| (who.clone(), named.clone()))
+            .collect();
+        if before.is_none() && naming.len() >= MOST_NAMING {
+            if !proven {
+                return Err(OnIssueError::TooMany(naming.len()));
+            }
+            let oldest = naming
+                .iter()
+                .min_by_key(|(_, named)| (named.proven, named.at));
+            if let Some((out, _)) = oldest {
+                self.named.remove(out);
+            }
+        }
         self.named.insert(who, Named { issue, at, proven });
         Ok(())
     }

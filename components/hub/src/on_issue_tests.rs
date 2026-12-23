@@ -213,3 +213,40 @@ fn the_issue_of_an_unproven_session_ends_after_half_an_hour_unheard_but_not_whil
     let numbers: Vec<_> = on.iter().map(|on| on.number.to_string()).collect();
     assert_eq!(numbers, ["#11"], "a is gone, b polls");
 }
+
+#[test]
+fn claims_that_fill_the_cap_never_lock_out_a_proven_session() {
+    let overview = Overview::new();
+    let claim = |id: &str| {
+        let sender = Sender {
+            id: id.parse().unwrap(),
+            dir: "/projects/ludwig".into(),
+            repo: name("ludwig"),
+        };
+        overview.hub.admit(&Door::Shared, sender).unwrap()
+    };
+    for n in 0..progress::MOST_NAMING {
+        overview.tick(1);
+        overview.hub.refresh_issues();
+        overview
+            .on(&claim(&format!("claim-{n}")), None, "10")
+            .unwrap();
+    }
+    let refused = overview.on(&claim("one-more"), None, "10");
+    assert!(matches!(
+        refused,
+        Err(HubError::OnIssue(OnIssueError::TooMany(_)))
+    ));
+    overview.tick(1);
+    overview.hub.refresh_issues();
+    overview.on(&overview.door("a"), None, "11").unwrap();
+    let on = overview.deck().on_issues;
+    let by: Vec<_> = on.iter().flat_map(|on| on.by.clone()).collect();
+    assert!(by.contains(&"session a".to_owned()), "{by:?}");
+    assert!(
+        !by.contains(&"session claim-0".to_owned()),
+        "the oldest claim is out"
+    );
+    assert!(by.contains(&"session claim-1".to_owned()));
+    assert_eq!(by.len(), progress::MOST_NAMING);
+}
