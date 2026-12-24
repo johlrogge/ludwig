@@ -20,6 +20,7 @@
     pkgs.openssh # the ssh agent of such a session, which holds a key it never reads
     pkgs.avahi # resolves the .local names of hosts that sessions reach by SSH
     pkgs.bws # Bitwarden Secrets Manager, where the secrets that sessions use come from
+    pkgs.gh # read-only GitHub commands that sessions ask for with `ludwig run`
   ];
 
   # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.
