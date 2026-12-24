@@ -133,9 +133,10 @@ impl Checks {
         let goes_on = self.of.get(repo).map(|check| {
             match check.unanswered.as_ref().map(|(_, restart)| restart) {
                 Some(Restart::Asked) => true,
-                // Until a session of the new run is heard from.
+                // Until a session of the new run is heard from, for a while.
                 Some(Restart::Done(at)) => {
-                    !taken(check.ping) && seen.heard.is_none_or(|heard| heard <= *at)
+                    let heard = seen.heard.is_some_and(|heard| heard > *at);
+                    !taken(check.ping) && !heard && now - *at < ANSWER
                 }
                 _ => check.run == seen.run && !taken(check.ping),
             }
@@ -180,6 +181,25 @@ impl Checks {
             ping: check.ping,
             restart: run,
         })
+    }
+
+    /// A repo that wasn't restarted, or whose restart failed, is restarted after all once
+    /// [`RESTARTS`] have passed since the last restart: the ping it didn't take, and the
+    /// run to stop if it still runs.
+    pub fn due_again(
+        &mut self,
+        repo: &RepoName,
+        last: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Option<(MessageId, RunId)> {
+        let check = self.of.get_mut(repo)?;
+        let (_, restart) = check.unanswered.as_mut()?;
+        let waits = matches!(restart, Restart::NotAgain(_) | Restart::Failed(_));
+        if !waits || last.is_some_and(|last| now - last < RESTARTS) {
+            return None;
+        }
+        *restart = Restart::Asked;
+        Some((check.ping, check.run.clone()))
     }
 
     /// Ludwig sent this check to the repo's run.

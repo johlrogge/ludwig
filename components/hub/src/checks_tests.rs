@@ -270,6 +270,20 @@ fn a_ping_not_taken_in_10_minutes_is_not_responding_and_restarts_the_session_onc
 }
 
 #[test]
+fn restarted_is_shown_for_10_minutes_when_nothing_is_heard() {
+    let (utsikt, _) = pinged();
+    utsikt.minutes(10);
+    utsikt.check();
+    utsikt.minutes(9);
+    utsikt.check();
+    assert!(utsikt.not_responding().is_some(), "9 minutes");
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.not_responding(), None);
+    assert_eq!(utsikt.starts().len(), 2);
+}
+
+#[test]
 fn a_second_within_the_hour_is_not_restarted_and_only_shown() {
     let (utsikt, first) = pinged();
     utsikt.minutes(10);
@@ -306,6 +320,24 @@ fn a_second_within_the_hour_is_not_restarted_and_only_shown() {
         )
     );
     assert_eq!(told.len(), 3);
+    // An hour after the restart at 14:40, it is restarted after all.
+    utsikt.minutes(33);
+    utsikt.check();
+    assert_eq!(utsikt.starts().len(), 2, "15:39 is 59 minutes after it");
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.starts().len(), 3);
+    let told = utsikt.told_coordinator();
+    assert_eq!(
+        told[3..],
+        [
+            format!(
+                "utsikt is not responding: it didn't take Ludwig's message {second} within 10 \
+                 minutes. Ludwig restarts its session with its conversation."
+            ),
+            "Ludwig restarted the session of utsikt with its conversation.".to_owned(),
+        ]
+    );
 }
 
 #[test]
@@ -384,6 +416,21 @@ fn processes_that_stay_behind_are_no_restart_and_said_so() {
     utsikt.minutes(5);
     utsikt.check();
     assert_eq!(utsikt.not_responding(), Some(shown), "while nothing runs");
+    // The processes are gone by the next try, an hour after the first.
+    utsikt.units.lingers(&name("utsikt"), 1);
+    utsikt.minutes(54);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New], "59 minutes");
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
+    let restarted = RestartShown::Restarted {
+        at: "22 Dec 15:40".into(),
+    };
+    assert_eq!(
+        utsikt.not_responding().map(|shown| shown.restart),
+        Some(restarted)
+    );
 }
 
 #[test]

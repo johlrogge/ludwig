@@ -1069,8 +1069,27 @@ impl Owner {
             restart.ended.is_none().then(|| (known.name.clone(), run))
         });
         let mut restarts: Vec<_> = cut_off.collect();
-        for (repo, run, since) in running {
+        let listed = self
+            .runs
+            .known
+            .iter()
+            .filter(|known| known.listed.is_some());
+        let listed: Vec<_> = listed.map(|known| known.name.clone()).collect();
+        for repo in listed {
             if restarts.iter().any(|(cut, _)| *cut == repo) {
+                continue;
+            }
+            let last = self.bus.last_restart(&repo).map(|restart| restart.at);
+            let Some((ping, run)) = self.checks.due_again(&repo, last, now) else {
+                continue;
+            };
+            self.tell_coordinator(checks::not_responding(&repo, ping, true))?;
+            let facts = self.bus.ludwig_restarts(repo.clone(), run.0.clone(), now);
+            self.record(facts)?;
+            restarts.push((repo, run));
+        }
+        for (repo, run, since) in running {
+            if restarts.iter().any(|(restarting, _)| *restarting == repo) {
                 continue;
             }
             let seen = Seen {
