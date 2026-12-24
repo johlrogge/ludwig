@@ -13,6 +13,7 @@ attachment = { path = "components/attachment" }
 axum = { version = "0.8", default-features = false, features = ["http1", "http2", "json", "tokio"] }
 base64 = "0.22"
 bus = { path = "components/bus" }
+checkouts = { path = "components/checkouts" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 devices = { path = "components/devices" }
 errand = { path = "components/errand" }
