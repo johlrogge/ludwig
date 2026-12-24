@@ -64,6 +64,7 @@ pub fn daemon(address: &str, answer: &Answer, counted: &Arc<Counted>) -> Daemon 
         answer: answer.clone(),
         guide: Some("1".into()),
         message: true,
+        unanswered: vec![],
     };
     daemon_with(address, canned, counted)
 }
@@ -75,6 +76,8 @@ pub struct Canned {
     pub guide: Option<String>,
     /// Whether it has [`message`] for every wait for a message, or nothing.
     pub message: bool,
+    /// What the repo took and has not answered.
+    pub unanswered: Vec<Incoming>,
 }
 
 pub fn daemon_with(address: &str, canned: Canned, counted: &Arc<Counted>) -> Daemon {
@@ -96,7 +99,7 @@ pub fn daemon_with(address: &str, canned: Canned, counted: &Arc<Counted>) -> Dae
                 Request::NextMessage => {
                     Reply::Inbox(canned.message.then(message).into_iter().collect())
                 }
-                Request::Unanswered => Reply::Inbox(vec![]),
+                Request::Unanswered => Reply::Inbox(canned.unanswered.clone()),
                 Request::Take(_) => {
                     counted.taken.fetch_add(1, Ordering::SeqCst);
                     Reply::Done

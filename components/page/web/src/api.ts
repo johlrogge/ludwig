@@ -39,6 +39,15 @@
 //                once, at most 1000 characters each; it closes when every part is
 //                answered. 400 for no part, a blank or too long answer, a part twice or a
 //                part it doesn't have; 409 for a part that is answered already.
+// POST /amendments AmendRequest: a new text for an answer that the operator gave to a part
+//                of a question to him, at most 1000 characters; a question in one part
+//                has only the part 1. The question keeps its place, and the repo that
+//                asked gets a message from the operator that says what the answer was and
+//                is now, which wants a reply. Only for a part whose `amendable` is true.
+//                400 for a blank or too long text, the text it has already, a part the
+//                question doesn't have, a document, or a question between repos; 404 for
+//                an unknown item; 409 for a part without an answer, or a question whose
+//                repo isn't known.
 // POST /drafts   DraftsRequest: keeps each part's text as its draft in place of the one
 //                kept, until the part is answered; a blank one is none. Other parts keep
 //                theirs, so drafts from several devices meet part by part. 400 for a draft
@@ -352,6 +361,30 @@ export interface Part {
   readonly answeredAt: string | null;
   /** What the operator saved but didn't submit, for a part not answered yet. */
   readonly draft: string | null;
+  /** If the operator amended his answer, which `answer` then has as it is now. */
+  readonly amended: Amended | null;
+  /**
+   * Whether the operator can amend his answer: it has one, and the repo that asked is
+   * known.
+   */
+  readonly amendable: boolean;
+}
+
+/** How an answer was amended. */
+export interface Amended {
+  /** When it was last amended, ready to show. */
+  readonly at: string;
+  /** The texts it had before, the latest first; at least one. */
+  readonly was: readonly Earlier[];
+  /** The operator's message to the repo that told it of the latest amendment. */
+  readonly notice: number;
+}
+
+/** A text that an answer had before it was amended. */
+export interface Earlier {
+  readonly text: string;
+  /** When it was given, or amended to it, ready to show. */
+  readonly at: string;
 }
 
 /** A file as it was when it was sent. */
@@ -685,6 +718,12 @@ export interface ReplyRequest {
 export interface AnswersRequest {
   readonly item: number;
   readonly parts: readonly PartText[];
+}
+
+export interface AmendRequest {
+  readonly item: number;
+  readonly part: number;
+  readonly text: string;
 }
 
 /** The boxes of a question that the operator keeps for later: those typed in. */

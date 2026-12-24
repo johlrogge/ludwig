@@ -165,6 +165,15 @@ Deno.test("the sample view is shown in full, what waits first", () => {
     ],
     ["ludwig 21 Dec 12:00", "Ended", "No status yet", "/projects/ludwig"],
     [
+      "You to repo ludwig 21 Dec 12:12",
+      "Not taken yet",
+      'Amended answer to 12 part 1 ("Before the release"):',
+      "0.3.0",
+      "It was:",
+      "0.2.0",
+      "If you acted on the earlier answer, say in your reply what you did about it.",
+    ],
+    [
       "You to repo beacon 21 Dec 12:12",
       "Not taken yet",
       "work on #2 (Read the sensors)",
@@ -192,12 +201,24 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "Before the release",
       "Which version?",
       "You:",
+      "0.3.0",
+      "amended 21 Dec 12:12 · told in message 13",
+      "earlier",
+      "21 Dec 12:12",
       "0.2.0",
       "Notes?",
       "You:",
       "None",
     ],
-    ["Which version?", "You:", "0.2.0"],
+    [
+      "Which version?",
+      "You:",
+      "0.3.0",
+      "amended 21 Dec 12:12 · told in message 13",
+      "earlier",
+      "21 Dec 12:12",
+      "0.2.0",
+    ],
     ["Notes?", "You:", "None"],
     ["mdma 21 Dec 12:07", "The release notes", "NOTES.md", "Read"],
     ["ludwig 21 Dec 12:06", "Merge the page branch?", "You:", "Yes"],
@@ -212,7 +233,7 @@ Deno.test("a question can be answered, a document read or replied to", () => {
     [
       ["Yes", "Not yet", "Send answer", "Later"],
       ["Mark as read", "Send reply", "Later"],
-      ["5839", "8080", "Submit", "Save", "Later"],
+      ["Amend", "5839", "8080", "Submit", "Save", "Later"],
     ],
   );
 });
@@ -368,6 +389,7 @@ Deno.test("a picture is shown in its link, which opens in a new tab", () => {
       ["shots/dark.png", "/files/5/0", "_blank", [
         ["/files/5/0", "shots/dark.png"],
       ]],
+      ["told in message 13", "#item-13", null, []],
     ],
   );
 });
@@ -524,7 +546,7 @@ Deno.test("a lost connection shows, and nothing claims to be current", () => {
 Deno.test("a repo called You doesn't look like the operator", () => {
   const bylines = (party: string | null) => {
     const reply = { from: party, at: "12:01", text: "Yes", proven: true };
-    const sent = sample.messages.slice(0, 1).map((message) => ({
+    const sent = sample.messages.slice(1, 2).map((message) => ({
       ...message,
       from: party,
       at: "12:00",
@@ -733,7 +755,12 @@ Deno.test("questions, messages and answers render their markdown", () => {
         m.reply === null ? m : { ...m, text, reply: { ...m.reply, text } }
       ),
       history: sample.history.map((entry) =>
-        entry.reply === null ? entry : { ...entry, text, reply: text }
+        entry.reply === null ? entry : {
+          ...entry,
+          text,
+          reply: text,
+          parts: entry.parts.map((part) => ({ ...part, answer: text })),
+        }
       ),
     }),
   );
@@ -1155,6 +1182,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "Waits for an answer. Last heard from 21 Dec 12:12",
         "now: Writing the probe (0m ago)",
         "Waiting for you: 3",
+        "Messages not taken yet: 1",
         "Command ci, 21 Dec 12:12: waits for you",
         "Command status, 21 Dec 12:12: ran, exit 0",
         "goals 1/3 done · on: Decks show work",
@@ -2095,4 +2123,145 @@ Deno.test("a deck shows its newest runs and what each came to", () => {
   assert.ok(
     shown.every(({ text }) => text.startsWith("Command ci, 21 Dec 12:20: ")),
   );
+});
+
+const WARNING = "The session may already have acted on this answer. " +
+  "Amending tells it and records the new text; it undoes nothing it did.";
+
+/** The entry of the history that asked this. */
+const entryOf = (root: FakeElement, asked: string) =>
+  section(root, "history").all("li").find((li) => li.text.includes(asked))!;
+
+Deno.test("an answer in the history is amended in a box below what that does", () => {
+  const { root, effects, dispatch } = open(arrived());
+  const merge = () => entryOf(root, "Merge the page branch?");
+  assert.deepEqual(texts(merge().all("button")), ["Amend"]);
+  assert.ok(!merge().text.includes(WARNING));
+  button(merge(), "Amend").fire("click");
+
+  assert.deepEqual(texts(merge().all("p")).slice(-2), ["Yes", WARNING]);
+  const [box] = merge().all("textarea");
+  assert.equal(box!.value, "Yes", "the box has the answer as it is");
+  assert.equal(box!.getAttribute("aria-describedby"), "amend-1-1-warning");
+  assert.ok(isDisabled(button(merge(), "Send amendment")), "nothing new");
+  box!.type("  ");
+  assert.ok(isDisabled(button(merge(), "Send amendment")), "nothing at all");
+  box!.type("No, not yet");
+  button(merge(), "Send amendment").fire("click");
+  assert.deepEqual(effects.at(-1), {
+    type: "send",
+    request: {
+      path: "/amendments",
+      body: { item: 1, part: 1, text: "No, not yet" },
+    },
+  });
+  assert.ok(isDisabled(button(merge(), "Sending…")));
+  assert.ok(isDisabled(button(merge(), "Cancel")));
+  assert.notEqual(box!.getAttribute("readonly"), null);
+
+  dispatch({ type: "failed", item: { amendment: "1:1" }, error: "Disk full" });
+  assert.ok(merge().text.includes("Disk full"));
+  assert.equal(box!.value, "No, not yet", "what he typed stays");
+  button(merge(), "Send amendment").fire("click");
+  dispatch({ type: "sent", item: { amendment: "1:1" } });
+  assert.deepEqual(merge().all("textarea"), []);
+  assert.deepEqual(texts(merge().all("button")), ["Amend"]);
+});
+
+Deno.test("a box to amend is closed without sending anything", () => {
+  const { root, effects } = open(arrived());
+  const merge = () => entryOf(root, "Merge the page branch?");
+  button(merge(), "Amend").fire("click");
+  merge().all("textarea")[0]!.type("No");
+  const sent = effects.length;
+  button(merge(), "Cancel").fire("click");
+  assert.equal(effects.length, sent);
+  assert.deepEqual(merge().all("textarea"), []);
+  button(merge(), "Amend").fire("click");
+  assert.equal(merge().all("textarea")[0]!.value, "Yes", "the answer, again");
+});
+
+Deno.test("an amended answer shows as it is now, when, and what it was before", () => {
+  const { root, dispatch } = open(arrived());
+  const release = () => entryOf(root, "Before the release");
+  const [version] = release().all("li");
+  assert.deepEqual(texts(linesIn(version!)), [
+    "Which version?",
+    "You:",
+    "0.3.0",
+    "amended 21 Dec 12:12 · told in message 13",
+    "earlier",
+    "21 Dec 12:12",
+    "0.2.0",
+  ]);
+  const [link] = version!.all("a");
+  assert.equal(link!.getAttribute("href"), "#item-13");
+  assert.ok(
+    section(root, "messages").all("div").some((div) =>
+      div.getAttribute("id") === "item-13"
+    ),
+  );
+  const [earlier] = version!.all("details");
+  assert.equal(earlier!.getAttribute("open"), null, "folded");
+  earlier!.fire("toggle", { currentTarget: { open: true } });
+  assert.notEqual(release().all("details")[0]!.getAttribute("open"), null);
+
+  const amendedTwice = {
+    ...sample,
+    history: sample.history.map((entry) =>
+      entry.id !== 12 ? entry : {
+        ...entry,
+        parts: entry.parts.map((part) =>
+          part.amended === null ? part : {
+            ...part,
+            answer: "1.0.0",
+            amended: {
+              at: "21 Dec 12:20",
+              was: [
+                { text: "0.3.0", at: "21 Dec 12:12" },
+                { text: "0.2.0", at: "21 Dec 12:12" },
+              ],
+              notice: 14,
+            },
+          }
+        ),
+      }
+    ),
+  };
+  dispatch(arrived(amendedTwice));
+  assert.deepEqual(texts(linesIn(release().all("li")[0]!)).slice(2), [
+    "1.0.0",
+    "amended 21 Dec 12:20 · told in message 14",
+    "earlier",
+    "21 Dec 12:12",
+    "0.3.0",
+    "21 Dec 12:12",
+    "0.2.0",
+  ]);
+});
+
+Deno.test("only an answer that can be amended has the button", () => {
+  const { root } = open(arrived());
+  const [waiting] = section(root, "waiting").all("article").filter((item) =>
+    item.text.includes("Vision questions")
+  );
+  const [who, port] = waiting!.all("li");
+  assert.deepEqual(texts(who!.all("button")), ["Amend"]);
+  assert.ok(!port!.all("button").some(({ text }) => text === "Amend"));
+  button(who!, "Amend").fire("click");
+  assert.equal(
+    waiting!.all("textarea")[0]!.value,
+    "Joakim, on his phone too",
+  );
+
+  const unknown = {
+    ...sample,
+    history: sample.history.map((entry) => ({
+      ...entry,
+      parts: entry.parts.map((part) => ({ ...part, amendable: false })),
+    })),
+  };
+  const other = open(arrived(unknown));
+  const amends = section(other.root, "history").all("button");
+  assert.deepEqual(texts(amends), [], "its repo isn't known");
 });

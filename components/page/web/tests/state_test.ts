@@ -3,6 +3,8 @@ import type { Run } from "../src/api.ts";
 import {
   type Act,
   type Action,
+  amendingOf,
+  amendRequest,
   boxOf,
   draftsOf,
   handingOf,
@@ -15,6 +17,7 @@ import {
   runWorkOn,
   shownFile,
   type State,
+  subjectOf,
   update,
   workOn,
   workRequest,
@@ -1013,4 +1016,50 @@ Deno.test("a revoke's progress is kept by its subject until the view no longer l
   assert.deepEqual(revokingOf(sent, 2), { phase: "sent" });
   const gone = update(sent, { type: "view", view: { ...sample, devices: [] } });
   assert.equal(revokingOf(gone.state, 2), null);
+});
+
+Deno.test("an amendment is of one answer that can be amended, and stays until it is recorded", () => {
+  const merge = { item: 1, part: 1 };
+  const amend = (answer = merge): Action => ({
+    type: "amend",
+    answer,
+    open: true,
+  });
+  const typed: Action = { type: "amendText", answer: merge, text: "No" };
+  assert.equal(amendingOf(after(amend()), merge), null, "no view yet");
+  assert.equal(
+    amendingOf(after(arrived, amend({ item: 1, part: 2 })), merge),
+    null,
+  );
+  assert.equal(
+    amendingOf(after(arrived, amend({ item: 11, part: 2 })), merge),
+    null,
+    "a part without an answer",
+  );
+  const state = after(arrived, amend(), typed);
+  assert.deepEqual(amendingOf(state, merge), { text: "No", attempt: null });
+  const request = amendRequest(state, merge);
+  assert.deepEqual(request, {
+    path: "/amendments",
+    body: { item: 1, part: 1, text: "No" },
+  });
+  assert.deepEqual(subjectOf(request!), { amendment: "1:1" });
+
+  const sending = update(state, { type: "sendAmend", answer: merge });
+  assert.equal(sending.effects.length, 1);
+  assert.equal(amendRequest(sending.state, merge), null, "once at a time");
+  const again = update(sending.state, { type: "sendAmend", answer: merge });
+  assert.deepEqual(again.effects, []);
+  const close: Action = { type: "amend", answer: merge, open: false };
+  const closing = update(sending.state, close);
+  assert.notEqual(amendingOf(closing.state, merge), null, "not while sent");
+  const viewed = update(sending.state, arrived);
+  assert.equal(amendingOf(viewed.state, merge)?.attempt?.phase, "sending");
+
+  const gone = {
+    ...sample,
+    history: sample.history.filter(({ id }) => id !== 1),
+  };
+  const left = update(state, { type: "view", view: gone });
+  assert.equal(amendingOf(left.state, merge), null, "its answer is gone");
 });

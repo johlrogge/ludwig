@@ -115,4 +115,21 @@ Deno.test("the sample view has the shape the page expects", () => {
     runs.map(({ id, repo, argv }) => [id, repo, argv.join(" ")]),
     [[2, "ludwig", "/nix/store/abc-gh/bin/gh run view 4021"]],
   );
+  const parts = [...items, ...history].flatMap((entry) =>
+    entry.parts.map(({ answer, amended, amendable }) => ({
+      id: entry.id,
+      answered: answer !== null,
+      amended: amended && [amended.was.length, amended.notice],
+      amendable,
+    }))
+  );
+  assert.ok(
+    parts.every(({ answered, amendable }) => answered || !amendable),
+    "only an answer can be amended",
+  );
+  assert.deepEqual(
+    parts.filter(({ amended }) => amended !== null),
+    [{ id: 12, answered: true, amended: [1, 13], amendable: true }],
+  );
+  assert.ok(messages.some(({ id }) => id === 13), "its notice is a message");
 });

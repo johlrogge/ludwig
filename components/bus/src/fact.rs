@@ -7,7 +7,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-use crate::{Options, Part, PartAnswer, RepoName};
+use crate::{Options, Part, PartAnswer, PartNo, RepoName};
 
 /// One line of the log.
 pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
@@ -100,6 +100,15 @@ pub enum Value {
     Answered {
         item: MessageId,
         answers: Vec<PartAnswer>,
+    },
+    /// From the operator: a new text for his answer to a part of a question, which
+    /// replaces the one before it. A question in one part has only the part 1. The
+    /// session hears of it in `notice`, his message to its repo in the same append.
+    Amended {
+        item: MessageId,
+        part: PartNo,
+        text: String,
+        notice: MessageId,
     },
     /// Closes a document without a reply.
     Read { document: MessageId },

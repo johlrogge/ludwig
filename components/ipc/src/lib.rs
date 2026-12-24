@@ -320,6 +320,7 @@ mod tests {
             )),
             Request::AnswerTo(id) => Reply::Answer(Answer::Closed {
                 reply: Some(format!("answer {id}")),
+                amended: false,
             }),
             Request::NextMessage | Request::Unanswered => Reply::Inbox(vec![]),
             Request::Files(_) => Reply::Files(vec![file(3)]),
@@ -387,7 +388,8 @@ mod tests {
             assert_eq!(
                 client.answer_to(sender(), id("7")).unwrap(),
                 Answer::Closed {
-                    reply: Some("answer 7".to_owned())
+                    reply: Some("answer 7".to_owned()),
+                    amended: false,
                 }
             );
             let issue = Some("13".parse().unwrap());

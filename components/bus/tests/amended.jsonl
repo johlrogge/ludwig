@@ -1,0 +1,2 @@
+["session-a",{"t":"Amended","v":{"item":12,"part":1,"text":"0.3.0","notice":13}},"2026-12-21T11:12:00Z","operator","Assert"]
+[{"repo":"ludwig"},{"t":"Message","v":{"id":13,"text":"Amended answer to 12 part 1 (\"Before the release\"):\n\n0.3.0\n\nIt was:\n\n0.2.0\n\nIf you acted on the earlier answer, say in your reply what you did about it."}},"2026-12-21T11:12:00Z","operator","Assert"]
