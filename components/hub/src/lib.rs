@@ -494,7 +494,6 @@ impl Hub {
             let failed = outcome.clone().err();
             let facts = owner.bus.ludwig_restarted(repo.clone(), failed, now);
             owner.record(facts)?;
-            owner.checks.restarted(&repo, outcome.clone(), now);
             let text = checks::restart_told(&repo, &outcome);
             owner.tell_coordinator(text)?;
         }
@@ -1090,30 +1089,10 @@ impl Owner {
                 _ => None,
             })
             .collect();
-        self.checks
-            .keep(|repo| running.iter().any(|(name, ..)| name == repo));
+        let bus = &self.bus;
+        let running_now = |repo: &RepoName| running.iter().any(|(name, ..)| name == repo);
+        self.checks.keep(running_now, |repo| bus.last_restart(repo));
         let mut restarts = self.cut_off(joined, now)?;
-        let listed = self
-            .runs
-            .known
-            .iter()
-            .filter(|known| known.listed.is_some());
-        let listed: Vec<_> = listed.map(|known| known.name.clone()).collect();
-        for repo in listed {
-            if restarts.iter().any(|(cut, _)| *cut == repo) {
-                continue;
-            }
-            let last = self.bus.last_restart(&repo).map(|restart| restart.at);
-            let open = joined_of(joined, &repo);
-            let Some((ping, run)) = self.checks.due_again(&repo, last, &open, now) else {
-                continue;
-            };
-            let decided = Decided::Restart(run.clone());
-            self.tell_coordinator(checks::not_responding(&repo, ping, &decided))?;
-            let facts = self.bus.ludwig_restarts(repo.clone(), run.0.clone(), now);
-            self.record(facts)?;
-            restarts.push((repo, run));
-        }
         for (repo, run, since) in running {
             if restarts.iter().any(|(restarting, _)| *restarting == repo) {
                 continue;
@@ -1124,7 +1103,7 @@ impl Owner {
                 working: self.nows.working(&repo),
                 heard: self.activities.last_heard(&repo, &self.runs),
                 untaken: self.bus.untaken_since(&repo),
-                restarted: self.bus.last_restart(&repo).map(|restart| restart.at),
+                restart: self.bus.last_restart(&repo),
                 joined: joined_of(joined, &repo),
             };
             let bus = &self.bus;

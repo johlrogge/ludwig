@@ -345,7 +345,7 @@ where
         },
         last_seen: bus.last_heard(repo).map(|at| show_time(at, zone)),
         listening: calls.listening(repo, *now),
-        not_responding: sources.checks.shown(repo, zone),
+        not_responding: sources.checks.shown(repo, bus.last_restart(repo), zone),
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),
         for_you: threads.for_you,
         untaken: threads.untaken,

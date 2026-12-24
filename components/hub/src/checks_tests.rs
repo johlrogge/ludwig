@@ -377,6 +377,14 @@ fn a_restart_that_fails_is_told_as_such() {
         matches!(&shown.restart, RestartShown::Failed { why } if why.contains("systemd is gone")),
         "{shown:?}"
     );
+    // The run still runs, and is restarted an hour after the first try.
+    utsikt.units.hide(&name("utsikt"), None);
+    utsikt.minutes(59);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New], "59 minutes");
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
 }
 
 #[test]
@@ -414,22 +422,19 @@ fn processes_that_stay_behind_are_no_restart_and_said_so() {
     assert_eq!(utsikt.not_responding(), Some(shown.clone()));
     utsikt.minutes(5);
     utsikt.check();
-    assert_eq!(utsikt.not_responding(), Some(shown), "while nothing runs");
-    // The processes are gone by the next try, an hour after the first.
-    utsikt.units.lingers(&name("utsikt"), 1);
-    utsikt.minutes(54);
-    utsikt.check();
-    assert_eq!(utsikt.starts(), [Conversation::New], "59 minutes");
-    utsikt.minutes(1);
-    utsikt.check();
-    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
-    let restarted = RestartShown::Restarted {
-        at: "22 Dec 15:40".into(),
-    };
     assert_eq!(
-        utsikt.not_responding().map(|shown| shown.restart),
-        Some(restarted)
+        utsikt.not_responding(),
+        Some(shown.clone()),
+        "while nothing runs"
     );
+    // An hour later nothing runs, so nothing is restarted: Ludwig never starts a session
+    // by itself that doesn't run.
+    utsikt.units.lingers(&name("utsikt"), 1);
+    utsikt.minutes(60);
+    utsikt.check();
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New]);
+    assert_eq!(utsikt.not_responding(), Some(shown));
 }
 
 #[test]
@@ -594,4 +599,18 @@ fn a_session_that_can_t_be_told_to_be_open_or_not_is_not_restarted() {
     utsikt.minutes(1);
     utsikt.check();
     assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
+}
+
+#[test]
+fn a_ping_taken_before_a_waiting_restart_is_due_wins() {
+    let (utsikt, ping) = pinged();
+    utsikt.units.joins(&name("utsikt"), true);
+    utsikt.minutes(10);
+    utsikt.check();
+    utsikt.units.joins(&name("utsikt"), false);
+    utsikt.hub.take(&utsikt.session(), ping).unwrap();
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New]);
+    assert_eq!(utsikt.not_responding(), None);
 }

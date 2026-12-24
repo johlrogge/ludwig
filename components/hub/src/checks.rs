@@ -1,14 +1,14 @@
 //! Whether the sessions that Ludwig started still hear it. One that works without a hook
 //! for long, or leaves a message to its repo untaken, gets a message from Ludwig itself that
 //! wants a reply; one that doesn't take that in time is not responding, and is restarted
-//! with its conversation, at most once an hour. Never a fact: the messages are, and what
-//! the checks found begins again when the daemon restarts.
+//! with its conversation, at most once an hour. Never a fact: the messages are, and so are
+//! the restarts, which the bus folds; the rest begins again when the daemon restarts.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use bus::view::show_time;
-use bus::{MessageId, RepoName};
+use bus::{Ended, MessageId, RepoName};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use runner::RunId;
 use serde::Serialize;
@@ -31,7 +31,7 @@ pub fn ping(id: MessageId) -> String {
 }
 
 /// What a repo is doing now, as the checks need it.
-pub struct Seen {
+pub struct Seen<'a> {
     pub run: RunId,
     /// When the run started.
     pub since: DateTime<Utc>,
@@ -41,8 +41,8 @@ pub struct Seen {
     pub heard: Option<DateTime<Utc>>,
     /// When the oldest message to it that is untaken was sent.
     pub untaken: Option<DateTime<Utc>>,
-    /// When Ludwig last restarted it by itself, as the facts have it.
-    pub restarted: Option<DateTime<Utc>>,
+    /// Ludwig's latest restart of it, as the facts have it.
+    pub restart: Option<&'a bus::Restart>,
     /// Whether the operator has its session open in a terminal: then it is never
     /// restarted, nor while that can't be told.
     pub joined: Joined,
@@ -103,20 +103,60 @@ struct Check {
     run: RunId,
     ping: MessageId,
     at: DateTime<Utc>,
-    unanswered: Option<(DateTime<Utc>, Restart)>,
+    /// Since when it is not responding, and what Ludwig decided then.
+    unanswered: Option<(DateTime<Utc>, Decision)>,
 }
 
+/// How a restart goes is the bus's to fold, from the facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Restart {
-    Asked,
-    Done(DateTime<Utc>),
-    Failed(String),
+enum Decision {
+    Restart,
     /// Not again: the last one was then.
     NotAgain(DateTime<Utc>),
     /// Not while the operator has it open in a terminal.
     Joined,
     /// Not while it can't be told whether he has, and why.
     CannotTell(String),
+}
+
+impl Check {
+    /// The restart that it decided on, as the facts have it.
+    fn restart<'a>(&self, latest: Option<&'a bus::Restart>) -> Option<&'a bus::Restart> {
+        let (since, Decision::Restart) = self.unanswered.as_ref()? else {
+            return None;
+        };
+        latest.filter(|restart| restart.at >= *since)
+    }
+
+    /// Whether it still tells of the repo: a check that was taken, or of a run that no
+    /// longer runs, doesn't; a restart tells until a session of the new run is heard from,
+    /// or for [`ANSWER`], and one that the operator overruled doesn't.
+    fn goes_on(&self, seen: &Seen, taken: bool, now: DateTime<Utc>) -> bool {
+        let decided = self.unanswered.as_ref().map(|(_, decision)| decision);
+        let restart = self.restart(seen.restart).map(|restart| &restart.ended);
+        match (decided, restart) {
+            (Some(Decision::Restart), Some(None)) => true,
+            (Some(Decision::Restart), Some(Some((at, Ended::Started)))) => {
+                let heard = seen.heard.is_some_and(|heard| heard > *at);
+                !taken && !heard && now - *at < ANSWER
+            }
+            (Some(Decision::Restart), Some(Some((_, Ended::Failed(_))))) | (_, None) => {
+                !taken && self.run == seen.run
+            }
+            (Some(Decision::Restart), Some(Some((_, Ended::Overruled)))) | (_, Some(_)) => false,
+        }
+    }
+
+    /// Whether a restart was decided on and is still to be made: not one that was made,
+    /// and not while the last one is less than [`RESTARTS`] ago or the operator may have
+    /// the session open.
+    fn waits(&self, seen: &Seen, now: DateTime<Utc>) -> bool {
+        let made = self
+            .restart(seen.restart)
+            .is_some_and(|restart| !matches!(restart.ended, Some((_, Ended::Failed(_)))));
+        let recent = seen.restart.is_some_and(|last| now - last.at < RESTARTS);
+        !made && !recent && seen.joined == Joined::No
+    }
 }
 
 /// A repo that didn't take Ludwig's check in time, as its deck shows it.
@@ -162,8 +202,9 @@ impl Checks {
         }
     }
 
-    /// What to do about a repo whose run Ludwig started, given what it does, at `now`;
-    /// `taken` tells whether a message was taken.
+    /// What to do about a repo whose run Ludwig started and that runs, given what it does,
+    /// at `now`; `taken` tells whether a message was taken. Only a run that runs is ever
+    /// restarted.
     pub fn step(
         &mut self,
         repo: &RepoName,
@@ -172,18 +213,11 @@ impl Checks {
         now: DateTime<Utc>,
     ) -> Option<Step> {
         let goes_on = self.of.get(repo).map(|check| {
-            match check.unanswered.as_ref().map(|(_, restart)| restart) {
-                Some(Restart::Asked) => true,
-                // Until a session of the new run is heard from, for a while.
-                Some(Restart::Done(at)) => {
-                    let heard = seen.heard.is_some_and(|heard| heard > *at);
-                    !taken(check.ping) && !heard && now - *at < ANSWER
-                }
-                _ => check.run == seen.run && !taken(check.ping),
-            }
+            let taken = taken(check.ping);
+            check.goes_on(seen, taken, now)
         });
         match goes_on {
-            Some(true) => return self.unanswered(repo, seen, now),
+            Some(true) => return self.decide(repo, seen, now),
             Some(false) => {
                 self.of.remove(repo);
             }
@@ -201,49 +235,29 @@ impl Checks {
         (quiet || untaken).then_some(Step::Ping)
     }
 
-    /// A check that goes on is not responding once [`ANSWER`] has passed, once.
-    fn unanswered(&mut self, repo: &RepoName, seen: &Seen, now: DateTime<Utc>) -> Option<Step> {
+    /// A check that goes on is not responding once [`ANSWER`] has passed; then Ludwig
+    /// decides, and again while a restart waits.
+    fn decide(&mut self, repo: &RepoName, seen: &Seen, now: DateTime<Utc>) -> Option<Step> {
         let check = self.of.get_mut(repo)?;
-        if check.unanswered.is_some() || now - check.at < ANSWER {
-            return None;
-        }
-        let (restart, decided) = match (&seen.joined, seen.restarted) {
-            (Joined::Yes, _) => (Restart::Joined, Decided::Joined),
+        let since = match &check.unanswered {
+            None if now - check.at >= ANSWER => now,
+            Some((since, _)) if check.waits(seen, now) => *since,
+            None | Some(_) => return None,
+        };
+        let (decision, decided) = match (&seen.joined, seen.restart) {
+            (Joined::Yes, _) => (Decision::Joined, Decided::Joined),
             (Joined::CannotTell(why), _) => (
-                Restart::CannotTell(why.clone()),
+                Decision::CannotTell(why.clone()),
                 Decided::CannotTell(why.clone()),
             ),
-            (Joined::No, Some(last)) if now - last < RESTARTS => {
-                (Restart::NotAgain(last), Decided::NotAgain)
+            (Joined::No, Some(last)) if now - last.at < RESTARTS => {
+                (Decision::NotAgain(last.at), Decided::NotAgain)
             }
-            (Joined::No, _) => (Restart::Asked, Decided::Restart(check.run.clone())),
+            (Joined::No, _) => (Decision::Restart, Decided::Restart(check.run.clone())),
         };
-        check.unanswered = Some((now, restart));
+        check.unanswered = Some((since, decision));
         let ping = check.ping;
         Some(Step::NotResponding { ping, decided })
-    }
-
-    /// A repo that wasn't restarted, or whose restart failed, is restarted after all once
-    /// [`RESTARTS`] have passed since the last restart and the operator doesn't have it
-    /// open: the ping it didn't take, and the run to stop if it still runs.
-    pub fn due_again(
-        &mut self,
-        repo: &RepoName,
-        last: Option<DateTime<Utc>>,
-        joined: &Joined,
-        now: DateTime<Utc>,
-    ) -> Option<(MessageId, RunId)> {
-        let check = self.of.get_mut(repo)?;
-        let (_, restart) = check.unanswered.as_mut()?;
-        let waits = matches!(
-            restart,
-            Restart::NotAgain(_) | Restart::Failed(_) | Restart::Joined | Restart::CannotTell(_)
-        );
-        if !waits || *joined != Joined::No || last.is_some_and(|last| now - last < RESTARTS) {
-            return None;
-        }
-        *restart = Restart::Asked;
-        Some((check.ping, check.run.clone()))
     }
 
     /// Ludwig sent this check to the repo's run.
@@ -258,42 +272,44 @@ impl Checks {
         self.of.insert(repo.clone(), check);
     }
 
-    /// How the restart that was asked for went.
-    pub fn restarted(&mut self, repo: &RepoName, outcome: Result<(), String>, now: DateTime<Utc>) {
-        let unanswered = self.of.get_mut(repo).and_then(|c| c.unanswered.as_mut());
-        if let Some((_, restart)) = unanswered {
-            *restart = match outcome {
-                Ok(()) => Restart::Done(now),
-                Err(why) => Restart::Failed(why),
-            };
-        }
-    }
-
     /// Forget the checks of the repos that don't run, but for a restart that goes on or
-    /// failed: the deck still shows that.
-    pub fn keep(&mut self, running: impl Fn(&RepoName) -> bool) {
+    /// failed, which the deck still shows; `restart` is the latest of each repo.
+    pub fn keep<'a>(
+        &mut self,
+        running: impl Fn(&RepoName) -> bool,
+        restart: impl Fn(&RepoName) -> Option<&'a bus::Restart>,
+    ) {
         self.of.retain(|repo, check| {
-            let restart = check.unanswered.as_ref().map(|(_, restart)| restart);
-            let shown = matches!(restart, Some(Restart::Asked | Restart::Failed(_)));
+            let ended = check.restart(restart(repo)).map(|restart| &restart.ended);
+            let shown = matches!(ended, Some(None | Some((_, Ended::Failed(_)))));
             shown || running(repo)
         });
     }
 
-    /// What the repo's deck shows, if it didn't take a check in time.
-    pub fn shown<Z: TimeZone>(&self, repo: &RepoName, zone: &Z) -> Option<NotResponding>
+    /// What the repo's deck shows, if it didn't take a check in time; `restart` is
+    /// Ludwig's latest restart of it.
+    pub fn shown<Z: TimeZone>(
+        &self,
+        repo: &RepoName,
+        restart: Option<&bus::Restart>,
+        zone: &Z,
+    ) -> Option<NotResponding>
     where
         Z::Offset: Display,
     {
         let check = self.of.get(repo)?;
-        let (since, restart) = check.unanswered.as_ref()?;
+        let (since, decision) = check.unanswered.as_ref()?;
         let show = |at| show_time(at, zone);
-        let restart = match restart {
-            Restart::Asked => RestartShown::Restarting,
-            Restart::Done(at) => RestartShown::Restarted { at: show(*at) },
-            Restart::Failed(why) => RestartShown::Failed { why: why.clone() },
-            Restart::NotAgain(last) => RestartShown::NotAgain { last: show(*last) },
-            Restart::Joined => RestartShown::Joined,
-            Restart::CannotTell(why) => RestartShown::CannotTell { why: why.clone() },
+        let restart = match decision {
+            Decision::Restart => match &check.restart(restart)?.ended {
+                None => RestartShown::Restarting,
+                Some((at, Ended::Started)) => RestartShown::Restarted { at: show(*at) },
+                Some((_, Ended::Failed(why))) => RestartShown::Failed { why: why.clone() },
+                Some((_, Ended::Overruled)) => return None,
+            },
+            Decision::NotAgain(last) => RestartShown::NotAgain { last: show(*last) },
+            Decision::Joined => RestartShown::Joined,
+            Decision::CannotTell(why) => RestartShown::CannotTell { why: why.clone() },
         };
         Some(NotResponding {
             since: show(*since),
