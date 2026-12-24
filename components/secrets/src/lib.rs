@@ -56,6 +56,38 @@ impl SecretId {
     }
 }
 
+/// A project's id in Secrets Manager: all its secrets go to one command. It isn't shown.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
+pub struct ProjectId(String);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a project's id is letters, digits and dashes, as Secrets Manager shows it")]
+pub struct BadProjectId;
+
+impl TryFrom<String> for ProjectId {
+    type Error = BadProjectId;
+
+    fn try_from(id: String) -> Result<Self, BadProjectId> {
+        let id = SecretId::try_from(id).map_err(|_| BadProjectId)?;
+        Ok(Self(id.0))
+    }
+}
+
+impl FromStr for ProjectId {
+    type Err = BadProjectId;
+
+    fn from_str(id: &str) -> Result<Self, BadProjectId> {
+        id.to_owned().try_into()
+    }
+}
+
+impl ProjectId {
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A secret, wiped from memory when it is dropped. It can't be printed.
 pub struct Secret(Zeroizing<Vec<u8>>);
 
@@ -78,6 +110,16 @@ impl fmt::Debug for Secret {
 /// Where the secrets come from. Each repo has secrets of its own, and no other's.
 pub trait Secrets: Send + Sync {
     fn fetch(&self, repo: &RepoName, id: &SecretId) -> Result<Secret, SecretError>;
+
+    /// Every secret of the project, each with its key, as Secrets Manager names it.
+    fn project(&self, repo: &RepoName, id: &ProjectId) -> Result<Vec<Keyed>, SecretError>;
+}
+
+/// A secret and its key: the name that `bws run` gives its variable.
+#[derive(Debug)]
+pub struct Keyed {
+    pub key: String,
+    pub secret: Secret,
 }
 
 /// What went wrong. None of it contains a secret or its id.
@@ -91,21 +133,57 @@ pub enum SecretError {
     Fetch { repo: RepoName, why: String },
 }
 
+type Bytes = Zeroizing<Vec<u8>>;
+
 /// Secrets in memory, for tests.
 #[derive(Default)]
-pub struct MemorySecrets(HashMap<(RepoName, SecretId), Zeroizing<Vec<u8>>>);
+pub struct MemorySecrets {
+    secrets: HashMap<(RepoName, SecretId), Zeroizing<Vec<u8>>>,
+    projects: HashMap<(RepoName, ProjectId), Vec<(String, Bytes)>>,
+}
 
 impl MemorySecrets {
     pub fn with(mut self, repo: &RepoName, id: &SecretId, secret: &[u8]) -> Self {
         let key = (repo.clone(), id.clone());
-        self.0.insert(key, Zeroizing::new(secret.to_vec()));
+        self.secrets.insert(key, Zeroizing::new(secret.to_vec()));
+        self
+    }
+
+    /// A project of the repo's, with these keys and secrets.
+    pub fn with_project(
+        mut self,
+        repo: &RepoName,
+        id: &ProjectId,
+        keyed: &[(&str, &[u8])],
+    ) -> Self {
+        let keyed = keyed
+            .iter()
+            .map(|(key, secret)| ((*key).to_owned(), Zeroizing::new(secret.to_vec())));
+        self.projects
+            .insert((repo.clone(), id.clone()), keyed.collect());
         self
     }
 }
 
 impl Secrets for MemorySecrets {
+    fn project(&self, repo: &RepoName, id: &ProjectId) -> Result<Vec<Keyed>, SecretError> {
+        match self.projects.get(&(repo.clone(), id.clone())) {
+            Some(keyed) => Ok(keyed
+                .iter()
+                .map(|(key, secret)| Keyed {
+                    key: key.clone(),
+                    secret: Secret::new(secret.clone()),
+                })
+                .collect()),
+            None => Err(SecretError::Fetch {
+                repo: repo.clone(),
+                why: "it has no such project".into(),
+            }),
+        }
+    }
+
     fn fetch(&self, repo: &RepoName, id: &SecretId) -> Result<Secret, SecretError> {
-        match self.0.get(&(repo.clone(), id.clone())) {
+        match self.secrets.get(&(repo.clone(), id.clone())) {
             Some(secret) => Ok(Secret::new(secret.clone())),
             None => Err(SecretError::Fetch {
                 repo: repo.clone(),
@@ -147,5 +225,25 @@ mod tests {
             "Secrets Manager did not give the secret of utsikt: it has no such secret"
         );
         assert!(!error.contains("key-1"));
+    }
+
+    #[test]
+    fn a_repo_gets_only_its_own_projects() {
+        let [presemble, mdma] = ["presemble", "mdma"].map(|n| n.parse::<RepoName>().unwrap());
+        let id: ProjectId = "a1b2-c3".parse().unwrap();
+        let secrets =
+            MemorySecrets::default().with_project(&presemble, &id, &[("OS_PASSWORD", b"pw")]);
+        let keyed = secrets.project(&presemble, &id).unwrap();
+        assert_eq!(keyed.len(), 1);
+        assert_eq!(
+            (&*keyed[0].key, keyed[0].secret.bytes()),
+            ("OS_PASSWORD", &b"pw"[..])
+        );
+        let error = secrets.project(&mdma, &id).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "Secrets Manager did not give the secret of mdma: it has no such project"
+        );
+        assert!("a b".parse::<ProjectId>().is_err());
     }
 }

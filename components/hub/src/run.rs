@@ -11,7 +11,7 @@ use std::thread;
 use bus::{Asked, ErrandId, RepoName, RunOutcome, RunResult, Speaker};
 use errand::{ErrandError, Errands, Ran};
 use repos::{BadArgs, Command, CommandName};
-use secrets::{Secret, SecretError, SecretId, Secrets};
+use secrets::{Keyed, ProjectId, Secret, SecretError, SecretId, Secrets};
 
 use crate::errands::{ANSWER_WITHIN, KEEP_OUTPUT, Stage};
 use crate::{Hub, HubError};
@@ -89,6 +89,11 @@ impl Errands for Unable {
 
 impl Secrets for Unable {
     fn fetch(&self, repo: &RepoName, _: &SecretId) -> Result<Secret, SecretError> {
+        let (repo, why) = (repo.clone(), UNABLE.into());
+        Err(SecretError::Fetch { repo, why })
+    }
+
+    fn project(&self, repo: &RepoName, _: &ProjectId) -> Result<Vec<Keyed>, SecretError> {
         let (repo, why) = (repo.clone(), UNABLE.into());
         Err(SecretError::Fetch { repo, why })
     }
