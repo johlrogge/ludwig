@@ -460,19 +460,24 @@ fn a_daemon_that_starts_again_still_restarts_only_once_an_hour() {
     );
 }
 
+/// A daemon was cut off at 14:00 in a restart of utsikt's run-1, after its stop if
+/// `stopped`; the next one opens `minutes` later.
+fn cut_off(stopped: bool, minutes: i64) -> Checked {
+    let utsikt = Checked::new();
+    let now = *utsikt.clock.lock().unwrap();
+    let facts = Bus::default().ludwig_restarts(name("utsikt"), "run-1".into(), now);
+    utsikt.log.clone().append(&facts).unwrap();
+    if stopped {
+        runner::Units::stop(&utsikt.units, &name("utsikt")).unwrap();
+    }
+    utsikt.minutes(minutes);
+    utsikt.reopened()
+}
+
 #[test]
 fn a_restart_that_a_daemon_was_cut_off_in_is_ended_by_the_next() {
     for stopped in [true, false] {
-        let utsikt = Checked::new();
-        let now = *utsikt.clock.lock().unwrap();
-        let bus = Bus::default();
-        let facts = bus.ludwig_restarts(name("utsikt"), "run-1".into(), now);
-        utsikt.log.clone().append(&facts).unwrap();
-        if stopped {
-            runner::Units::stop(&utsikt.units, &name("utsikt")).unwrap();
-        }
-        utsikt.minutes(1);
-        let utsikt = utsikt.reopened();
+        let utsikt = cut_off(stopped, 1);
         utsikt.check();
         assert_eq!(
             utsikt.starts(),
@@ -487,6 +492,58 @@ fn a_restart_that_a_daemon_was_cut_off_in_is_ended_by_the_next() {
         utsikt.check();
         assert_eq!(utsikt.starts().len(), 2, "once");
     }
+}
+
+#[test]
+fn a_cut_off_restart_that_the_operator_overruled_is_not_ended() {
+    for stopped in [true, false] {
+        let utsikt = cut_off(stopped, 1);
+        if stopped {
+            utsikt
+                .hub
+                .start(&name("utsikt"), Conversation::New)
+                .unwrap();
+        } else {
+            let run = RunId("run-1".into());
+            utsikt.hub.stop(&name("utsikt"), &run).unwrap();
+        }
+        utsikt.check();
+        let starts = utsikt.starts();
+        assert_eq!(starts.len(), 1 + usize::from(stopped), "{starts:?}");
+        assert!(!starts.contains(&Conversation::Latest));
+        assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+        let utsikt = utsikt.reopened();
+        utsikt.check();
+        assert_eq!(utsikt.starts(), starts, "nor by a daemon after it");
+    }
+}
+
+#[test]
+fn a_cut_off_restart_that_is_old_is_dropped_and_said() {
+    let utsikt = cut_off(true, 11);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New]);
+    assert_eq!(
+        utsikt.told_coordinator(),
+        [
+            "Ludwig couldn't restart the session of utsikt: a daemon was cut off in it more \
+             than 10 minutes ago, so Ludwig left it"
+        ]
+    );
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator().len(), 1, "once");
+}
+
+#[test]
+fn a_cut_off_restart_waits_while_the_operator_has_the_session_open() {
+    let utsikt = cut_off(false, 1);
+    utsikt.units.joins(&name("utsikt"), true);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New]);
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+    utsikt.units.joins(&name("utsikt"), false);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
 }
 
 #[test]

@@ -41,7 +41,7 @@ pub use parts::{
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
 pub use repo_messages::{Incoming, Wants};
-pub use restarts::Restart;
+pub use restarts::{Ended, Restart};
 pub use threads::{Thread, Threads};
 use view::View;
 
@@ -325,10 +325,11 @@ impl Bus {
     }
 
     fn assert_of_repo(&mut self, repo: RepoName, value: Value, at: DateTime<Utc>, source: Source) {
-        if matches!(value, Value::Restarting { .. } | Value::Restarted { .. }) {
-            if source == Source::Ludwig {
-                self.fold_restart(repo, value, at);
-            }
+        if matches!(
+            value,
+            Value::Restarting { .. } | Value::Restarted { .. } | Value::Overruled
+        ) {
+            self.fold_restart(repo, value, at, source);
             return;
         }
         if let Value::Message { id, text, issue } = value {
@@ -488,7 +489,7 @@ impl Bus {
             // Folded by the hub.
             Value::RunAsked { .. } | Value::RunAnswered { .. } | Value::RunEnded { .. } => {}
             // Only of a repo.
-            Value::Restarting { .. } | Value::Restarted { .. } => {}
+            Value::Restarting { .. } | Value::Restarted { .. } | Value::Overruled => {}
         }
     }
 

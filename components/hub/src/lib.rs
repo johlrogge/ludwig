@@ -123,6 +123,9 @@ enum RestartError {
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const RESTART_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// How old a restart that a daemon was cut off in may be for the next daemon to end it.
+const CUT_OFF: TimeDelta = TimeDelta::minutes(10);
+
 /// Why an issue was not handed to its repo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorkError {
@@ -450,13 +453,23 @@ impl Hub {
     }
 
     /// Start the session of a listed repo.
+    /// The operator's start ends a restart of Ludwig's that goes on.
     pub fn start(&self, repo: &RepoName, conversation: Conversation) -> Result<(), HubError> {
+        self.overrule(repo)?;
         self.change(|runner| runner.start(repo, conversation))
     }
 
-    /// Begin to end this run of a managed repo, and never a newer one.
+    /// Begin to end this run of a managed repo, and never a newer one. The operator's stop
+    /// ends a restart of Ludwig's that goes on.
     pub fn stop(&self, repo: &RepoName, run: &RunId) -> Result<(), HubError> {
+        self.overrule(repo)?;
         self.change(|runner| runner.stop(repo, run))
+    }
+
+    fn overrule(&self, repo: &RepoName) -> Result<(), HubError> {
+        let mut owner = self.owner();
+        let facts = owner.bus.operator_runs(repo, (owner.now)());
+        Ok(owner.record(facts)?)
     }
 
     /// Check that the sessions that Ludwig started hear it, as of the last look: ping a
@@ -500,7 +513,9 @@ impl Hub {
     fn restart(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
         let said = |e: HubError| e.to_string();
         match self.run_of(repo).map_err(said)? {
-            Run::Running { id, .. } if id == *run => self.stop(repo, run).map_err(said)?,
+            Run::Running { id, .. } if id == *run => {
+                self.change(|runner| runner.stop(repo, run)).map_err(said)?;
+            }
             Run::Running { .. } => return Ok(()),
             Run::LeftBehind { .. } | Run::Stopped | Run::Failed { .. } => {}
         }
@@ -513,7 +528,8 @@ impl Hub {
                     RestartError::LeftBehind(runner::count(&processes), RESTART_WAIT)
                 }
                 Run::Running { .. } | Run::Stopped | Run::Failed { .. } => {
-                    return self.start(repo, Conversation::Latest).map_err(said);
+                    let start = |runner: &Runner| runner.start(repo, Conversation::Latest);
+                    return self.change(start).map_err(said);
                 }
             };
             if waited >= RESTART_WAIT {
@@ -1063,16 +1079,7 @@ impl Owner {
             .collect();
         self.checks
             .keep(|repo| running.iter().any(|(name, ..)| name == repo));
-        // Those that a daemon before this one began and didn't end.
-        let looked = self.runs.known.iter();
-        let looked = looked.filter(|known| known.listed.is_some() && !known.stale);
-        let looked = looked.filter(|known| known.run.is_some());
-        let cut_off = looked.filter_map(|known| {
-            let restart = self.bus.last_restart(&known.name)?;
-            let run = RunId(restart.run.clone());
-            restart.ended.is_none().then(|| (known.name.clone(), run))
-        });
-        let mut restarts: Vec<_> = cut_off.collect();
+        let mut restarts = self.cut_off(joined, now)?;
         let listed = self
             .runs
             .known
@@ -1130,6 +1137,53 @@ impl Owner {
             }
         }
         self.publish();
+        Ok(restarts)
+    }
+
+    /// The restarts that a daemon before this one began and didn't end, which this one
+    /// ends: while the run it stopped is the one that ran, nothing else ended it, it was
+    /// decided on less than [`CUT_OFF`] ago, and the operator doesn't have the session open.
+    /// Any other is dropped, and the coordinator told.
+    fn cut_off(
+        &mut self,
+        joined: &[RepoName],
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(RepoName, RunId)>, HubError> {
+        let looked = self.runs.known.iter();
+        let looked = looked.filter(|known| known.listed.is_some() && !known.stale);
+        let looked = looked.filter_map(|known| Some((known.name.clone(), known.run.clone()?)));
+        let looked: Vec<_> = looked.collect();
+        let mut restarts = Vec::new();
+        for (repo, run) in looked {
+            let Some(restart) = self.bus.last_restart(&repo).filter(|r| r.goes_on()) else {
+                continue;
+            };
+            let stopped = RunId(restart.run.clone());
+            let dropped = match run {
+                _ if now - restart.at > CUT_OFF => Some(format!(
+                    "a daemon was cut off in it more than {} minutes ago, so Ludwig left it",
+                    CUT_OFF.num_minutes()
+                )),
+                Run::Running { id, .. } if id != stopped => {
+                    Some("another run of it started meanwhile, so Ludwig left it".to_owned())
+                }
+                _ if joined.contains(&repo) => continue,
+                Run::Running { .. }
+                | Run::Stopped
+                | Run::Failed { .. }
+                | Run::LeftBehind { .. } => None,
+            };
+            match dropped {
+                None => restarts.push((repo, stopped)),
+                Some(why) => {
+                    let facts = self
+                        .bus
+                        .ludwig_restarted(repo.clone(), Some(why.clone()), now);
+                    self.record(facts)?;
+                    self.tell_coordinator(checks::restart_told(&repo, &Err(why)))?;
+                }
+            }
+        }
         Ok(restarts)
     }
 

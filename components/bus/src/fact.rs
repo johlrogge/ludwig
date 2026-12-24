@@ -140,6 +140,9 @@ pub enum Value {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         failed: Option<String>,
     },
+    /// From the operator: he starts or stops the session of the repo that the fact is
+    /// about himself, which ends a restart of Ludwig's that hadn't ended.
+    Overruled,
 }
 
 /// How a run that Ludwig began ended. Never its output, which stays in memory.
