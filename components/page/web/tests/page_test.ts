@@ -1,5 +1,12 @@
 import assert from "node:assert/strict";
-import type { Activity, Deck, GoalNode, RepoNow, RunLine } from "../src/api.ts";
+import type {
+  Activity,
+  Deck,
+  GoalNode,
+  RepoNow,
+  RestartShown,
+  RunLine,
+} from "../src/api.ts";
 import { start } from "../src/app.ts";
 import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
 import type { View } from "../src/view.ts";
@@ -1736,6 +1743,62 @@ Deno.test("a deck says when its issues aren't read yet, or none are open", () =>
   assert.deepEqual(lines({ state: "none", why: "not on the list" }), [
     "No issues: not on the list",
   ]);
+});
+
+Deno.test("a deck says first when its session isn't responding, and what Ludwig did", () => {
+  const line = (notResponding: Deck["notResponding"]) => {
+    const { root } = open(arrived(withDeck({ blocked: null, notResponding })));
+    const deck = section(root, "overview").all("section")[0]!;
+    const first = deck.all("p")[0]!;
+    return [
+      texts([first])[0],
+      first.getAttribute("class"),
+      first.all("b").length,
+    ];
+  };
+  const since = (restart: RestartShown) => ({
+    since: "14:40",
+    ping: 12,
+    restart,
+  });
+  const flagged = "blocked not-responding";
+  const start =
+    "NOT RESPONDING since 14:40: it didn't take Ludwig's message 12; ";
+  assert.deepEqual(line(since({ state: "restarting" })), [
+    `${start}Ludwig restarts it with its conversation`,
+    flagged,
+    0,
+  ]);
+  assert.deepEqual(line(since({ state: "restarted", at: "14:41" })), [
+    `${start}Ludwig restarted it with its conversation at 14:41`,
+    flagged,
+    0,
+  ]);
+  assert.deepEqual(
+    line(since({ state: "failed", why: "<b>systemd</b> is gone" })),
+    [`${start}Ludwig couldn't restart it: <b>systemd</b> is gone`, flagged, 0],
+  );
+  assert.deepEqual(line(since({ state: "notAgain", last: "14:00" })), [
+    `${start}not restarted again: Ludwig restarted it at 14:00, less than an hour before`,
+    flagged,
+    0,
+  ]);
+  assert.notEqual(line(null)[1], flagged);
+});
+
+Deno.test("a message from Ludwig says so, and never passes for yours", () => {
+  const sent = sample.messages.slice(1, 2).map((message) => ({
+    ...message,
+    from: null,
+    ludwig: true,
+    at: "12:00",
+    reply: null,
+  }));
+  const { root } = open(
+    arrived({ ...withItems([]), sessions: [], messages: sent }),
+  );
+  const shown = texts(root.all("p")).filter((text) => /12:00$/.test(text));
+  assert.deepEqual(shown, ["Ludwig to repo beacon 12:00"]);
 });
 
 Deno.test("a deck asking for an answer says so even while it listens", () => {

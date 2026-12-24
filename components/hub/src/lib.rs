@@ -7,6 +7,7 @@
 //! again.
 
 mod calls;
+mod checks;
 mod colors;
 mod decks;
 mod drafts;
@@ -44,6 +45,8 @@ use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
 use tokio::sync::{Notify, watch};
 
 use calls::Calls;
+pub use checks::{ANSWER, NotResponding, RESTARTS, RestartShown, SILENT, UNTAKEN};
+use checks::{Checks, Seen, Step};
 pub use decks::{Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage};
 use decks::{Sources, presence};
 use drafts::Keeper;
@@ -106,6 +109,18 @@ pub enum HubError {
     #[error(transparent)]
     Drafts(#[from] DraftsError),
 }
+
+/// Why a session that Ludwig stopped, to start it again, was not started.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum RestartError {
+    #[error("it was asked to stop, but still ran after {0} seconds")]
+    StillRuns(u64),
+    #[error("it was stopped, but left {0} behind")]
+    LeftBehind(String),
+}
+
+/// How long a restart waits for the session to end.
+const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Why an issue was not handed to its repo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -184,6 +199,7 @@ struct Owner {
     shelves: Shelves,
     issues_turn: Turn,
     calls: Calls,
+    checks: Checks,
     progress: Progress,
     nows: Nows,
     devices: Devices,
@@ -238,6 +254,7 @@ impl Hub {
         let (drafts, keeper, problem) = Drafts::open(stores.drafts, now());
         problems.extend(problem);
         let (colors, problem) = colors::give(&runner, &*stores.colors, now());
+        let opened = now();
         problems.extend(problem);
         let mut owner = Owner {
             bus: Bus::replay(facts),
@@ -252,6 +269,7 @@ impl Hub {
             shelves: Shelves::new(&runner),
             issues_turn: Turn::default(),
             calls: Calls::default(),
+            checks: Checks::new(opened),
             progress: Progress::default(),
             nows: Nows::default(),
             devices,
@@ -435,6 +453,50 @@ impl Hub {
     /// Begin to end this run of a managed repo, and never a newer one.
     pub fn stop(&self, repo: &RepoName, run: &RunId) -> Result<(), HubError> {
         self.change(|runner| runner.stop(repo, run))
+    }
+
+    /// Check that the sessions that Ludwig started hear it, as of the last look: ping a
+    /// repo that works with no hook for [`SILENT`], or leaves a message untaken for
+    /// [`UNTAKEN`]; tell the coordinator of one that doesn't take the ping within
+    /// [`ANSWER`], and restart that with its conversation, at most once in [`RESTARTS`].
+    /// Each restart is done before this returns, and the coordinator hears how it went.
+    pub fn check_sessions(&self) -> Result<(), HubError> {
+        let restarts = self.owner().check()?;
+        for (repo, run) in restarts {
+            let outcome = self.restart(&repo, &run);
+            let mut owner = self.owner();
+            let now = (owner.now)();
+            owner.checks.restarted(&repo, outcome.clone(), now);
+            let text = checks::restart_told(&repo, &outcome);
+            owner.tell_coordinator(text)?;
+        }
+        Ok(())
+    }
+
+    /// Stop this run, as `ludwig stop` does, and once it has ended start the repo's session
+    /// again with its latest conversation.
+    fn restart(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
+        let said = |e: HubError| e.to_string();
+        self.stop(repo, run).map_err(said)?;
+        let until = std::time::Instant::now() + RESTART_WAIT;
+        loop {
+            let left = match self.run_of(repo).map_err(said)? {
+                Run::Running { id, .. } if id == *run => None,
+                Run::LeftBehind { processes } => {
+                    Some(RestartError::LeftBehind(runner::count(&processes)))
+                }
+                Run::Running { .. } | Run::Stopped | Run::Failed { .. } => break,
+            };
+            let left = left.or_else(|| {
+                let late = std::time::Instant::now() >= until;
+                late.then_some(RestartError::StillRuns(RESTART_WAIT.as_secs()))
+            });
+            if let Some(error) = left {
+                return Err(error.to_string());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        self.start(repo, Conversation::Latest).map_err(said)
     }
 
     /// What there is for a managed repo now.
@@ -956,6 +1018,62 @@ impl Owner {
         Ok(())
     }
 
+    /// One step of the checks for each listed repo whose run Ludwig started and that runs,
+    /// as the last look found it: the runs to restart.
+    fn check(&mut self) -> Result<Vec<(RepoName, RunId)>, HubError> {
+        self.fold_now();
+        let now = (self.now)();
+        let running: Vec<_> = self
+            .runs
+            .known
+            .iter()
+            .filter(|known| known.listed.is_some() && !known.stale)
+            .filter_map(|known| match &known.run {
+                Some(Run::Running { id, since, .. }) => {
+                    Some((known.name.clone(), id.clone(), *since))
+                }
+                _ => None,
+            })
+            .collect();
+        self.checks
+            .keep(|repo| running.iter().any(|(name, ..)| name == repo));
+        let mut restarts = Vec::new();
+        for (repo, run, since) in running {
+            let seen = Seen {
+                run: run.clone(),
+                since,
+                working: self.nows.working(&repo),
+                heard: self.activities.last_heard(&repo, &self.runs),
+                untaken: self.bus.untaken_since(&repo),
+            };
+            let bus = &self.bus;
+            let step = self.checks.step(&repo, &seen, |m| bus.is_taken(m), now);
+            match step {
+                None => {}
+                Some(Step::Ping) => {
+                    let (id, facts) = self.bus.ludwig_writes_to(repo.clone(), checks::ping, now)?;
+                    self.record(facts)?;
+                    self.checks.pinged(&repo, run, id, now);
+                }
+                Some(Step::NotResponding { ping, restart }) => {
+                    let text = checks::not_responding(&repo, ping, restart.is_some());
+                    self.tell_coordinator(text)?;
+                    restarts.extend(restart.map(|run| (repo.clone(), run)));
+                }
+            }
+        }
+        self.publish();
+        Ok(restarts)
+    }
+
+    /// A message from Ludwig itself to the coordinator's repo.
+    fn tell_coordinator(&mut self, text: String) -> Result<(), HubError> {
+        let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
+        let now = (self.now)();
+        let (_, facts) = self.bus.ludwig_writes_to(coordinator, |_| text, now)?;
+        Ok(self.record(facts)?)
+    }
+
     /// What a session that ended said it does is gone for good, and so are the reports of
     /// a run that ended.
     fn keep_progress(&mut self) {
@@ -979,6 +1097,7 @@ impl Owner {
             activities: &self.activities,
             shelves: &self.shelves,
             calls: &self.calls,
+            checks: &self.checks,
             progress: &self.progress,
             nows: &self.nows,
             devices: &self.devices,
@@ -2355,6 +2474,8 @@ mod on_issue_tests;
 #[cfg(test)]
 mod overview_tests;
 
+#[cfg(test)]
+mod checks_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]

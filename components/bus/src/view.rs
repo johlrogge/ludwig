@@ -60,8 +60,10 @@ impl<S> View<S> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Message {
     pub id: MessageId,
-    /// `None` for the operator.
+    /// `None` for the operator, and for Ludwig.
     pub from: Option<RepoName>,
+    /// From Ludwig itself, not from the operator.
+    pub ludwig: bool,
     pub to: RepoName,
     pub at: String,
     pub text: String,
@@ -334,6 +336,7 @@ where
         .map(|(id, message)| Message {
             id: *id,
             from: message.sender().cloned(),
+            ludwig: message.from == crate::repo_messages::Author::Ludwig,
             to: message.to.clone(),
             at: show(message.at),
             text: message.text.clone(),

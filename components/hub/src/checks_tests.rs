@@ -1,0 +1,332 @@
+//! Whether the sessions that Ludwig started still hear it: in memory, with a clock that the
+//! tests move.
+
+use super::*;
+use ::sessions::MemorySessions;
+use fact_log::MemoryLog;
+use file_store::MemoryStorage;
+use issue::MemoryFiles;
+use repos::{Bytes, Repo};
+use runner::MemoryUnits;
+
+fn name(name: &str) -> RepoName {
+    name.parse().unwrap()
+}
+
+/// A hub that manages utsikt, whose session Ludwig started at 14:00, and mdma, whose
+/// session it didn't start.
+struct Checked {
+    hub: Hub,
+    units: MemoryUnits,
+    clock: Arc<Mutex<DateTime<Utc>>>,
+    sequence: Mutex<u64>,
+}
+
+impl Checked {
+    fn new() -> Self {
+        let clock = Arc::new(Mutex::new("2026-12-22T14:00:00Z".parse().unwrap()));
+        let read = clock.clone();
+        let now = move || *read.lock().unwrap();
+        let units = MemoryUnits::new(now.clone());
+        let repo = |repo: &str| Repo {
+            name: name(repo),
+            dir: format!("/projects/{repo}").into(),
+            read: vec![],
+            memory: Bytes::gb(8),
+            ssh: vec![],
+            color: None,
+            commands: Default::default(),
+        };
+        let watch = Watch::new(MemorySessions::default(), |_| Ok(None));
+        let hub = Hub::open(
+            MemoryLog::default(),
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(vec![repo("utsikt"), repo("mdma")], units.clone()),
+            watch,
+            MemoryFiles::default(),
+            goals::MemoryFiles::default(),
+            crate::Stores::in_memory(),
+            vec![],
+        )
+        .unwrap();
+        hub.start(&name("utsikt"), Conversation::New).unwrap();
+        Self {
+            hub,
+            units,
+            clock,
+            sequence: Mutex::new(0),
+        }
+    }
+
+    fn minutes(&self, minutes: i64) {
+        *self.clock.lock().unwrap() += TimeDelta::minutes(minutes);
+    }
+
+    /// utsikt's session, through its own door.
+    fn session(&self) -> Speaker {
+        let claim = Sender {
+            id: "a".parse().unwrap(),
+            dir: "/projects/utsikt".into(),
+            repo: name("utsikt"),
+        };
+        self.hub.admit(&Door::Of(name("utsikt")), claim).unwrap()
+    }
+
+    fn told(&self, reported: Reported) {
+        let mut sequence = self.sequence.lock().unwrap();
+        *sequence += 1;
+        let session = self.session();
+        self.hub.told(&session, reported, *sequence, None).unwrap();
+    }
+
+    /// A look at what runs, then the checks.
+    fn check(&self) {
+        self.hub.refresh();
+        self.hub.check_sessions().unwrap();
+    }
+
+    fn view(&self) -> Arc<View> {
+        self.hub.subscribe().unwrap().borrow().clone()
+    }
+
+    /// The messages from Ludwig itself to a repo, oldest first.
+    fn ludwig_wrote(&self, to: &str) -> Vec<(MessageId, String)> {
+        let view = self.view();
+        let messages = view.bus.messages.iter().rev();
+        let messages = messages.filter(|m| m.ludwig && m.to == name(to) && m.from.is_none());
+        messages.map(|m| (m.id, m.text.clone())).collect()
+    }
+
+    fn pings(&self) -> Vec<MessageId> {
+        self.ludwig_wrote("utsikt")
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    fn told_coordinator(&self) -> Vec<String> {
+        let told = self.ludwig_wrote("ludwig").into_iter();
+        told.map(|(_, text)| text).collect()
+    }
+
+    fn not_responding(&self) -> Option<NotResponding> {
+        let view = self.view();
+        let deck = view.decks.iter().find(|deck| deck.repo == name("utsikt"));
+        deck.unwrap().not_responding.clone()
+    }
+
+    fn starts(&self) -> Vec<Conversation> {
+        let started = self.units.started().into_iter();
+        started.map(|(_, conversation)| conversation).collect()
+    }
+}
+
+/// utsikt works from 14:00 and is pinged at 14:30, with no hook since.
+fn pinged() -> (Checked, MessageId) {
+    let utsikt = Checked::new();
+    utsikt.told(Reported::Started);
+    utsikt.told(Reported::Doing(Doing::Working));
+    utsikt.minutes(29);
+    utsikt.check();
+    assert_eq!(utsikt.pings(), [], "29 minutes without a hook");
+    utsikt.minutes(1);
+    utsikt.check();
+    let pings = utsikt.pings();
+    let [ping] = pings[..] else {
+        panic!("{pings:?}");
+    };
+    (utsikt, ping)
+}
+
+#[test]
+fn a_session_that_works_with_no_hook_for_half_an_hour_is_pinged_once() {
+    let (utsikt, ping) = pinged();
+    let text =
+        format!("Ludwig checks that you hear it: reply to this with `ludwig reply {ping} ok`.");
+    assert_eq!(utsikt.ludwig_wrote("utsikt"), [(ping, text)]);
+    let incoming: Vec<_> = utsikt
+        .hub
+        .next_message(&utsikt.session())
+        .into_iter()
+        .collect();
+    assert_eq!(incoming[0].wants, bus::Wants::Reply);
+    assert!(incoming[0].ludwig && incoming[0].from.is_none());
+    utsikt.minutes(5);
+    utsikt.check();
+    assert_eq!(utsikt.pings(), [ping], "once");
+    assert_eq!(utsikt.not_responding(), None);
+}
+
+#[test]
+fn a_hook_or_idle_is_no_reason_to_ping() {
+    let utsikt = Checked::new();
+    utsikt.told(Reported::Doing(Doing::Working));
+    utsikt.minutes(20);
+    utsikt.told(Reported::Doing(Doing::Working));
+    utsikt.minutes(20);
+    utsikt.check();
+    assert_eq!(utsikt.pings(), [], "a hook 20 minutes ago");
+    utsikt.told(Reported::Doing(Doing::Idle));
+    utsikt.minutes(60);
+    utsikt.check();
+    assert_eq!(utsikt.pings(), [], "idle, with nothing untaken");
+}
+
+#[test]
+fn a_message_untaken_for_15_minutes_brings_a_ping() {
+    let utsikt = Checked::new();
+    utsikt.told(Reported::Doing(Doing::Idle));
+    utsikt.hub.write_to(name("utsikt"), "Hello".into()).unwrap();
+    utsikt.minutes(14);
+    utsikt.check();
+    assert_eq!(utsikt.pings(), []);
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.pings().len(), 1);
+}
+
+#[test]
+fn a_ping_that_is_taken_brings_no_restart() {
+    let (utsikt, ping) = pinged();
+    utsikt.minutes(9);
+    utsikt.hub.take(&utsikt.session(), ping).unwrap();
+    utsikt.minutes(5);
+    utsikt.check();
+    assert_eq!(utsikt.not_responding(), None);
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+    assert_eq!(utsikt.starts(), [Conversation::New]);
+    utsikt.minutes(15);
+    utsikt.check();
+    assert_eq!(
+        utsikt.pings(),
+        [ping],
+        "the silence is counted from the ping"
+    );
+}
+
+#[test]
+fn a_ping_not_taken_in_10_minutes_is_not_responding_and_restarts_the_session_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.minutes(9);
+    utsikt.check();
+    assert_eq!(utsikt.not_responding(), None, "9 minutes");
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
+    let run = utsikt.hub.run_of(&name("utsikt")).unwrap();
+    assert!(
+        matches!(&run, Run::Running { id, .. } if id.0 == "run-2"),
+        "{run:?}"
+    );
+    assert_eq!(
+        utsikt.told_coordinator(),
+        [
+            format!(
+                "utsikt is not responding: it didn't take Ludwig's message {ping} within 10 \
+                 minutes. Ludwig restarts its session with its conversation."
+            ),
+            "Ludwig restarted the session of utsikt with its conversation.".to_owned(),
+        ]
+    );
+    let shown = NotResponding {
+        since: "22 Dec 14:40".into(),
+        ping,
+        restart: RestartShown::Restarted {
+            at: "22 Dec 14:40".into(),
+        },
+    };
+    assert_eq!(utsikt.not_responding(), Some(shown.clone()));
+    utsikt.minutes(5);
+    utsikt.check();
+    assert_eq!(utsikt.starts().len(), 2, "once");
+    assert_eq!(
+        utsikt.not_responding(),
+        Some(shown),
+        "until its session is heard"
+    );
+    utsikt.told(Reported::Started);
+    utsikt.check();
+    assert_eq!(utsikt.not_responding(), None);
+    assert_eq!(utsikt.told_coordinator().len(), 2);
+}
+
+#[test]
+fn a_second_within_the_hour_is_not_restarted_and_only_shown() {
+    let (utsikt, first) = pinged();
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts().len(), 2);
+    // The new run's session is heard from at 14:41, and doesn't take the first ping.
+    utsikt.minutes(1);
+    utsikt.told(Reported::Doing(Doing::Idle));
+    utsikt.minutes(15);
+    utsikt.check();
+    let pings = utsikt.pings();
+    let [_, second] = pings[..] else {
+        panic!("{pings:?}");
+    };
+    assert_ne!(second, first);
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts().len(), 2, "not again within the hour");
+    let shown = NotResponding {
+        since: "22 Dec 15:06".into(),
+        ping: second,
+        restart: RestartShown::NotAgain {
+            last: "22 Dec 14:40".into(),
+        },
+    };
+    assert_eq!(utsikt.not_responding(), Some(shown));
+    let told = utsikt.told_coordinator();
+    assert_eq!(
+        told.last().unwrap(),
+        &format!(
+            "utsikt is not responding: it didn't take Ludwig's message {second} within 10 \
+             minutes. Ludwig restarted its session less than an hour ago, so it doesn't again: \
+             see to it."
+        )
+    );
+    assert_eq!(told.len(), 3);
+}
+
+#[test]
+fn a_session_that_ludwig_did_not_start_is_never_checked() {
+    let utsikt = Checked::new();
+    utsikt.hub.write_to(name("mdma"), "Hello".into()).unwrap();
+    let mdma = Sender {
+        id: "m".parse().unwrap(),
+        dir: "/projects/mdma".into(),
+        repo: name("mdma"),
+    };
+    let mdma = utsikt.hub.admit(&Door::Shared, mdma).unwrap();
+    utsikt.hub.doing(&mdma, "Working".into()).unwrap();
+    utsikt.minutes(90);
+    utsikt.check();
+    assert_eq!(utsikt.ludwig_wrote("mdma"), []);
+    assert_eq!(utsikt.starts(), [Conversation::New]);
+}
+
+#[test]
+fn a_restart_that_fails_is_told_as_such() {
+    let (utsikt, _) = pinged();
+    utsikt.minutes(10);
+    utsikt.hub.refresh();
+    utsikt
+        .units
+        .fail(Some(runner::UnitsError("systemd is gone".into())));
+    utsikt.hub.check_sessions().unwrap();
+    let told = utsikt.told_coordinator();
+    let last = told.last().unwrap();
+    assert!(
+        last.starts_with("Ludwig couldn't restart the session of utsikt: "),
+        "{last}"
+    );
+    assert!(last.contains("systemd is gone"), "{last}");
+    let shown = utsikt.not_responding().unwrap();
+    assert!(
+        matches!(&shown.restart, RestartShown::Failed { why } if why.contains("systemd is gone")),
+        "{shown:?}"
+    );
+}

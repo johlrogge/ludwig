@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 ---
 
 # Sessions stay reachable: a reminder to listen, and a restart when stuck

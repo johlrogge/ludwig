@@ -313,16 +313,20 @@ impl Bus {
             }
             match subject {
                 Subject::Session(session) => self.assert(session, value, at, source),
-                Subject::Repo { repo } => self.assert_of_repo(repo, value, at),
+                Subject::Repo { repo } => self.assert_of_repo(repo, value, at, source),
                 // Folded by `devices::Devices`, through `device_fact`.
                 Subject::Device { .. } => {}
             }
         }
     }
 
-    fn assert_of_repo(&mut self, repo: RepoName, value: Value, at: DateTime<Utc>) {
+    fn assert_of_repo(&mut self, repo: RepoName, value: Value, at: DateTime<Utc>, source: Source) {
         if let Value::Message { id, text, issue } = value {
-            let message = RepoMessage::new(Author::Operator, repo, at, text, issue);
+            let from = match source {
+                Source::Ludwig => Author::Ludwig,
+                Source::Operator | Source::Session | Source::Started => Author::Operator,
+            };
+            let message = RepoMessage::new(from, repo, at, text, issue);
             self.repo_messages.insert(id, message);
         }
     }
@@ -649,6 +653,7 @@ impl Bus {
             },
             Some(message) => match &message.from {
                 Author::Operator => return Err(Refusal::OwnMessage(item)),
+                Author::Ludwig => return Err(Refusal::NotAQuestion(item)),
                 Author::Session {
                     question: false, ..
                 } => return Err(Refusal::NotAQuestion(item)),

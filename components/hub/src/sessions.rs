@@ -280,6 +280,13 @@ impl Activities {
         Ok(())
     }
 
+    /// The latest report of the hooks of any session of the repo, during its run.
+    pub fn last_heard(&self, repo: &RepoName, runs: &Runs) -> Option<DateTime<Utc>> {
+        let told = self.told.iter().filter(|((of, _), _)| of == repo);
+        let heard = told.map(|(_, told)| told.heard);
+        heard.filter(|heard| counts(runs, repo, *heard)).max()
+    }
+
     /// Whether the session's hooks report during its repo's run.
     pub fn reports(&self, repo: &RepoName, id: &SessionId, runs: &Runs) -> bool {
         let key = (repo.clone(), id.clone());

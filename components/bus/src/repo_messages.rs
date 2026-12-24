@@ -1,5 +1,5 @@
-//! Messages to a repo, from the operator or from a session of any repo: who may take
-//! one, and who may answer it.
+//! Messages to a repo, from the operator, from Ludwig itself or from a session of any repo:
+//! who may take one, and who may answer it.
 
 use std::collections::BTreeMap;
 
@@ -30,6 +30,8 @@ pub(crate) struct RepoMessage {
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Author {
     Operator,
+    /// Ludwig itself, such as when it checks that a session hears it. Never the operator.
+    Ludwig,
     Session {
         id: SessionId,
         from: Origin,
@@ -51,6 +53,13 @@ pub(crate) struct RepoReply {
     pub from: Option<Origin>,
     pub at: DateTime<Utc>,
     pub text: String,
+}
+
+impl Author {
+    /// The operator and Ludwig want to hear when their message is acted on.
+    fn wants_reply(&self) -> bool {
+        matches!(self, Author::Operator | Author::Ludwig)
+    }
 }
 
 impl RepoReply {
@@ -80,18 +89,18 @@ impl RepoMessage {
         }
     }
 
-    /// The sending repo, or `None` for the operator.
+    /// The sending repo, or `None` for the operator and Ludwig.
     pub fn sender(&self) -> Option<&RepoName> {
         match &self.from {
-            Author::Operator => None,
+            Author::Operator | Author::Ludwig => None,
             Author::Session { from, .. } => Some(&from.repo),
         }
     }
 
-    /// Whether it is proven who sent it. The operator's own always is.
+    /// Whether it is proven who sent it. The operator's own always is, and Ludwig's.
     pub fn is_proven(&self) -> bool {
         match &self.from {
-            Author::Operator => true,
+            Author::Operator | Author::Ludwig => true,
             Author::Session { from, .. } => from.proven,
         }
     }
@@ -129,21 +138,24 @@ impl RepoMessage {
 
     /// Whether the receiving repo still owes a reply.
     fn awaits_repo(&self) -> bool {
-        self.reply.is_none() && (self.is_question() || self.from == Author::Operator)
+        self.reply.is_none() && (self.is_question() || self.from.wants_reply())
     }
 
     fn incoming(&self, id: MessageId) -> Incoming {
         let wants = match (&self.from, &self.reply) {
-            (Author::Operator, None) => Wants::Reply,
+            (Author::Operator | Author::Ludwig, None) => Wants::Reply,
             (Author::Session { question: true, .. }, None) => Wants::Answer,
             (Author::Session { question: true, .. }, Some(reply)) => {
                 Wants::Answered(reply.text.clone())
             }
-            (Author::Operator, Some(_)) | (Author::Session { .. }, _) => Wants::Nothing,
+            (Author::Operator | Author::Ludwig, Some(_)) | (Author::Session { .. }, _) => {
+                Wants::Nothing
+            }
         };
         Incoming {
             id,
             from: self.sender().cloned(),
+            ludwig: self.from == Author::Ludwig,
             proven: self.is_proven(),
             text: self.text.clone(),
             files: self.files.iter().map(|file| file.name.clone()).collect(),
@@ -156,8 +168,11 @@ impl RepoMessage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Incoming {
     pub id: MessageId,
-    /// `None` for the operator.
+    /// `None` for the operator, and for Ludwig.
     pub from: Option<RepoName>,
+    /// From Ludwig itself, not from the operator. A daemon from before sends none.
+    #[serde(default)]
+    pub ludwig: bool,
     /// Whether that is proven, and not only what the sender says.
     pub proven: bool,
     pub text: String,
@@ -174,7 +189,7 @@ pub enum Wants {
     Answer,
     /// It is a question that the operator answered before the repo got it.
     Answered(String),
-    /// It is from the operator, who wants to hear when it is acted on.
+    /// It is from the operator or Ludwig, who want to hear when it is acted on.
     Reply,
     /// It is a status, or it has its reply.
     Nothing,
@@ -195,6 +210,39 @@ impl Bus {
         let value = Value::Message { id, text, issue };
         let fact = self.fact(Subject::Repo { repo }, value, now, Source::Operator);
         Ok((id, vec![fact]))
+    }
+
+    /// The facts that record a message from Ludwig itself to a repo, and its id; the text
+    /// may name that id. It wants a reply, as the operator's do, and never passes for his.
+    pub fn ludwig_writes_to(
+        &self,
+        repo: RepoName,
+        text: impl FnOnce(MessageId) -> String,
+        now: DateTime<Utc>,
+    ) -> Result<(MessageId, Vec<Fact>), Refusal> {
+        let id = self.next_id();
+        let text = not_empty(text(id))?;
+        let value = Value::Message {
+            id,
+            text,
+            issue: None,
+        };
+        let fact = self.fact(Subject::Repo { repo }, value, now, Source::Ludwig);
+        Ok((id, vec![fact]))
+    }
+
+    /// Whether a session of the receiving repo has taken the message.
+    pub fn is_taken(&self, message: MessageId) -> bool {
+        self.repo_messages
+            .get(&message)
+            .is_some_and(RepoMessage::is_taken)
+    }
+
+    /// When the oldest message to the repo that no session has taken was sent.
+    pub fn untaken_since(&self, repo: &RepoName) -> Option<DateTime<Utc>> {
+        let untaken = self.repo_messages.values();
+        let untaken = untaken.filter(|message| message.to == *repo && !message.is_taken());
+        untaken.map(|message| message.at).min()
     }
 
     /// The facts that record that a session has got a message to its repo.
@@ -374,6 +422,48 @@ mod tests {
         assert!(view.sessions.iter().all(|s| s.status.is_none()));
         assert!(view.sessions.iter().all(|s| s.waiting == 0));
         assert_eq!(view.messages.len(), 4);
+    }
+
+    #[test]
+    fn a_message_from_ludwig_wants_a_reply_and_never_passes_for_the_operator() {
+        let mut bus = Bus::default();
+        let earlier = bus.writes("b");
+        bus.takes("b", earlier);
+        assert_eq!(bus.untaken_since(&repo("b")), None);
+        let (ping, facts) = bus
+            .ludwig_writes_to(repo("b"), |id| format!("Reply to {id}"), at(3))
+            .unwrap();
+        assert_eq!(facts[0].source(), &Source::Ludwig);
+        bus.apply(facts.clone());
+        let incoming: Vec<_> = bus.untaken(&of("b")).collect();
+        let [one] = &incoming[..] else {
+            panic!("{incoming:?}");
+        };
+        assert_eq!((one.id, one.from.clone(), one.ludwig), (ping, None, true));
+        assert_eq!((one.proven, one.wants.clone()), (true, Wants::Reply));
+        assert_eq!(one.text, format!("Reply to {ping}"));
+        assert_eq!(bus.untaken_since(&repo("b")), Some(at(3)));
+        assert!(!bus.is_taken(ping));
+        let view = bus.view(&Utc, &Default::default());
+        let shown = view
+            .messages
+            .iter()
+            .map(|m| (m.id, m.ludwig, m.from.clone()));
+        let shown: Vec<_> = shown.collect();
+        assert_eq!(shown, [(ping, true, None), (earlier, false, None)]);
+        assert_eq!(
+            bus.reply(ping, "ok".into(), at(4)),
+            Err(Refusal::NotAQuestion(ping)),
+            "the operator doesn't answer for the repo"
+        );
+        bus.takes("b", ping);
+        assert!(bus.is_taken(ping));
+        assert_eq!(bus.unanswered_ids("b"), [earlier, ping]);
+        bus.apply(bus.reply_from(&of("b"), ping, "ok".into(), at(5)).unwrap());
+        assert_eq!(bus.unanswered_ids("b"), [earlier]);
+        let replayed = Bus::replay(facts);
+        let again: Vec<_> = replayed.untaken(&of("b")).map(|m| m.ludwig).collect();
+        assert_eq!(again, [true], "the log has it from Ludwig");
     }
 
     #[test]

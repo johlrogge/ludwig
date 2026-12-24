@@ -49,6 +49,7 @@ pub fn message() -> Incoming {
     Incoming {
         id: "9".parse().unwrap(),
         from: None,
+        ludwig: false,
         proven: true,
         text: "Hi".into(),
         files: vec![],
