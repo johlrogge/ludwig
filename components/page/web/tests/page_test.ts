@@ -1788,6 +1788,14 @@ Deno.test("a deck says first when its session isn't responding, and what Ludwig 
     flagged,
     0,
   ]);
+  assert.deepEqual(
+    line(since({ state: "cannotTell", why: "<b>no</b> /proc" })),
+    [
+      `${start}not restarted: Ludwig can't tell whether you have it open in a terminal (<b>no</b> /proc)`,
+      flagged,
+      0,
+    ],
+  );
   assert.notEqual(line(null)[1], flagged);
 });
 

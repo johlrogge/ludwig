@@ -46,7 +46,7 @@ use tokio::sync::{Notify, watch};
 
 use calls::Calls;
 pub use checks::{ANSWER, NotResponding, RESTARTS, RestartShown, SILENT, UNTAKEN};
-use checks::{Checks, Decided, Seen, Step};
+use checks::{Checks, Decided, Joined, Seen, Step};
 pub use decks::{Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage};
 use decks::{Sources, presence};
 use drafts::Keeper;
@@ -481,8 +481,11 @@ impl Hub {
     /// A session that the operator has open in a terminal is never restarted.
     pub fn check_sessions(&self) -> Result<(), HubError> {
         let repos = self.0.runner.repos().iter();
-        let joined = repos.filter(|repo| self.0.runner.joined(&repo.name) == Ok(true));
-        let joined: Vec<_> = joined.map(|repo| repo.name.clone()).collect();
+        let joined = repos.map(|repo| {
+            let joined = Joined::of(self.0.runner.joined(&repo.name));
+            (repo.name.clone(), joined)
+        });
+        let joined: BTreeMap<_, _> = joined.collect();
         let restarts = self.owner().check(&joined)?;
         for (repo, run) in restarts {
             let outcome = self.restart(&repo, &run);
@@ -1021,6 +1024,13 @@ impl Hub {
     }
 }
 
+/// Whether the operator has the repo's session open, as it was looked at; one that wasn't
+/// looked at can't be told.
+fn joined_of(joined: &BTreeMap<RepoName, Joined>, repo: &RepoName) -> Joined {
+    let unseen = || Joined::CannotTell("it wasn't looked at".into());
+    joined.get(repo).cloned().unwrap_or_else(unseen)
+}
+
 /// "work on #N (title)", and what it waits for that isn't done, if anything. The message
 /// is recorded as from the operator, so it carries no other repo's text: a need is named
 /// by its repo, number and state only.
@@ -1062,7 +1072,10 @@ impl Owner {
 
     /// One step of the checks for each listed repo whose run Ludwig started and that runs,
     /// as the last look found it: the runs to restart.
-    fn check(&mut self, joined: &[RepoName]) -> Result<Vec<(RepoName, RunId)>, HubError> {
+    fn check(
+        &mut self,
+        joined: &BTreeMap<RepoName, Joined>,
+    ) -> Result<Vec<(RepoName, RunId)>, HubError> {
         self.fold_now();
         let now = (self.now)();
         let running: Vec<_> = self
@@ -1091,8 +1104,8 @@ impl Owner {
                 continue;
             }
             let last = self.bus.last_restart(&repo).map(|restart| restart.at);
-            let open = joined.contains(&repo);
-            let Some((ping, run)) = self.checks.due_again(&repo, last, open, now) else {
+            let open = joined_of(joined, &repo);
+            let Some((ping, run)) = self.checks.due_again(&repo, last, &open, now) else {
                 continue;
             };
             let decided = Decided::Restart(run.clone());
@@ -1112,7 +1125,7 @@ impl Owner {
                 heard: self.activities.last_heard(&repo, &self.runs),
                 untaken: self.bus.untaken_since(&repo),
                 restarted: self.bus.last_restart(&repo).map(|restart| restart.at),
-                joined: joined.contains(&repo),
+                joined: joined_of(joined, &repo),
             };
             let bus = &self.bus;
             let step = self.checks.step(&repo, &seen, |m| bus.is_taken(m), now);
@@ -1146,7 +1159,7 @@ impl Owner {
     /// Any other is dropped, and the coordinator told.
     fn cut_off(
         &mut self,
-        joined: &[RepoName],
+        joined: &BTreeMap<RepoName, Joined>,
         now: DateTime<Utc>,
     ) -> Result<Vec<(RepoName, RunId)>, HubError> {
         let looked = self.runs.known.iter();
@@ -1167,7 +1180,7 @@ impl Owner {
                 Run::Running { id, .. } if id != stopped => {
                     Some("another run of it started meanwhile, so Ludwig left it".to_owned())
                 }
-                _ if joined.contains(&repo) => continue,
+                _ if joined.get(&repo) != Some(&Joined::No) => continue,
                 Run::Running { .. }
                 | Run::Stopped
                 | Run::Failed { .. }

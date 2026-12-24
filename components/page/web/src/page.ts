@@ -310,6 +310,8 @@ function notRespondingLine(
         return `Ludwig restarted it with its conversation at ${restart.at}`;
       case "failed":
         return `Ludwig couldn't restart it: ${restart.why}`;
+      case "cannotTell":
+        return `not restarted: Ludwig can't tell whether you have it open in a terminal (${restart.why})`;
       case "joined":
         return "not restarted while you have it open in a terminal";
       case "notAgain":

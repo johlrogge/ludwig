@@ -18,6 +18,8 @@ struct State {
     broken: Option<UnitsError>,
     /// The repos whose session the operator has open in a terminal.
     joined: Vec<RepoName>,
+    /// Why it can't be told whether a session is joined, until this is `None`.
+    untold: Option<UnitsError>,
     /// For how many more looks the processes of a stopped repo are left behind.
     lingering: BTreeMap<String, usize>,
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
@@ -31,6 +33,7 @@ impl MemoryUnits {
             hidden: BTreeMap::new(),
             broken: None,
             joined: Vec::new(),
+            untold: None,
             lingering: BTreeMap::new(),
             now: Box::new(now),
         })))
@@ -84,6 +87,11 @@ impl MemoryUnits {
         }
     }
 
+    /// Until this is `None` again, whether a session is joined can't be told, for this.
+    pub fn cannot_tell_joined(&self, why: Option<String>) {
+        self.state().untold = why.map(UnitsError);
+    }
+
     /// Until this is `None` again, everything fails.
     pub fn fail(&self, error: Option<UnitsError>) {
         self.state().broken = error;
@@ -104,7 +112,11 @@ impl MemoryUnits {
 
 impl Units for MemoryUnits {
     fn joined(&self, repo: &RepoName) -> Result<bool, UnitsError> {
-        Ok(self.working()?.joined.contains(repo))
+        let state = self.working()?;
+        match &state.untold {
+            Some(error) => Err(error.clone()),
+            None => Ok(state.joined.contains(repo)),
+        }
     }
 
     fn start(&self, repo: &Repo, conversation: Conversation) -> Result<(), UnitsError> {

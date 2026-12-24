@@ -44,8 +44,27 @@ pub struct Seen {
     /// When Ludwig last restarted it by itself, as the facts have it.
     pub restarted: Option<DateTime<Utc>>,
     /// Whether the operator has its session open in a terminal: then it is never
-    /// restarted. Not if that can't be told.
-    pub joined: bool,
+    /// restarted, nor while that can't be told.
+    pub joined: Joined,
+}
+
+/// Whether the operator has a repo's session open in a terminal now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Joined {
+    No,
+    Yes,
+    /// Why it can't be told.
+    CannotTell(String),
+}
+
+impl Joined {
+    pub fn of(joined: Result<bool, runner::UnitsError>) -> Self {
+        match joined {
+            Ok(false) => Joined::No,
+            Ok(true) => Joined::Yes,
+            Err(error) => Joined::CannotTell(error.to_string()),
+        }
+    }
 }
 
 /// What Ludwig does about a repo.
@@ -66,6 +85,8 @@ pub enum Decided {
     NotAgain,
     /// The operator has it open in a terminal.
     Joined,
+    /// Whether the operator has it open can't be told, and why.
+    CannotTell(String),
 }
 
 /// What is known of the checks of each repo that Ludwig runs.
@@ -94,6 +115,8 @@ enum Restart {
     NotAgain(DateTime<Utc>),
     /// Not while the operator has it open in a terminal.
     Joined,
+    /// Not while it can't be told whether he has, and why.
+    CannotTell(String),
 }
 
 /// A repo that didn't take Ludwig's check in time, as its deck shows it.
@@ -124,6 +147,10 @@ pub enum RestartShown {
     },
     /// Not while the operator has it open in a terminal.
     Joined,
+    /// Not while it can't be told whether he has.
+    CannotTell {
+        why: String,
+    },
 }
 
 impl Checks {
@@ -180,10 +207,16 @@ impl Checks {
         if check.unanswered.is_some() || now - check.at < ANSWER {
             return None;
         }
-        let (restart, decided) = match seen.restarted {
-            _ if seen.joined => (Restart::Joined, Decided::Joined),
-            Some(last) if now - last < RESTARTS => (Restart::NotAgain(last), Decided::NotAgain),
-            _ => (Restart::Asked, Decided::Restart(check.run.clone())),
+        let (restart, decided) = match (&seen.joined, seen.restarted) {
+            (Joined::Yes, _) => (Restart::Joined, Decided::Joined),
+            (Joined::CannotTell(why), _) => (
+                Restart::CannotTell(why.clone()),
+                Decided::CannotTell(why.clone()),
+            ),
+            (Joined::No, Some(last)) if now - last < RESTARTS => {
+                (Restart::NotAgain(last), Decided::NotAgain)
+            }
+            (Joined::No, _) => (Restart::Asked, Decided::Restart(check.run.clone())),
         };
         check.unanswered = Some((now, restart));
         let ping = check.ping;
@@ -197,16 +230,16 @@ impl Checks {
         &mut self,
         repo: &RepoName,
         last: Option<DateTime<Utc>>,
-        joined: bool,
+        joined: &Joined,
         now: DateTime<Utc>,
     ) -> Option<(MessageId, RunId)> {
         let check = self.of.get_mut(repo)?;
         let (_, restart) = check.unanswered.as_mut()?;
         let waits = matches!(
             restart,
-            Restart::NotAgain(_) | Restart::Failed(_) | Restart::Joined
+            Restart::NotAgain(_) | Restart::Failed(_) | Restart::Joined | Restart::CannotTell(_)
         );
-        if !waits || joined || last.is_some_and(|last| now - last < RESTARTS) {
+        if !waits || *joined != Joined::No || last.is_some_and(|last| now - last < RESTARTS) {
             return None;
         }
         *restart = Restart::Asked;
@@ -260,6 +293,7 @@ impl Checks {
             Restart::Failed(why) => RestartShown::Failed { why: why.clone() },
             Restart::NotAgain(last) => RestartShown::NotAgain { last: show(*last) },
             Restart::Joined => RestartShown::Joined,
+            Restart::CannotTell(why) => RestartShown::CannotTell { why: why.clone() },
         };
         Some(NotResponding {
             since: show(*since),
@@ -275,6 +309,13 @@ pub fn not_responding(repo: &RepoName, ping: MessageId, decided: &Decided) -> St
         Decided::Restart(_) => "Ludwig restarts its session with its conversation.",
         Decided::NotAgain => {
             "Ludwig restarted its session less than an hour ago, so it doesn't again: see to it."
+        }
+        Decided::CannotTell(why) => {
+            return format!(
+                "{repo} is not responding: it didn't take Ludwig's message {ping} within 10 \
+                 minutes. Ludwig can't tell whether the operator has its session open in a \
+                 terminal ({why}), so it doesn't restart it: see to it."
+            );
         }
         Decided::Joined => {
             "The operator has its session open in a terminal, so Ludwig doesn't restart it: \

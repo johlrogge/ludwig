@@ -362,9 +362,8 @@ fn a_restart_that_fails_is_told_as_such() {
     let (utsikt, _) = pinged();
     utsikt.minutes(10);
     utsikt.hub.refresh();
-    utsikt
-        .units
-        .fail(Some(runner::UnitsError("systemd is gone".into())));
+    let gone = runner::UnitsError("systemd is gone".into());
+    utsikt.units.hide(&name("utsikt"), Some(gone));
     utsikt.hub.check_sessions().unwrap();
     let told = utsikt.told_coordinator();
     let last = told.last().unwrap();
@@ -567,6 +566,31 @@ fn a_session_that_the_operator_has_open_is_never_restarted() {
     utsikt.check();
     assert_eq!(utsikt.starts().len(), 1, "while it is open");
     utsikt.units.joins(&name("utsikt"), false);
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
+}
+
+#[test]
+fn a_session_that_can_t_be_told_to_be_open_or_not_is_not_restarted() {
+    let (utsikt, ping) = pinged();
+    utsikt.minutes(10);
+    utsikt.hub.refresh();
+    utsikt.units.cannot_tell_joined(Some("no /proc".into()));
+    utsikt.hub.check_sessions().unwrap();
+    assert_eq!(utsikt.starts(), [Conversation::New]);
+    assert_eq!(
+        utsikt.told_coordinator(),
+        [format!(
+            "utsikt is not responding: it didn't take Ludwig's message {ping} within 10 \
+             minutes. Ludwig can't tell whether the operator has its session open in a \
+             terminal (no /proc), so it doesn't restart it: see to it."
+        )]
+    );
+    let shown = utsikt.not_responding().map(|shown| shown.restart);
+    let why = "no /proc".to_owned();
+    assert_eq!(shown, Some(RestartShown::CannotTell { why }));
+    utsikt.units.cannot_tell_joined(None);
     utsikt.minutes(1);
     utsikt.check();
     assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);

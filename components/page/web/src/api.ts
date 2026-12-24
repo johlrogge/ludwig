@@ -448,7 +448,9 @@ export type RestartShown =
   /** Not again: the last restart, at `last`, was less than an hour before. */
   | { readonly state: "notAgain"; readonly last: string }
   /** Not while you have it open in a terminal. */
-  | { readonly state: "joined" };
+  | { readonly state: "joined" }
+  /** Not while it can't be told whether you have, and why. */
+  | { readonly state: "cannotTell"; readonly why: string };
 
 /** A repo and the issues that aren't done in it. */
 export interface Deck {
