@@ -38,6 +38,8 @@ pub struct Asked {
     /// The program first.
     pub argv: Vec<String>,
     pub standing: bool,
+    /// The git tree of the files that it runs on, if any.
+    pub tree: Option<String>,
 }
 
 impl Bus {
@@ -49,6 +51,7 @@ impl Bus {
             name,
             argv,
             standing,
+            tree,
         } = asked;
         let value = Value::RunAsked {
             id,
@@ -56,6 +59,7 @@ impl Bus {
             name,
             argv,
             standing,
+            tree,
         };
         self.by_session(speaker, [value], now)
     }

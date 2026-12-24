@@ -21,10 +21,6 @@ use crate::{
 /// How long git may take for one step.
 const LIMIT: Duration = Duration::from_secs(30);
 
-/// The trees that git knows without having them.
-const EMPTY_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-const EMPTY_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
-
 /// What in a repo's `.git` would have git read another repo's objects.
 const ELSEWHERE: [&str; 3] = [
     "commondir",
@@ -113,14 +109,13 @@ impl GitCheckouts {
             .map_err(failed)
     }
 
-    /// The entries of `tree`, all of it, each a file that an export may have.
-    fn files(&self, repo: &Path, tree: &TreeId) -> Result<Vec<Entry>, CheckoutError> {
-        let listing = self.ask(
-            repo,
-            &["ls-tree", "-r", "-z", "--full-tree", tree.as_str()],
-            &[],
-        )?;
-        let entries = entries(&listing)?;
+    /// The files of `tree`, all of it, each a plain file that an export may have, with
+    /// what it holds. Nothing in the repo's objects is taken on trust, as a session can
+    /// write them: what each file holds must hash to its id, and the listing must make
+    /// `tree` again.
+    fn verified(&self, repo: &Path, tree: &TreeId) -> Result<Vec<(Entry, Vec<u8>)>, CheckoutError> {
+        let args = ["ls-tree", "-r", "-z", "--full-tree", tree.as_str()];
+        let entries = entries(&self.ask(repo, &args, &[])?)?;
         if entries.len() > MOST_FILES {
             return Err(CheckoutError::Refused(format!(
                 "the listed paths have {} files, more than the {MOST_FILES} an errand may have",
@@ -128,7 +123,25 @@ impl GitCheckouts {
             )));
         }
         entries.iter().try_for_each(Entry::as_file)?;
-        Ok(entries)
+        let changed = || {
+            CheckoutError::Refused(format!(
+                "the repo's objects of tree {tree} are not what git made: they were changed"
+            ))
+        };
+        let mut top = Dir::default();
+        let mut files = Vec::new();
+        for entry in entries {
+            let bytes = self.ask(repo, &["cat-file", "blob", &entry.oid], &[])?;
+            if object_id("blob", &bytes, entry.oid.len()) != entry.oid {
+                return Err(changed());
+            }
+            top.put(entry.clone());
+            files.push((entry, bytes));
+        }
+        match self.make(repo, &top)? == tree.as_str() {
+            true => Ok(files),
+            false => Err(changed()),
+        }
     }
 
     /// A tree of `dir`, written into the repo's objects.
@@ -178,56 +191,107 @@ impl Checkouts for GitCheckouts {
         let tree: TreeId = tree
             .parse()
             .map_err(|e: crate::BadTreeId| CheckoutError::Git(e.to_string()))?;
-        self.files(repo, &tree)?;
+        self.verified(repo, &tree)?;
         Ok(tree)
     }
 
     fn export(&self, repo: &Path, tree: &TreeId) -> Result<Export, CheckoutError> {
-        let entries = self.files(repo, tree)?;
-        let written = |e: io::Error| CheckoutError::Write(e.to_string());
-        let dir = tempfile::Builder::new()
-            .prefix("ludwig-export-")
-            .tempdir()
-            .map_err(written)?;
-        for entry in &entries {
-            let bytes = self.ask(repo, &["cat-file", "blob", &entry.oid], &[])?;
-            let executable = entry.mode == "100755";
-            write(dir.path(), &entry.path, &bytes, executable).map_err(written)?;
-        }
+        let files = self.verified(repo, tree)?;
+        let dir = private_dir()?;
+        write_all(dir.path(), &files)?;
         Ok(Export {
             path: dir.path().to_owned(),
             _dir: Some(dir),
         })
     }
 
+    /// From files that were checked as an export's are, written out where only Ludwig
+    /// sees them: never what the repo's objects say when git reads them again.
     fn diff(&self, repo: &Path, from: Option<&TreeId>, to: &TreeId) -> Result<Diff, CheckoutError> {
-        let empty = match to.as_str().len() {
-            64 => EMPTY_SHA256,
-            _ => EMPTY_SHA1,
-        };
-        let from = from.map_or(empty, TreeId::as_str);
-        let mut git = self.git(repo)?;
-        git.args(["diff-tree", "-p", "-r", "--no-color", "--no-ext-diff"]);
-        git.args([
+        let old = from.map(|from| self.verified(repo, from)).transpose()?;
+        let new = self.verified(repo, to)?;
+        let dir = private_dir()?;
+        let written = |e: io::Error| CheckoutError::Write(e.to_string());
+        let [a, b] = ["a", "b"].map(|side| dir.path().join(side));
+        for side in [&a, &b] {
+            fs::create_dir(side).map_err(written)?;
+        }
+        write_all(&a, &old.unwrap_or_default())?;
+        write_all(&b, &new)?;
+        let git = self
+            .git
+            .path()
+            .map_err(|e| CheckoutError::Git(e.to_string()))?;
+        let mut command = Command::new(git);
+        command.env_clear().current_dir(dir.path());
+        for (name, value) in [
+            ("LANG", "C"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_ATTR_NOSYSTEM", "1"),
+        ] {
+            command.env(name, value);
+        }
+        // Not in any repo, so that no repo's settings count.
+        command.env("GIT_CEILING_DIRECTORIES", dir.path());
+        command.args(["-c", "core.attributesFile=/dev/null", "diff", "--no-index"]);
+        command.args([
+            "--no-color",
+            "--no-ext-diff",
             "--no-textconv",
             "--no-renames",
-            "--end-of-options",
-            from,
-            to.as_str(),
         ]);
-        let ran = program::run(&mut git, LIMIT).map_err(|e| CheckoutError::Git(e.to_string()))?;
+        command.args(["--no-prefix", "--", "a", "b"]);
+        let ran = program::run(&mut command, LIMIT);
+        let ran = ran.map_err(|e| CheckoutError::Git(e.to_string()))?;
         let text = String::from_utf8_lossy(&ran.output);
-        if !ran.status.success() {
-            return Err(CheckoutError::Git(format!(
-                "{}: {}",
-                ran.status,
-                text.trim()
-            )));
+        // 1 says that they differ.
+        if !matches!(ran.status.code(), Some(0 | 1)) {
+            let why = format!("{}: {}", ran.status, text.trim());
+            return Err(CheckoutError::Git(why));
         }
         let mut diff = Diff::cut(&text);
         diff.truncated |= ran.truncated;
         Ok(diff)
     }
+}
+
+/// A directory of Ludwig's own, gone when it is dropped.
+fn private_dir() -> Result<tempfile::TempDir, CheckoutError> {
+    let dir = tempfile::Builder::new().prefix("ludwig-export-").tempdir();
+    dir.map_err(|e| CheckoutError::Write(e.to_string()))
+}
+
+fn write_all(dir: &Path, files: &[(Entry, Vec<u8>)]) -> Result<(), CheckoutError> {
+    for (entry, bytes) in files {
+        let executable = entry.mode == "100755";
+        let written = write(dir, &entry.path, bytes, executable);
+        written.map_err(|e| CheckoutError::Write(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The id that git gives an object of this kind that holds `bytes`, in a repo whose ids
+/// are `length` digits long: SHA-1, or SHA-256.
+fn object_id(kind: &str, bytes: &[u8], length: usize) -> String {
+    let header = format!("{kind} {}\0", bytes.len());
+    let digest: Vec<u8> = match length {
+        64 => {
+            use sha2::Digest;
+            let mut hash = sha2::Sha256::new();
+            hash.update(header.as_bytes());
+            hash.update(bytes);
+            hash.finalize().to_vec()
+        }
+        _ => {
+            use sha1::Digest;
+            let mut hash = sha1::Sha1::new();
+            hash.update(header.as_bytes());
+            hash.update(bytes);
+            hash.finalize().to_vec()
+        }
+    };
+    digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// One line of `git ls-tree -z`.
@@ -531,6 +595,38 @@ mod tests {
         git.diff(repo.path(), Some(&first), &second).unwrap();
         git.export(repo.path(), &second).unwrap();
         assert!(!mark.exists(), "a setting of the repo's ran a program");
+    }
+
+    #[test]
+    fn an_object_that_a_session_changed_is_never_exported_nor_shown() {
+        let repo = Repo::new();
+        repo.commit(&[("justfile", "approved\n")]);
+        let git = git();
+        let tree = git
+            .tree(repo.path(), &develop(), &paths(&["justfile"]))
+            .unwrap();
+        // The file of the object, with other text in it, as a session could write it.
+        let oid = repo.sh("git rev-parse develop:justfile");
+        let oid = oid.trim();
+        let other = repo.sh("printf 'swapped\\n' | git hash-object -w --stdin");
+        let file = |oid: &str| {
+            repo.path()
+                .join(format!(".git/objects/{}/{}", &oid[..2], &oid[2..]))
+        };
+        let mut permissions = fs::metadata(file(oid)).unwrap().permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o644);
+        fs::set_permissions(file(oid), permissions).unwrap();
+        fs::copy(file(other.trim()), file(oid)).unwrap();
+        assert_eq!(
+            repo.sh(&format!("git cat-file blob {oid}")),
+            "swapped\n",
+            "git reads it"
+        );
+        let changed = "the repo's objects of tree";
+        let error = git.export(repo.path(), &tree).unwrap_err().to_string();
+        assert!(error.starts_with(changed), "{error}");
+        let error = git.diff(repo.path(), None, &tree).unwrap_err().to_string();
+        assert!(error.starts_with(changed), "{error}");
     }
 
     #[test]

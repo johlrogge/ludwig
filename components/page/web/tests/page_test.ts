@@ -2022,6 +2022,59 @@ Deno.test("the arguments of a run are shown as they are, none lost, none markup"
   assert.deepEqual(card!.all("b"), []);
 });
 
+Deno.test("a run on a branch's files shows what changed since the tree he approved", () => {
+  const text =
+    "--- a/infra/main.tf\n+++ b/infra/main.tf\n@@ -1 +1 @@\n-a\n+<b>b</b>\n";
+  const diff = {
+    tree: "aaaaaaaaaaaa",
+    since: "bbbbbbbbbbbb",
+    text,
+    truncated: true,
+    unknown: null,
+  };
+  const run = { ...sample.runs[0]!, diff };
+  const { root } = open(arrived({ ...sample, runs: [run] }));
+  const [card] = runCards(root);
+  assert.ok(
+    texts(linesIn(card!)).includes(
+      "It runs on tree aaaaaaaaaaaa of the repo's files. What changed since bbbbbbbbbbbb, the last you approved for it:",
+    ),
+  );
+  const [pre] = card!.all("pre");
+  assert.equal(pre!.text, text, "every line as git wrote it");
+  assert.deepEqual(
+    pre!.all("span").map((line) => line.getAttribute("class")),
+    ["meta", "meta", "hunk", "removed", "added"],
+  );
+  assert.deepEqual(card!.all("b"), [], "no markup of the repo's");
+  assert.ok(card!.text.includes("The diff is longer; it is cut here."));
+
+  const never = { ...diff, since: null, text: "+plan:\n", truncated: false };
+  const first = open(arrived({ ...sample, runs: [{ ...run, diff: never }] }));
+  const shown = runCards(first.root)[0]!.text;
+  assert.ok(
+    shown.includes("which you never approved for it. All of it:"),
+    shown,
+  );
+  assert.ok(!shown.includes("cut here"));
+  for (
+    const [other, says] of [
+      [{ ...diff, text: "", truncated: false }, "Nothing changed."],
+      [
+        { ...diff, text: "", unknown: "git failed" },
+        "Ludwig can't tell what changed: git failed",
+      ],
+    ] as const
+  ) {
+    const { root } = open(
+      arrived({ ...sample, runs: [{ ...run, diff: other }] }),
+    );
+    const card = runCards(root)[0]!;
+    assert.ok(card.text.includes(says), card.text);
+    assert.deepEqual(card.all("pre"), []);
+  }
+});
+
 Deno.test("a run is answered once, Run or Refuse, and a refusal says why", () => {
   const { root, effects, dispatch } = open(arrived());
   const card = () => runCards(root)[0]!;

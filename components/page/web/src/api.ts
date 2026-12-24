@@ -133,6 +133,24 @@ export interface RunCard {
   readonly until: string;
   /** Null for a repo that isn't on the operator's list. */
   readonly color: Color | null;
+  /** What changed in the files that it runs on; null if it runs on none. */
+  readonly diff: RunDiff | null;
+}
+
+/**
+ * What changed in the files of a branch that a run works on, since the tree that the
+ * operator last approved for its command: git's diff, cut in size by the server.
+ */
+export interface RunDiff {
+  /** The tree that it runs on, shortened. */
+  readonly tree: string;
+  /** The tree that he last approved, shortened; null if he never did, and `text` is all. */
+  readonly since: string | null;
+  readonly text: string;
+  /** Whether the diff was longer, and cut. */
+  readonly truncated: boolean;
+  /** Why Ludwig can't tell what changed, if it can't. */
+  readonly unknown: string | null;
 }
 
 /** A run of a command with a secret, on its repo's deck. Never its output or secret. */

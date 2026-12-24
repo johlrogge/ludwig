@@ -666,9 +666,10 @@ fn status_of(error: &HubError) -> StatusCode {
             RunError::NoCommand { .. } | RunError::Unknown(_) => StatusCode::NOT_FOUND,
             RunError::NotOwnDoor | RunError::NotOf { .. } => StatusCode::FORBIDDEN,
             RunError::BadArgs(_) | RunError::Unprintable(_) => StatusCode::BAD_REQUEST,
-            RunError::Going { .. } | RunError::NotWaiting(_) | RunError::Expired(_) => {
-                StatusCode::CONFLICT
-            }
+            RunError::Going { .. }
+            | RunError::NotWaiting(_)
+            | RunError::Expired(_)
+            | RunError::Checkout { .. } => StatusCode::CONFLICT,
         },
     }
 }

@@ -16,6 +16,7 @@
   --action-text: light-dark(#ffffff, #10151c);
   --bad-bg: light-dark(#fbe3e1, #451d1a);
   --bad: light-dark(#a3221a, #ffb0a8);
+  --good: light-dark(#047f21, #59de65);
   /* The repos' palette, each readable as text on every background here (#35). */
   --repo-red: light-dark(#c21725, #ffa098);
   --repo-blue: light-dark(#0267c7, #91c1ff);
@@ -610,6 +611,32 @@ li {
   border-radius: 0.25rem;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.run .diff {
+  margin: 0.5rem 0;
+  padding: 0.5rem;
+  max-height: 24rem;
+  overflow: auto;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.run .diff .added {
+  color: var(--good);
+}
+
+.run .diff .removed {
+  color: var(--bad);
+}
+
+.run .diff .hunk,
+.run .diff .meta {
+  opacity: 0.7;
 }
 
 .run .until,

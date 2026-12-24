@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
-use secrets::SecretId;
+use checkouts::{Branch, RepoPath};
+use secrets::{ProjectId, SecretId};
 use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::Value;
 
@@ -130,15 +131,60 @@ impl fmt::Display for SlotKind {
     }
 }
 
-/// A command that a repo may run, with the secret that it gets.
+/// What secrets a command gets, and in which variables.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Injected {
+    /// One secret, in the variable that the list names.
+    One { secret: SecretId, env: EnvName },
+    /// Every secret of a project, each in the variable that its key names, as `bws run`
+    /// does.
+    Project(ProjectId),
+}
+
+/// The paths of a branch that a command runs on, as they are committed: its working
+/// directory, read-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checkout {
+    branch: Branch,
+    paths: Vec<RepoPath>,
+}
+
+impl Checkout {
+    /// At least one path, each once.
+    pub fn new(branch: Branch, paths: Vec<RepoPath>) -> Result<Self, String> {
+        if paths.is_empty() {
+            return Err("checkout: paths is empty: list what the command needs".into());
+        }
+        let mut seen = paths.clone();
+        seen.sort();
+        if let Some(twice) = seen.windows(2).find(|pair| pair[0] == pair[1]) {
+            return Err(format!("checkout: {} is listed twice", twice[0]));
+        }
+        Ok(Self { branch, paths })
+    }
+
+    pub fn branch(&self) -> &Branch {
+        &self.branch
+    }
+
+    pub fn paths(&self) -> &[RepoPath] {
+        &self.paths
+    }
+}
+
+/// A command that a repo may run, with the secrets that it gets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {
     program: PathBuf,
     args: Vec<Arg>,
-    secret: SecretId,
-    env: EnvName,
+    injected: Injected,
     standing: bool,
     timeout: Duration,
+    checkout: Option<Checkout>,
+    /// Where in the checkout what lasts from one run to the next is.
+    state: Option<RepoPath>,
+    /// The other programs that it runs, each where it is run from.
+    tools: Vec<PathBuf>,
 }
 
 impl Command {
@@ -151,13 +197,25 @@ impl Command {
         &self.args
     }
 
-    /// The secret's id in the repo's project.
-    pub fn secret(&self) -> &SecretId {
-        &self.secret
+    /// The secrets that it gets, from the repo's Secrets Manager.
+    pub fn injected(&self) -> &Injected {
+        &self.injected
     }
 
-    pub fn env(&self) -> &EnvName {
-        &self.env
+    /// The paths of a branch that it runs on, if any.
+    pub fn checkout(&self) -> Option<&Checkout> {
+        self.checkout.as_ref()
+    }
+
+    /// Where in its checkout what lasts from one run to the next is, if anything does.
+    pub fn state(&self) -> Option<&RepoPath> {
+        self.state.as_ref()
+    }
+
+    /// The other programs that it runs, each where it is run from: their directories
+    /// are its `PATH`, after its own program's.
+    pub fn tools(&self) -> &[PathBuf] {
+        &self.tools
     }
 
     /// Runs without the operator saying yes each time.
@@ -183,11 +241,29 @@ impl Command {
         Self {
             program: program.into(),
             args,
-            secret,
-            env,
+            injected: Injected::One { secret, env },
             standing,
             timeout,
+            checkout: None,
+            state: None,
+            tools: Vec::new(),
         }
+    }
+
+    /// The same, on these paths of a branch, with this state, for other crates' tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn on_checkout(mut self, checkout: Checkout, state: Option<RepoPath>) -> Self {
+        self.checkout = Some(checkout);
+        self.state = state;
+        self
+    }
+
+    /// The same, with every secret of a project, and these tools, for other crates' tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_project(mut self, project: ProjectId, tools: Vec<PathBuf>) -> Self {
+        self.injected = Injected::Project(project);
+        self.tools = tools;
+        self
     }
 
     /// The arguments with the session's values in the slots: one value for each slot, in
@@ -333,11 +409,29 @@ pub(crate) struct CommandEntry {
     program: String,
     #[serde(default)]
     args: Vec<ArgEntry>,
-    secret: SecretId,
-    env: EnvName,
+    secret: Option<SecretId>,
+    env: Option<EnvName>,
+    secrets: Option<ProjectEntry>,
     #[serde(default)]
     standing: bool,
     timeout: Option<u64>,
+    checkout: Option<CheckoutEntry>,
+    state: Option<RepoPath>,
+    #[serde(default)]
+    tools: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProjectEntry {
+    project: ProjectId,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CheckoutEntry {
+    branch: Branch,
+    paths: Vec<RepoPath>,
 }
 
 /// A string, `{"number": label}` or `{"choice": [..]}`.
@@ -400,16 +494,68 @@ fn command(
         args,
         secret,
         env,
+        secrets,
         standing,
         timeout,
+        checkout,
+        state,
+        tools,
     } = entry;
+    let program = found(&program, lookup, guarded)?;
+    let args: Vec<Arg> = args.into_iter().map(|ArgEntry(arg)| arg).collect();
+    args.iter().try_for_each(check)?;
+    let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
+    if !(1..=MAX_TIMEOUT).contains(&timeout) {
+        return Err(format!("timeout is 1 to {MAX_TIMEOUT} seconds"));
+    }
+    let injected = match (secret, env, secrets) {
+        (Some(secret), Some(env), None) => Injected::One { secret, env },
+        (None, None, Some(ProjectEntry { project })) => Injected::Project(project),
+        (_, _, Some(_)) => {
+            return Err("give either secret and env, or secrets, not both".into());
+        }
+        _ => return Err("give secret and env, or secrets with a project".into()),
+    };
+    let checkout = checkout
+        .map(|CheckoutEntry { branch, paths }| Checkout::new(branch, paths))
+        .transpose()?;
+    if let Some(state) = &state {
+        let Some(checkout) = &checkout else {
+            return Err(format!(
+                "state: {state} is a place in the checkout, so give checkout too"
+            ));
+        };
+        if let Some(path) = checkout.paths.iter().find(|path| state.holds(path)) {
+            return Err(format!(
+                "state: {state} would cover {path}, which the checkout gives"
+            ));
+        }
+    }
+    let tools = tools
+        .iter()
+        .map(|tool| found(tool, lookup, guarded).map_err(|why| format!("tools: {why}")));
+    Ok(Command {
+        program,
+        args,
+        injected,
+        standing,
+        timeout: Duration::from_secs(timeout),
+        checkout,
+        state,
+        tools: tools.collect::<Result<_, _>>()?,
+    })
+}
+
+/// Where a program that the list names is run from: found on the daemon's PATH, nowhere a
+/// session can change it, and where a command's box sees it.
+fn found(program: &str, lookup: &impl Lookup, guarded: &[PathBuf]) -> Result<PathBuf, String> {
     let named = !program.is_empty() && !program.contains(['/', '\0']) && program != "..";
     if !named || program == "." {
         return Err(format!(
             "{program:?} is no program: give its name, to find on PATH"
         ));
     }
-    let found = lookup.program(&program);
+    let found = lookup.program(program);
     let Found {
         written,
         kept,
@@ -423,23 +569,9 @@ fn command(
             ));
         }
     }
-    let args: Vec<Arg> = args.into_iter().map(|ArgEntry(arg)| arg).collect();
-    args.iter().try_for_each(check)?;
-    let timeout = timeout.unwrap_or(DEFAULT_TIMEOUT);
-    if !(1..=MAX_TIMEOUT).contains(&timeout) {
-        return Err(format!("timeout is 1 to {MAX_TIMEOUT} seconds"));
-    }
-    let kept = kept.ok_or_else(|| {
+    kept.ok_or_else(|| {
         let (real, fixed) = (real.display(), program::FIXED.join(" or "));
         format!("{program} is {real}, outside {fixed}, which is all that a command's box sees")
-    })?;
-    Ok(Command {
-        program: kept,
-        args,
-        secret,
-        env,
-        standing,
-        timeout: Duration::from_secs(timeout),
     })
 }
 
@@ -677,8 +809,13 @@ pub(crate) mod tests {
         assert_eq!(runs.program(), Path::new("/nix/store/x-gh/bin/gh"));
         assert_eq!(runs.timeout(), Duration::from_secs(600));
         assert!(runs.standing());
-        assert_eq!(runs.env().as_str(), "GH_TOKEN");
-        assert_eq!(runs.secret(), &"s1".parse().unwrap());
+        let one = Injected::One {
+            secret: "s1".parse().unwrap(),
+            env: "GH_TOKEN".parse().unwrap(),
+        };
+        assert_eq!(runs.injected(), &one);
+        assert_eq!((runs.checkout(), runs.state()), (None, None));
+        assert!(runs.tools().is_empty());
         assert_eq!(runs.bind(values(&["7"])).unwrap().args(), ["run", "7"]);
     }
 
@@ -764,6 +901,115 @@ pub(crate) mod tests {
             let error = resolved(&json, &twin).unwrap_err();
             assert!(error.starts_with("commands: c: "), "{error}");
             assert!(error.contains(why), "{error}");
+        }
+    }
+
+    /// presemble's plan, as the templates' README has it.
+    const PLAN: &str = r#"{ "infra-plan": { "program": "just",
+        "args": ["infra-plan", {"choice": ["conductor", "alpha", "dns"]}],
+        "secrets": {"project": "p-1"}, "standing": true, "timeout": 600,
+        "checkout": {"branch": "develop", "paths": ["justfile", "infra"]},
+        "state": "infra/openstack/.state", "tools": ["just", "tofu", "ssh"] } }"#;
+
+    fn infra() -> Twin {
+        Twin::default()
+            .with("just", "/nix/store/x-just/bin/just")
+            .with("tofu", "/nix/store/x-tofu/bin/tofu")
+            .with("ssh", "/usr/bin/ssh")
+    }
+
+    #[test]
+    fn infra_work_runs_on_a_branch_with_a_project_and_its_tools() {
+        let commands = resolved(PLAN, &infra()).unwrap();
+        let plan = &commands[&"infra-plan".parse().unwrap()];
+        assert_eq!(plan.injected(), &Injected::Project("p-1".parse().unwrap()));
+        let checkout = plan.checkout().unwrap();
+        assert_eq!(checkout.branch().to_string(), "develop");
+        let paths: Vec<&str> = checkout.paths().iter().map(RepoPath::as_str).collect();
+        assert_eq!(paths, ["justfile", "infra"]);
+        assert_eq!(plan.state().unwrap().as_str(), "infra/openstack/.state");
+        let tools = [
+            "/nix/store/x-just/bin/just",
+            "/nix/store/x-tofu/bin/tofu",
+            "/usr/bin/ssh",
+        ];
+        assert_eq!(plan.tools(), tools.map(PathBuf::from));
+        assert!(plan.standing());
+    }
+
+    #[test]
+    fn infra_work_that_is_not_quite_right_is_refused() {
+        let twin = infra().with("gh", "/projects/one/bin/gh");
+        let base = r#""program": "just", "secrets": {"project": "p-1"}"#;
+        let checkout = r#""checkout": {"branch": "develop", "paths": ["infra"]}"#;
+        for (fields, why) in [
+            (
+                r#""program": "just", "secret": "s", "env": "T", "secrets": {"project": "p"}"#
+                    .to_owned(),
+                "give either secret and env, or secrets, not both",
+            ),
+            (
+                r#""program": "just", "secret": "s""#.to_owned(),
+                "give secret and env, or secrets with a project",
+            ),
+            (
+                r#""program": "just""#.to_owned(),
+                "give secret and env, or secrets",
+            ),
+            (
+                format!(r#"{base}, "state": "infra/.state""#),
+                "state: infra/.state is a place in the checkout, so give checkout too",
+            ),
+            (
+                format!(r#"{base}, {checkout}, "state": "infra""#),
+                "state: infra would cover infra, which the checkout gives",
+            ),
+            (
+                format!(
+                    r#"{base}, "checkout": {{"branch": "develop", "paths": ["infra/a"]}}, "state": "infra""#
+                ),
+                "would cover infra/a",
+            ),
+            (
+                format!(r#"{base}, "checkout": {{"branch": "develop", "paths": []}}"#),
+                "checkout: paths is empty",
+            ),
+            (
+                format!(r#"{base}, "checkout": {{"branch": "develop", "paths": ["a", "a"]}}"#),
+                "checkout: a is listed twice",
+            ),
+            (
+                format!(r#"{base}, "tools": ["tofu", "gh"]"#),
+                "tools: gh is /projects/one/bin/gh",
+            ),
+            (
+                format!(r#"{base}, "tools": ["terraform"]"#),
+                "tools: terraform is not on the PATH",
+            ),
+            (
+                format!(r#"{base}, "tools": ["/usr/bin/ssh"]"#),
+                "tools: \"/usr/bin/ssh\" is no program",
+            ),
+        ] {
+            let json = format!(r#"{{ "c": {{ {fields} }} }}"#);
+            let error = resolved(&json, &twin).unwrap_err();
+            assert!(error.starts_with("commands: c: "), "{error}");
+            assert!(error.contains(why), "{error}");
+        }
+        // Such entries can't even be read.
+        for fields in [
+            format!(r#"{base}, "checkout": {{"branch": "-x", "paths": ["a"]}}"#),
+            format!(r#"{base}, "checkout": {{"branch": "develop", "paths": ["../a"]}}"#),
+            format!(r#"{base}, "checkout": {{"branch": "develop", "paths": [".git/hooks"]}}"#),
+            format!(r#"{base}, "checkout": {{"branch": "develop", "paths": ["/etc"]}}"#),
+            format!(r#"{base}, "checkout": {{"branch": "develop", "paths": ["a"], "dir": "/"}}"#),
+            format!(r#"{base}, {checkout}, "state": "../.state""#),
+            r#""program": "just", "secrets": {"project": "p q"}"#.to_owned(),
+            r#""program": "just", "secrets": {"project": "p", "key": "K"}"#.to_owned(),
+        ] {
+            let json = format!(r#"{{ "c": {{ {fields} }} }}"#);
+            let read: Result<BTreeMap<CommandName, CommandEntry>, _> = serde_json::from_str(&json);
+            assert!(read.is_err(), "{fields}");
         }
     }
 

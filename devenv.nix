@@ -21,6 +21,7 @@
     pkgs.avahi # resolves the .local names of hosts that sessions reach by SSH
     pkgs.bws # Bitwarden Secrets Manager, where the secrets that sessions use come from
     pkgs.gh # read-only GitHub commands that sessions ask for with `ludwig run`
+    pkgs.opentofu # infra errands, such as presemble's plan and apply, run it in their box
   ];
 
   # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.

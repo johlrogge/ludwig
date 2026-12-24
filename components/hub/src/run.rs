@@ -4,16 +4,17 @@
 //! secret, only through its repo's own door, and only that repo's commands.
 
 use std::panic::AssertUnwindSafe;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::thread;
 
 use bus::{Asked, ErrandId, RepoName, RunOutcome, RunResult, Speaker};
-use errand::{ErrandError, Errands, Ran};
-use repos::{BadArgs, Command, CommandName};
+use checkouts::{Branch, CheckoutError, Checkouts, Diff, Export, RepoPath, TreeId};
+use errand::{ErrandError, Errands, Ran, State, Work};
+use repos::{BadArgs, Command, CommandName, EnvName, Injected};
 use secrets::{Keyed, ProjectId, Secret, SecretError, SecretId, Secrets};
 
-use crate::errands::{ANSWER_WITHIN, KEEP_OUTPUT, Stage};
+use crate::errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunDiff, Stage};
 use crate::{Hub, HubError};
 
 /// What a run does, off the hub's lock.
@@ -50,6 +51,12 @@ pub enum RunError {
     Expired(ErrandId),
     #[error("run {0} doesn't wait for an answer")]
     NotWaiting(ErrandId),
+    #[error("{name} runs on files of {repo}'s that Ludwig can't take: {why}")]
+    Checkout {
+        repo: RepoName,
+        name: String,
+        why: String,
+    },
 }
 
 /// What runs the commands, fetches their secrets, and where a run is done.
@@ -57,6 +64,11 @@ pub(crate) struct Doers {
     errands: Box<dyn Errands>,
     secrets: Box<dyn Secrets>,
     spawn: Box<dyn Fn(Job) + Send + Sync>,
+    /// Where the files that commands run on come from.
+    checkouts: Box<dyn Checkouts>,
+    /// Where each command's state is kept, in a directory for each repo: outside every
+    /// sandbox.
+    states: Option<PathBuf>,
 }
 
 /// Until the hub is given what runs commands, none runs.
@@ -66,6 +78,8 @@ impl Default for Doers {
             errands: Box::new(Unable),
             secrets: Box::new(Unable),
             spawn: Box::new(on_a_thread),
+            checkouts: Box::new(Unable),
+            states: None,
         }
     }
 }
@@ -75,15 +89,22 @@ struct Unable;
 const UNABLE: &str = "this Ludwig runs no commands";
 
 impl Errands for Unable {
-    fn run(
-        &self,
-        _: &Path,
-        _: &[String],
-        _: &str,
-        _: Secret,
-        _: std::time::Duration,
-    ) -> Result<Ran, ErrandError> {
+    fn run(&self, _: errand::Job) -> Result<Ran, ErrandError> {
         Err(ErrandError::NotRun(UNABLE.into()))
+    }
+}
+
+impl Checkouts for Unable {
+    fn tree(&self, _: &Path, _: &Branch, _: &[RepoPath]) -> Result<TreeId, CheckoutError> {
+        Err(CheckoutError::Git(UNABLE.into()))
+    }
+
+    fn export(&self, _: &Path, _: &TreeId) -> Result<Export, CheckoutError> {
+        Err(CheckoutError::Git(UNABLE.into()))
+    }
+
+    fn diff(&self, _: &Path, _: Option<&TreeId>, _: &TreeId) -> Result<Diff, CheckoutError> {
+        Err(CheckoutError::Git(UNABLE.into()))
     }
 }
 
@@ -111,16 +132,26 @@ impl Hub {
     ) -> Self {
         let shared = std::sync::Arc::get_mut(&mut self.0);
         let shared = shared.expect("the hub is given its errands before it is shared");
-        shared.doers = Doers {
-            errands: Box::new(errands),
-            secrets: Box::new(secrets),
-            spawn: Box::new(spawn),
-        };
+        shared.doers.errands = Box::new(errands);
+        shared.doers.secrets = Box::new(secrets);
+        shared.doers.spawn = Box::new(spawn);
+        self
+    }
+
+    /// Take the files that commands run on from `checkouts`, and keep their state in
+    /// `states`. Only before the hub is cloned.
+    pub fn with_checkouts(mut self, checkouts: impl Checkouts + 'static, states: PathBuf) -> Self {
+        let shared = std::sync::Arc::get_mut(&mut self.0);
+        let shared = shared.expect("the hub is given its checkouts before it is shared");
+        shared.doers.checkouts = Box::new(checkouts);
+        shared.doers.states = Some(states);
         self
     }
 
     /// Ask for a run of the command `name` of the speaker's repo, with `values` in its
-    /// slots. A standing command begins at once; any other waits for the operator.
+    /// slots. A standing command begins at once, unless it runs on files whose tree the
+    /// operator hasn't approved for it; any other waits for him, with what changed in its
+    /// files since the tree he last approved.
     pub fn run(
         &self,
         speaker: &Speaker,
@@ -142,6 +173,17 @@ impl Hub {
         let argv = [program.to_owned()]
             .into_iter()
             .chain(bound.args().to_vec());
+        let tree = self.tree(repo, name, command)?;
+        let last = tree.as_ref().and_then(|_| {
+            let owner = self.owner();
+            owner.errands.last_approved(repo, name).map(str::to_owned)
+        });
+        let approved = |tree: &TreeId| last.as_deref() == Some(tree.as_str());
+        let free = command.standing() && tree.as_ref().is_none_or(approved);
+        let diff = match &tree {
+            Some(tree) if !free => Some(self.diff(repo, last.as_deref(), tree)),
+            _ => None,
+        };
         let id = {
             let mut owner = self.owner();
             let now = (owner.now)();
@@ -158,16 +200,73 @@ impl Hub {
                 repo: repo.clone(),
                 name: name.to_owned(),
                 argv: argv.collect(),
-                standing: command.standing(),
+                standing: free,
+                tree: tree.as_ref().map(TreeId::to_string),
             };
             let facts = owner.bus.run_asked(speaker, asked, now);
-            owner.record(facts)?;
+            // Shown with the run's card, which the recording publishes.
+            if let Some(diff) = diff {
+                owner.errands.show_diff(id, diff);
+            }
+            if let Err(e) = owner.record(facts) {
+                owner.errands.forget_diff(id);
+                return Err(e.into());
+            }
             id
         };
-        if command.standing() {
+        if free {
             self.begin(id);
         }
         Ok(id)
+    }
+
+    /// The tree of the files that the command runs on, if it runs on a checkout.
+    fn tree(
+        &self,
+        repo: &RepoName,
+        name: &str,
+        command: &Command,
+    ) -> Result<Option<TreeId>, RunError> {
+        let Some(checkout) = command.checkout() else {
+            return Ok(None);
+        };
+        let failed = |why: String| RunError::Checkout {
+            repo: repo.clone(),
+            name: name.to_owned(),
+            why,
+        };
+        let dir = self
+            .dir(repo)
+            .ok_or_else(|| failed("it is not listed".into()))?;
+        let checkouts = &self.0.doers.checkouts;
+        let tree = checkouts.tree(dir, checkout.branch(), checkout.paths());
+        tree.map(Some).map_err(|e| failed(e.to_string()))
+    }
+
+    /// What changed from the tree that the operator last approved, if any, to `tree`.
+    fn diff(&self, repo: &RepoName, last: Option<&str>, tree: &TreeId) -> RunDiff {
+        let since = last.and_then(|last| last.parse::<TreeId>().ok());
+        let diff = match self.dir(repo) {
+            Some(dir) => self.0.doers.checkouts.diff(dir, since.as_ref(), tree),
+            None => Err(CheckoutError::Git("the repo is not listed".into())),
+        };
+        let (text, truncated, unknown) = match diff {
+            Ok(Diff { text, truncated }) => (text, truncated, None),
+            Err(e) => (String::new(), false, Some(e.to_string())),
+        };
+        RunDiff {
+            tree: tree.short().to_owned(),
+            since: since.as_ref().map(|since| since.short().to_owned()),
+            text,
+            truncated,
+            unknown,
+        }
+    }
+
+    /// The repo's main checkout, as the operator's list has it.
+    fn dir(&self, repo: &RepoName) -> Option<&Path> {
+        let listed = self.0.runner.repos().iter().find(|r| r.name == *repo)?;
+        Some(&listed.dir)
     }
 
     /// The operator's yes or no to a run that waits for it.
@@ -269,17 +368,25 @@ impl Hub {
     /// Fetch the secret, run the command as it was asked, and record how it ended. Only
     /// the recording waits for the hub's lock.
     fn carry_out(&self, id: ErrandId) {
-        let (session, repo, name, argv) = {
+        let (session, repo, name, argv, tree) = {
             let owner = self.owner();
             let Some(errand) = owner.errands.get(id) else {
                 return;
             };
             let (session, repo) = (errand.session.clone(), errand.repo.clone());
-            (session, repo, errand.name.clone(), errand.argv.clone())
+            let tree = errand.tree.clone();
+            (
+                session,
+                repo,
+                errand.name.clone(),
+                errand.argv.clone(),
+                tree,
+            )
         };
         // A bug in what runs it must not leave the run going for good.
-        let carried =
-            std::panic::catch_unwind(AssertUnwindSafe(|| self.carry(&repo, &name, &argv)));
+        let carried = std::panic::catch_unwind(AssertUnwindSafe(|| {
+            self.carry(&repo, &name, &argv, tree.as_deref())
+        }));
         let (outcome, ran) = carried.unwrap_or_else(|_| {
             let why = "Ludwig failed while running it".to_owned();
             (RunOutcome::NotRun(why), None)
@@ -296,26 +403,104 @@ impl Hub {
         owner.publish();
     }
 
-    fn carry(&self, repo: &RepoName, name: &str, argv: &[String]) -> (RunOutcome, Option<Ran>) {
+    fn carry(
+        &self,
+        repo: &RepoName,
+        name: &str,
+        argv: &[String],
+        tree: Option<&str>,
+    ) -> (RunOutcome, Option<Ran>) {
         let command = self.command(repo, name);
         let (Some(command), Some((program, args))) = (command, argv.split_first()) else {
             let why = "the operator's list no longer has the command".to_owned();
             return (RunOutcome::NotRun(why), None);
         };
-        let Doers {
-            errands, secrets, ..
-        } = &self.0.doers;
-        let secret = match secrets.fetch(repo, command.secret()) {
-            Ok(secret) => secret,
-            Err(e) => return (RunOutcome::NotRun(e.to_string()), None),
+        let env = match self.secrets(repo, command) {
+            Ok(env) => env,
+            Err(why) => return (RunOutcome::NotRun(why), None),
         };
-        let env = command.env().as_str();
-        match errands.run(Path::new(program), args, env, secret, command.timeout()) {
+        // Kept until the command has run: the files go with it.
+        let export = match self.export(repo, command, tree) {
+            Ok(export) => export,
+            Err(why) => return (RunOutcome::NotRun(why), None),
+        };
+        let work = export.as_ref().map(|export| Work {
+            dir: export.path().to_owned(),
+            state: command
+                .state()
+                .zip(self.0.doers.states.as_ref())
+                .map(|(at, states)| State {
+                    at: at.clone(),
+                    kept: states.join(repo.to_string()).join(name),
+                }),
+        });
+        let job = errand::Job {
+            program: program.into(),
+            args: args.to_vec(),
+            env,
+            tools: command.tools().to_vec(),
+            work,
+            limit: command.timeout(),
+        };
+        let ran = self.0.doers.errands.run(job);
+        drop(export);
+        match ran {
             Ok(ran) => (RunOutcome::Exit(ran.exit), Some(ran)),
             Err(ErrandError::TimedOut) => (RunOutcome::TimedOut, None),
             Err(ErrandError::Withheld) => (RunOutcome::Withheld, None),
             Err(ErrandError::Unchecked) => (RunOutcome::Unchecked, None),
             Err(ErrandError::NotRun(why)) => (RunOutcome::NotRun(why), None),
         }
+    }
+
+    /// The command's secrets, each in its variable: a project's by their keys, as `bws run`
+    /// names them.
+    fn secrets(
+        &self,
+        repo: &RepoName,
+        command: &Command,
+    ) -> Result<Vec<(EnvName, Secret)>, String> {
+        let secrets = &self.0.doers.secrets;
+        match command.injected() {
+            Injected::One { secret, env } => {
+                let secret = secrets.fetch(repo, secret).map_err(|e| e.to_string())?;
+                Ok(vec![(env.clone(), secret)])
+            }
+            Injected::Project(project) => {
+                let keyed = secrets.project(repo, project).map_err(|e| e.to_string())?;
+                let named = keyed.into_iter().map(|Keyed { key, secret }| {
+                    let var = key.parse::<EnvName>().map_err(|why| {
+                        format!("the project's secret {key:?} can't be a variable: {why}")
+                    })?;
+                    Ok((var, secret))
+                });
+                named.collect()
+            }
+        }
+    }
+
+    /// The files that the command runs on, written out, if it runs on a checkout: those of
+    /// the tree that was asked for, and maybe approved, never another.
+    fn export(
+        &self,
+        repo: &RepoName,
+        command: &Command,
+        tree: Option<&str>,
+    ) -> Result<Option<Export>, String> {
+        if command.checkout().is_none() {
+            return Ok(None);
+        }
+        let tree = tree.ok_or("the run has no tree to run on")?;
+        let tree: TreeId = tree
+            .parse()
+            .map_err(|e: checkouts::BadTreeId| e.to_string())?;
+        if command.state().is_some() && self.0.doers.states.is_none() {
+            return Err("this Ludwig keeps no state for commands".into());
+        }
+        let dir = self.dir(repo).ok_or("the repo is no longer listed")?;
+        let export = self.0.doers.checkouts.export(dir, &tree);
+        export
+            .map(Some)
+            .map_err(|e| format!("cannot take its files: {e}"))
     }
 }

@@ -6,6 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use bus::{Ask, Door, MessageId, Parts, RepoName, Speaker};
+use checkouts::GitCheckouts;
 use chrono::{Local, Utc};
 use errand::BoxedErrands;
 use fact_log::FileLog;
@@ -102,6 +103,9 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     // The commands that sessions ask for run in a box of their own, never in theirs.
     let errands = BoxedErrands::new(Tools::find(&path));
     let hub = hub.with_errands(errands, secrets(ctx, &path)?, hub::on_a_thread);
+    // The files that they run on come from the repo's .git, never its working tree, and
+    // what they keep from one run to the next is in Ludwig's data, which no session sees.
+    let hub = hub.with_checkouts(GitCheckouts::find(&path), data_dir.join("state"));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
