@@ -132,6 +132,14 @@ pub enum Value {
     RunAnswered { id: ErrandId, run: bool },
     /// How a run of the session's ended, from Ludwig itself.
     RunEnded { id: ErrandId, outcome: RunOutcome },
+    /// From Ludwig itself: it stops this run of the repo that the fact is about, which
+    /// doesn't respond, to start its session again with its conversation.
+    Restarting { run: String },
+    /// From Ludwig itself: how its restart of the repo ended; why it failed, if it did.
+    Restarted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        failed: Option<String>,
+    },
 }
 
 /// How a run that Ludwig began ended. Never its output, which stays in memory.

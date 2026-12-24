@@ -12,6 +12,7 @@ mod options;
 mod parts;
 mod repo;
 mod repo_messages;
+mod restarts;
 pub mod text;
 mod threads;
 pub mod view;
@@ -40,6 +41,7 @@ pub use parts::{
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
 pub use repo_messages::{Incoming, Wants};
+pub use restarts::Restart;
 pub use threads::{Thread, Threads};
 use view::View;
 
@@ -154,6 +156,8 @@ pub struct Bus {
     messages: BTreeMap<MessageId, Message>,
     /// What is for a repo. The ids are from the same series.
     repo_messages: BTreeMap<MessageId, RepoMessage>,
+    /// Ludwig's latest restart of each repo that it restarted by itself.
+    restarts: BTreeMap<RepoName, Restart>,
     /// Statuses and closed items, in the order they became so.
     history: Vec<MessageId>,
     /// The repos that can't go on.
@@ -321,6 +325,12 @@ impl Bus {
     }
 
     fn assert_of_repo(&mut self, repo: RepoName, value: Value, at: DateTime<Utc>, source: Source) {
+        if matches!(value, Value::Restarting { .. } | Value::Restarted { .. }) {
+            if source == Source::Ludwig {
+                self.fold_restart(repo, value, at);
+            }
+            return;
+        }
         if let Value::Message { id, text, issue } = value {
             let from = match source {
                 Source::Ludwig => Author::Ludwig,
@@ -477,6 +487,8 @@ impl Bus {
             Value::DevicePaired { .. } | Value::DeviceRevoked => {}
             // Folded by the hub.
             Value::RunAsked { .. } | Value::RunAnswered { .. } | Value::RunEnded { .. } => {}
+            // Only of a repo.
+            Value::Restarting { .. } | Value::Restarted { .. } => {}
         }
     }
 

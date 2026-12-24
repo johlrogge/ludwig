@@ -464,12 +464,16 @@ impl Hub {
     /// [`UNTAKEN`]; tell the coordinator of one that doesn't take the ping within
     /// [`ANSWER`], and restart that with its conversation, at most once in [`RESTARTS`].
     /// Each restart is done before this returns, and the coordinator hears how it went.
+    /// A restart that a daemon before this one decided on, and didn't end, is ended here.
     pub fn check_sessions(&self) -> Result<(), HubError> {
         let restarts = self.owner().check()?;
         for (repo, run) in restarts {
             let outcome = self.restart(&repo, &run);
             let mut owner = self.owner();
             let now = (owner.now)();
+            let failed = outcome.clone().err();
+            let facts = owner.bus.ludwig_restarted(repo.clone(), failed, now);
+            owner.record(facts)?;
             owner.checks.restarted(&repo, outcome.clone(), now);
             let text = checks::restart_told(&repo, &outcome);
             owner.tell_coordinator(text)?;
@@ -488,9 +492,14 @@ impl Hub {
 
     /// Stop this run, as `ludwig stop` does, and once it has ended start the repo's session
     /// again with its latest conversation.
+    /// One that was cut off goes on from where it was: a newer run is the one it started.
     fn restart(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
         let said = |e: HubError| e.to_string();
-        self.stop(repo, run).map_err(said)?;
+        match self.run_of(repo).map_err(said)? {
+            Run::Running { id, .. } if id == *run => self.stop(repo, run).map_err(said)?,
+            Run::Running { .. } => return Ok(()),
+            Run::LeftBehind { .. } | Run::Stopped | Run::Failed { .. } => {}
+        }
         let mut waited = std::time::Duration::ZERO;
         // Processes that are left behind may still be on their way out.
         let error = loop {
@@ -1050,14 +1059,27 @@ impl Owner {
             .collect();
         self.checks
             .keep(|repo| running.iter().any(|(name, ..)| name == repo));
-        let mut restarts = Vec::new();
+        // Those that a daemon before this one began and didn't end.
+        let looked = self.runs.known.iter();
+        let looked = looked.filter(|known| known.listed.is_some() && !known.stale);
+        let looked = looked.filter(|known| known.run.is_some());
+        let cut_off = looked.filter_map(|known| {
+            let restart = self.bus.last_restart(&known.name)?;
+            let run = RunId(restart.run.clone());
+            restart.ended.is_none().then(|| (known.name.clone(), run))
+        });
+        let mut restarts: Vec<_> = cut_off.collect();
         for (repo, run, since) in running {
+            if restarts.iter().any(|(cut, _)| *cut == repo) {
+                continue;
+            }
             let seen = Seen {
                 run: run.clone(),
                 since,
                 working: self.nows.working(&repo),
                 heard: self.activities.last_heard(&repo, &self.runs),
                 untaken: self.bus.untaken_since(&repo),
+                restarted: self.bus.last_restart(&repo).map(|restart| restart.at),
             };
             let bus = &self.bus;
             let step = self.checks.step(&repo, &seen, |m| bus.is_taken(m), now);
@@ -1070,6 +1092,10 @@ impl Owner {
                 }
                 Some(Step::NotResponding { ping, restart }) => {
                     let text = checks::not_responding(&repo, ping, restart.is_some());
+                    if let Some(run) = &restart {
+                        let facts = self.bus.ludwig_restarts(repo.clone(), run.0.clone(), now);
+                        self.record(facts)?;
+                    }
                     self.tell_coordinator(text)?;
                     restarts.extend(restart.map(|run| (repo.clone(), run)));
                 }

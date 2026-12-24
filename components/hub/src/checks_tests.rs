@@ -17,6 +17,7 @@ fn name(name: &str) -> RepoName {
 /// session it didn't start.
 struct Checked {
     hub: Hub,
+    log: MemoryLog,
     units: MemoryUnits,
     clock: Arc<Mutex<DateTime<Utc>>>,
     sequence: Mutex<u64>,
@@ -26,8 +27,23 @@ impl Checked {
     fn new() -> Self {
         let clock = Arc::new(Mutex::new("2026-12-22T14:00:00Z".parse().unwrap()));
         let read = clock.clone();
+        let units = MemoryUnits::new(move || *read.lock().unwrap());
+        let log = MemoryLog::default();
+        let hub = Self::open(&log, &units, &clock);
+        hub.start(&name("utsikt"), Conversation::New).unwrap();
+        Self {
+            hub,
+            log,
+            units,
+            clock,
+            sequence: Mutex::new(0),
+        }
+    }
+
+    /// A daemon on the log and the units, as one that starts again has them.
+    fn open(log: &MemoryLog, units: &MemoryUnits, clock: &Arc<Mutex<DateTime<Utc>>>) -> Hub {
+        let read = clock.clone();
         let now = move || *read.lock().unwrap();
-        let units = MemoryUnits::new(now.clone());
         let repo = |repo: &str| Repo {
             name: name(repo),
             dir: format!("/projects/{repo}").into(),
@@ -38,8 +54,8 @@ impl Checked {
             commands: Default::default(),
         };
         let watch = Watch::new(MemorySessions::default(), |_| Ok(None));
-        let hub = Hub::open(
-            MemoryLog::default(),
+        Hub::open(
+            log.clone(),
             FileStore::new(MemoryStorage::default()),
             now,
             Utc,
@@ -51,14 +67,14 @@ impl Checked {
             vec![],
         )
         .unwrap()
-        .with_pause(|_| {});
-        hub.start(&name("utsikt"), Conversation::New).unwrap();
-        Self {
-            hub,
-            units,
-            clock,
-            sequence: Mutex::new(0),
-        }
+        .with_pause(|_| {})
+    }
+
+    /// The daemon starts again: all that it kept in memory is gone.
+    fn reopened(self) -> Self {
+        let hub = Self::open(&self.log, &self.units, &self.clock);
+        hub.refresh();
+        Self { hub, ..self }
     }
 
     fn minutes(&self, minutes: i64) {
@@ -368,4 +384,60 @@ fn processes_that_stay_behind_are_no_restart_and_said_so() {
     utsikt.minutes(5);
     utsikt.check();
     assert_eq!(utsikt.not_responding(), Some(shown), "while nothing runs");
+}
+
+#[test]
+fn a_daemon_that_starts_again_still_restarts_only_once_an_hour() {
+    let (utsikt, first) = pinged();
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts().len(), 2);
+    utsikt.minutes(1);
+    let utsikt = utsikt.reopened();
+    utsikt.told(Reported::Doing(Doing::Idle));
+    // The first ping is still untaken.
+    utsikt.minutes(15);
+    utsikt.check();
+    let pings = utsikt.pings();
+    assert_eq!(pings.len(), 2, "{pings:?}");
+    assert_eq!(pings[0], first);
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts().len(), 2, "14:40 was less than an hour ago");
+    let shown = utsikt.not_responding().unwrap();
+    assert_eq!(
+        shown.restart,
+        RestartShown::NotAgain {
+            last: "22 Dec 14:40".into()
+        }
+    );
+}
+
+#[test]
+fn a_restart_that_a_daemon_was_cut_off_in_is_ended_by_the_next() {
+    for stopped in [true, false] {
+        let utsikt = Checked::new();
+        let now = *utsikt.clock.lock().unwrap();
+        let bus = Bus::default();
+        let facts = bus.ludwig_restarts(name("utsikt"), "run-1".into(), now);
+        utsikt.log.clone().append(&facts).unwrap();
+        if stopped {
+            runner::Units::stop(&utsikt.units, &name("utsikt")).unwrap();
+        }
+        utsikt.minutes(1);
+        let utsikt = utsikt.reopened();
+        utsikt.check();
+        assert_eq!(
+            utsikt.starts(),
+            [Conversation::New, Conversation::Latest],
+            "stopped before: {stopped}"
+        );
+        assert_eq!(
+            utsikt.told_coordinator(),
+            ["Ludwig restarted the session of utsikt with its conversation."]
+        );
+        utsikt.minutes(1);
+        utsikt.check();
+        assert_eq!(utsikt.starts().len(), 2, "once");
+    }
 }

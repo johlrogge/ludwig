@@ -41,6 +41,8 @@ pub struct Seen {
     pub heard: Option<DateTime<Utc>>,
     /// When the oldest message to it that is untaken was sent.
     pub untaken: Option<DateTime<Utc>>,
+    /// When Ludwig last restarted it by itself, as the facts have it.
+    pub restarted: Option<DateTime<Utc>>,
 }
 
 /// What Ludwig does about a repo.
@@ -63,8 +65,6 @@ pub struct Checks {
     of: BTreeMap<RepoName, Check>,
     /// The latest check of each repo: silence before it was checked.
     pinged: BTreeMap<RepoName, DateTime<Utc>>,
-    /// When Ludwig last restarted each repo by itself.
-    restarted: BTreeMap<RepoName, DateTime<Utc>>,
 }
 
 /// A check that wasn't taken yet.
@@ -118,7 +118,6 @@ impl Checks {
             opened,
             of: BTreeMap::new(),
             pinged: BTreeMap::new(),
-            restarted: BTreeMap::new(),
         }
     }
 
@@ -142,7 +141,7 @@ impl Checks {
             }
         });
         match goes_on {
-            Some(true) => return self.unanswered(repo, now),
+            Some(true) => return self.unanswered(repo, seen.restarted, now),
             Some(false) => {
                 self.of.remove(repo);
             }
@@ -161,18 +160,19 @@ impl Checks {
     }
 
     /// A check that goes on is not responding once [`ANSWER`] has passed, once.
-    fn unanswered(&mut self, repo: &RepoName, now: DateTime<Utc>) -> Option<Step> {
+    fn unanswered(
+        &mut self,
+        repo: &RepoName,
+        last: Option<DateTime<Utc>>,
+        now: DateTime<Utc>,
+    ) -> Option<Step> {
         let check = self.of.get_mut(repo)?;
         if check.unanswered.is_some() || now - check.at < ANSWER {
             return None;
         }
-        let last = self.restarted.get(repo).copied();
         let restart = match last {
             Some(last) if now - last < RESTARTS => Restart::NotAgain(last),
-            _ => {
-                self.restarted.insert(repo.clone(), now);
-                Restart::Asked
-            }
+            _ => Restart::Asked,
         };
         let run = (restart == Restart::Asked).then(|| check.run.clone());
         check.unanswered = Some((now, restart));
