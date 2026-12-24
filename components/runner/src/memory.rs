@@ -16,6 +16,12 @@ struct State {
     started: Vec<(RepoName, Conversation)>,
     hidden: BTreeMap<String, UnitsError>,
     broken: Option<UnitsError>,
+    /// The repos whose session the operator has open in a terminal.
+    joined: Vec<RepoName>,
+    /// Why it can't be told whether a session is joined, until this is `None`.
+    untold: Option<UnitsError>,
+    /// For how many more looks the processes of a stopped repo are left behind.
+    lingering: BTreeMap<String, usize>,
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
 }
 
@@ -26,6 +32,9 @@ impl MemoryUnits {
             started: Vec::new(),
             hidden: BTreeMap::new(),
             broken: None,
+            joined: Vec::new(),
+            untold: None,
+            lingering: BTreeMap::new(),
             now: Box::new(now),
         })))
     }
@@ -63,6 +72,26 @@ impl MemoryUnits {
         };
     }
 
+    /// When the repo's session is stopped, its processes are left behind until the look
+    /// that makes this many after the stop; with `usize::MAX`, for good.
+    pub fn lingers(&self, repo: &RepoName, looks: usize) {
+        self.state().lingering.insert(repo.to_string(), looks);
+    }
+
+    /// The operator opens the repo's session in a terminal, or leaves it.
+    pub fn joins(&self, repo: &RepoName, joined: bool) {
+        let mut state = self.state();
+        state.joined.retain(|other| other != repo);
+        if joined {
+            state.joined.push(repo.clone());
+        }
+    }
+
+    /// Until this is `None` again, whether a session is joined can't be told, for this.
+    pub fn cannot_tell_joined(&self, why: Option<String>) {
+        self.state().untold = why.map(UnitsError);
+    }
+
     /// Until this is `None` again, everything fails.
     pub fn fail(&self, error: Option<UnitsError>) {
         self.state().broken = error;
@@ -82,6 +111,14 @@ impl MemoryUnits {
 }
 
 impl Units for MemoryUnits {
+    fn joined(&self, repo: &RepoName) -> Result<bool, UnitsError> {
+        let state = self.working()?;
+        match &state.untold {
+            Some(error) => Err(error.clone()),
+            None => Ok(state.joined.contains(repo)),
+        }
+    }
+
     fn start(&self, repo: &Repo, conversation: Conversation) -> Result<(), UnitsError> {
         let mut state = self.working()?;
         state.started.push((repo.name.clone(), conversation));
@@ -98,12 +135,30 @@ impl Units for MemoryUnits {
     }
 
     fn stop(&self, repo: &RepoName) -> Result<(), UnitsError> {
-        self.working()?.runs.remove(&repo.to_string());
+        let mut state = self.working()?;
+        let name = repo.to_string();
+        if state.lingering.get(&name).is_some_and(|looks| *looks > 0) {
+            state.runs.insert(name, Run::LeftBehind { processes: 2 });
+        } else {
+            state.runs.remove(&name);
+        }
         Ok(())
     }
 
     fn list(&self, repos: &[Repo]) -> Result<Vec<Found>, UnitsError> {
-        let state = self.working()?;
+        let mut state = self.working()?;
+        let State {
+            runs, lingering, ..
+        } = &mut *state;
+        for (name, looks) in lingering.iter_mut() {
+            if matches!(runs.get(name), Some(Run::LeftBehind { .. })) {
+                *looks = looks.saturating_sub(usize::from(*looks != usize::MAX));
+                if *looks == 0 {
+                    runs.remove(name);
+                }
+            }
+        }
+        let state = &*state;
         let found = |repo: RepoName| {
             let name = repo.to_string();
             let run = match state.hidden.get(&name) {

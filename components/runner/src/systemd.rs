@@ -201,7 +201,30 @@ fn in_words(error: CallError) -> UnitsError {
     UnitsError(error.to_string())
 }
 
+/// How many connections the unix socket at `path` has, as `/proc/net/unix` lists them: each
+/// that it accepted has its path, and the state "connected" (03).
+fn clients(listed: &str, path: &Path) -> usize {
+    let path = path.as_os_str().as_encoded_bytes();
+    let connected = listed.lines().skip(1).filter(|line| {
+        let fields: Vec<_> = line.splitn(8, ' ').collect();
+        let [.., state, _, named] = fields[..] else {
+            return false;
+        };
+        fields.len() == 8 && state == "03" && named.as_bytes() == path
+    });
+    connected.count()
+}
+
 impl Units for SystemdUnits {
+    /// A `ludwig join` holds a connection to the dtach of the session's terminal, in the
+    /// network namespace of the daemon and the unit.
+    fn joined(&self, repo: &RepoName) -> Result<bool, UnitsError> {
+        let listed = fs::read_to_string("/proc/net/unix");
+        let cannot = |e| UnitsError(format!("cannot tell whether {repo} is joined: {e}"));
+        let listed = listed.map_err(cannot)?;
+        Ok(clients(&listed, &self.instance.terminal(repo)) > 0)
+    }
+
     fn start(&self, repo: &Repo, conversation: Conversation) -> Result<(), UnitsError> {
         check_socket_path(&self.instance.terminal(&repo.name))?;
         if !repo.dir.is_dir() {
@@ -361,8 +384,9 @@ fn claude(conversation: Conversation, kickoff: bool, sandbox: &str) -> Vec<Strin
 }
 
 /// The events whose hooks tell Ludwig what a session in a sandbox does: Claude Code outside
-/// can't see into it. Never one that allows or denies, such as PreToolUse or
-/// PermissionRequest: Ludwig is never in that path.
+/// can't see into it. Never one that allows or denies a tool, such as PreToolUse or
+/// PermissionRequest: Ludwig is never in that path. Stop may make the session go on, when
+/// no `ludwig inbox` of its repo listens: `ludwig hook` says when.
 const HOOKED: [&str; 8] = [
     "SessionStart",
     "UserPromptSubmit",
@@ -472,6 +496,43 @@ impl Shown<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_is_joined_while_its_socket_has_a_connection() {
+        let terminal = Path::new("/run/user/1000/ludwig/terminals/my repo");
+        let head = "Num       RefCount Protocol Flags    Type St Inode Path\n";
+        let listening = "000000009f2baf5c: 00000002 00000000 00010000 0001 01 147221308 /run/user/1000/ludwig/terminals/my repo\n";
+        let joined = "000000006e2e287a: 00000003 00000000 00000000 0001 03 147221311 /run/user/1000/ludwig/terminals/my repo\n";
+        let other = "000000006e2e287b: 00000003 00000000 00000000 0001 03 147221312 /run/user/1000/ludwig/terminals/other\n";
+        let unnamed = "000000006e2e287c: 00000003 00000000 00000000 0001 03 147221313\n";
+        assert_eq!(
+            clients(&format!("{head}{listening}{other}{unnamed}"), terminal),
+            0
+        );
+        assert_eq!(
+            clients(&format!("{head}{listening}{joined}{other}"), terminal),
+            1
+        );
+        assert_eq!(
+            clients(joined, terminal),
+            0,
+            "the first line is the heading"
+        );
+    }
+
+    #[test]
+    fn a_real_socket_with_a_client_is_joined() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("terminal");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let listed = || clients(&fs::read_to_string("/proc/net/unix").unwrap(), &path);
+        assert_eq!(listed(), 0);
+        let client = std::os::unix::net::UnixStream::connect(&path).unwrap();
+        let (accepted, _) = listener.accept().unwrap();
+        assert_eq!(listed(), 1);
+        drop((client, accepted));
+        assert_eq!(listed(), 0);
+    }
     use repos::Private;
     use sandbox::Tools;
 

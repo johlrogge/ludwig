@@ -752,3 +752,36 @@ fn a_gap_in_the_reports_forgets_the_subagents() {
         "x and y may have ended in 4 and 5"
     );
 }
+
+#[test]
+fn a_session_whose_hooks_report_hears_whether_its_repo_listens() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    let unknown = utsikt.hub.listening(&a).unwrap_err().to_string();
+    assert!(unknown.starts_with("Ludwig can't tell"), "{unknown}");
+    utsikt.told(&a, Reported::Started);
+    assert!(!utsikt.hub.listening(&a).unwrap());
+    utsikt.hub.next_message(&a);
+    utsikt.tick(4);
+    assert!(
+        utsikt.hub.listening(&a).unwrap(),
+        "an inbox calls each second"
+    );
+    utsikt.tick(2);
+    assert!(
+        !utsikt.hub.listening(&a).unwrap(),
+        "it called 6 seconds ago"
+    );
+    let shared = utsikt.session("a", &Door::Shared);
+    let shared = utsikt.hub.listening(&shared).unwrap_err().to_string();
+    assert!(shared.contains("own door"), "{shared}");
+    let run = utsikt.hub.run_of(&name("utsikt")).unwrap();
+    let Run::Running { id, .. } = run else {
+        panic!("{run:?}");
+    };
+    utsikt.hub.stop(&name("utsikt"), &id).unwrap();
+    assert!(
+        utsikt.hub.listening(&a).is_err(),
+        "a session of a run that ended"
+    );
+}

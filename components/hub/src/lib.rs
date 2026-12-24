@@ -7,6 +7,7 @@
 //! again.
 
 mod calls;
+mod checks;
 mod colors;
 mod decks;
 mod drafts;
@@ -44,6 +45,8 @@ use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
 use tokio::sync::{Notify, watch};
 
 use calls::Calls;
+pub use checks::{ANSWER, NotResponding, RESTARTS, RestartShown, SILENT, UNTAKEN};
+use checks::{Checks, Decided, Joined, Seen, Step};
 pub use decks::{Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage};
 use decks::{Sources, presence};
 use drafts::Keeper;
@@ -107,6 +110,22 @@ pub enum HubError {
     Drafts(#[from] DraftsError),
 }
 
+/// Why a session that Ludwig stopped, to start it again, was not started.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum RestartError {
+    #[error("it was asked to stop, but still ran after {0:?}; it wasn't started again")]
+    StillRuns(std::time::Duration),
+    #[error("it was stopped, but left {0} behind for {1:?}; it wasn't started again")]
+    LeftBehind(String, std::time::Duration),
+}
+
+/// How long a restart waits for the session to end, and how often it looks meanwhile.
+const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const RESTART_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// How old a restart that a daemon was cut off in may be for the next daemon to end it.
+const CUT_OFF: TimeDelta = TimeDelta::minutes(10);
+
 /// Why an issue was not handed to its repo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WorkError {
@@ -157,6 +176,8 @@ struct Shared {
     doers: Doers,
     /// Where the drafts are kept: outside the owner's lock too, for the disk.
     keeper: Mutex<Keeper>,
+    /// How a restart waits before it looks again.
+    pause: fn(std::time::Duration),
 }
 
 /// Which looks count: those that began since the last time that one was given up.
@@ -184,6 +205,7 @@ struct Owner {
     shelves: Shelves,
     issues_turn: Turn,
     calls: Calls,
+    checks: Checks,
     progress: Progress,
     nows: Nows,
     devices: Devices,
@@ -238,6 +260,7 @@ impl Hub {
         let (drafts, keeper, problem) = Drafts::open(stores.drafts, now());
         problems.extend(problem);
         let (colors, problem) = colors::give(&runner, &*stores.colors, now());
+        let opened = now();
         problems.extend(problem);
         let mut owner = Owner {
             bus: Bus::replay(facts),
@@ -252,6 +275,7 @@ impl Hub {
             shelves: Shelves::new(&runner),
             issues_turn: Turn::default(),
             calls: Calls::default(),
+            checks: Checks::new(opened),
             progress: Progress::default(),
             nows: Nows::default(),
             devices,
@@ -278,6 +302,7 @@ impl Hub {
             visits: Notify::new(),
             doers: Doers::default(),
             keeper: Mutex::new(keeper),
+            pause: std::thread::sleep,
         })))
     }
 
@@ -428,13 +453,94 @@ impl Hub {
     }
 
     /// Start the session of a listed repo.
+    /// The operator's start ends a restart of Ludwig's that goes on.
     pub fn start(&self, repo: &RepoName, conversation: Conversation) -> Result<(), HubError> {
+        self.overrule(repo)?;
         self.change(|runner| runner.start(repo, conversation))
     }
 
-    /// Begin to end this run of a managed repo, and never a newer one.
+    /// Begin to end this run of a managed repo, and never a newer one. The operator's stop
+    /// ends a restart of Ludwig's that goes on.
     pub fn stop(&self, repo: &RepoName, run: &RunId) -> Result<(), HubError> {
+        self.overrule(repo)?;
         self.change(|runner| runner.stop(repo, run))
+    }
+
+    fn overrule(&self, repo: &RepoName) -> Result<(), HubError> {
+        let mut owner = self.owner();
+        let facts = owner.bus.operator_runs(repo, (owner.now)());
+        Ok(owner.record(facts)?)
+    }
+
+    /// Check that the sessions that Ludwig started hear it, as of the last look: ping a
+    /// repo that works with no hook for [`SILENT`], or leaves a message untaken for
+    /// [`UNTAKEN`]; tell the coordinator of one that doesn't take the ping within
+    /// [`ANSWER`], and restart that with its conversation, at most once in [`RESTARTS`].
+    /// Each restart is done before this returns, and the coordinator hears how it went.
+    /// A restart that a daemon before this one decided on, and didn't end, is ended here.
+    /// A session that the operator has open in a terminal is never restarted.
+    pub fn check_sessions(&self) -> Result<(), HubError> {
+        let repos = self.0.runner.repos().iter();
+        let joined = repos.map(|repo| {
+            let joined = Joined::of(self.0.runner.joined(&repo.name));
+            (repo.name.clone(), joined)
+        });
+        let joined: BTreeMap<_, _> = joined.collect();
+        let restarts = self.owner().check(&joined)?;
+        for (repo, run) in restarts {
+            let outcome = self.restart(&repo, &run);
+            let mut owner = self.owner();
+            let now = (owner.now)();
+            let failed = outcome.clone().err();
+            let facts = owner.bus.ludwig_restarted(repo.clone(), failed, now);
+            owner.record(facts)?;
+            let text = checks::restart_told(&repo, &outcome);
+            owner.tell_coordinator(text)?;
+        }
+        Ok(())
+    }
+
+    /// How a restart waits before it looks again, instead of sleeping: for tests.
+    pub fn with_pause(mut self, pause: fn(std::time::Duration)) -> Self {
+        let shared = Arc::get_mut(&mut self.0);
+        shared
+            .expect("the hub is given its pause before it is shared")
+            .pause = pause;
+        self
+    }
+
+    /// Stop this run, as `ludwig stop` does, and once it has ended start the repo's session
+    /// again with its latest conversation.
+    /// One that was cut off goes on from where it was: a newer run is the one it started.
+    fn restart(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
+        let said = |e: HubError| e.to_string();
+        match self.run_of(repo).map_err(said)? {
+            Run::Running { id, .. } if id == *run => {
+                self.change(|runner| runner.stop(repo, run)).map_err(said)?;
+            }
+            Run::Running { .. } => return Ok(()),
+            Run::LeftBehind { .. } | Run::Stopped | Run::Failed { .. } => {}
+        }
+        let mut waited = std::time::Duration::ZERO;
+        // Processes that are left behind may still be on their way out.
+        let error = loop {
+            let left = match self.run_of(repo).map_err(said)? {
+                Run::Running { id, .. } if id == *run => RestartError::StillRuns(RESTART_WAIT),
+                Run::LeftBehind { processes } => {
+                    RestartError::LeftBehind(runner::count(&processes), RESTART_WAIT)
+                }
+                Run::Running { .. } | Run::Stopped | Run::Failed { .. } => {
+                    let start = |runner: &Runner| runner.start(repo, Conversation::Latest);
+                    return self.change(start).map_err(said);
+                }
+            };
+            if waited >= RESTART_WAIT {
+                break left;
+            }
+            (self.0.pause)(RESTART_POLL);
+            waited += RESTART_POLL;
+        };
+        Err(error.to_string())
     }
 
     /// What there is for a managed repo now.
@@ -585,6 +691,21 @@ impl Hub {
         owner.keep_progress();
         owner.publish();
         Ok(())
+    }
+
+    /// Whether a session of the speaker's repo waits for its next message now. Only for a
+    /// session whose hooks report during the run that Ludwig started, through its repo's
+    /// own door: for any other it can't be told whom the answer is about.
+    pub fn listening(&self, speaker: &Speaker) -> Result<bool, HubError> {
+        if !speaker.is_proven() {
+            return Err(DoingError::NotOwnDoor.into());
+        }
+        let owner = self.owner();
+        let (repo, session) = (speaker.repo(), speaker.session());
+        if !owner.activities.reports(repo, session, &owner.runs) {
+            return Err(DoingError::UnknownSession.into());
+        }
+        Ok(owner.calls.listening(repo, (owner.now)()))
     }
 
     fn done_doing(&self, speaker: &Speaker) {
@@ -902,6 +1023,13 @@ impl Hub {
     }
 }
 
+/// Whether the operator has the repo's session open, as it was looked at; one that wasn't
+/// looked at can't be told.
+fn joined_of(joined: &BTreeMap<RepoName, Joined>, repo: &RepoName) -> Joined {
+    let unseen = || Joined::CannotTell("it wasn't looked at".into());
+    joined.get(repo).cloned().unwrap_or_else(unseen)
+}
+
 /// "work on #N (title)", and what it waits for that isn't done, if anything. The message
 /// is recorded as from the operator, so it carries no other repo's text: a need is named
 /// by its repo, number and state only.
@@ -941,6 +1069,124 @@ impl Owner {
         Ok(())
     }
 
+    /// One step of the checks for each listed repo whose run Ludwig started and that runs,
+    /// as the last look found it: the runs to restart.
+    fn check(
+        &mut self,
+        joined: &BTreeMap<RepoName, Joined>,
+    ) -> Result<Vec<(RepoName, RunId)>, HubError> {
+        self.fold_now();
+        let now = (self.now)();
+        let running: Vec<_> = self
+            .runs
+            .known
+            .iter()
+            .filter(|known| known.listed.is_some() && !known.stale)
+            .filter_map(|known| match &known.run {
+                Some(Run::Running { id, since, .. }) => {
+                    Some((known.name.clone(), id.clone(), *since))
+                }
+                _ => None,
+            })
+            .collect();
+        let bus = &self.bus;
+        let running_now = |repo: &RepoName| running.iter().any(|(name, ..)| name == repo);
+        self.checks.keep(running_now, |repo| bus.last_restart(repo));
+        let mut restarts = self.cut_off(joined, now)?;
+        for (repo, run, since) in running {
+            if restarts.iter().any(|(restarting, _)| *restarting == repo) {
+                continue;
+            }
+            let seen = Seen {
+                run: run.clone(),
+                since,
+                working: self.nows.working(&repo),
+                heard: self.activities.last_heard(&repo, &self.runs),
+                untaken: self.bus.untaken_since(&repo),
+                restart: self.bus.last_restart(&repo),
+                joined: joined_of(joined, &repo),
+            };
+            let bus = &self.bus;
+            let step = self.checks.step(&repo, &seen, |m| bus.is_taken(m), now);
+            match step {
+                None => {}
+                Some(Step::Ping) => {
+                    let (id, facts) = self.bus.ludwig_writes_to(repo.clone(), checks::ping, now)?;
+                    self.record(facts)?;
+                    self.checks.pinged(&repo, run, id, now);
+                }
+                Some(Step::NotResponding { ping, decided }) => {
+                    let text = checks::not_responding(&repo, ping, &decided);
+                    if let Decided::Restart(run) = &decided {
+                        let facts = self.bus.ludwig_restarts(repo.clone(), run.0.clone(), now);
+                        self.record(facts)?;
+                    }
+                    self.tell_coordinator(text)?;
+                    if let Decided::Restart(run) = decided {
+                        restarts.push((repo.clone(), run));
+                    }
+                }
+            }
+        }
+        self.publish();
+        Ok(restarts)
+    }
+
+    /// The restarts that a daemon before this one began and didn't end, which this one
+    /// ends: while the run it stopped is the one that ran, nothing else ended it, it was
+    /// decided on less than [`CUT_OFF`] ago, and the operator doesn't have the session open.
+    /// Any other is dropped, and the coordinator told.
+    fn cut_off(
+        &mut self,
+        joined: &BTreeMap<RepoName, Joined>,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<(RepoName, RunId)>, HubError> {
+        let looked = self.runs.known.iter();
+        let looked = looked.filter(|known| known.listed.is_some() && !known.stale);
+        let looked = looked.filter_map(|known| Some((known.name.clone(), known.run.clone()?)));
+        let looked: Vec<_> = looked.collect();
+        let mut restarts = Vec::new();
+        for (repo, run) in looked {
+            let Some(restart) = self.bus.last_restart(&repo).filter(|r| r.goes_on()) else {
+                continue;
+            };
+            let stopped = RunId(restart.run.clone());
+            let dropped = match run {
+                _ if now - restart.at > CUT_OFF => Some(format!(
+                    "a daemon was cut off in it more than {} minutes ago, so Ludwig left it",
+                    CUT_OFF.num_minutes()
+                )),
+                Run::Running { id, .. } if id != stopped => {
+                    Some("another run of it started meanwhile, so Ludwig left it".to_owned())
+                }
+                _ if joined.get(&repo) != Some(&Joined::No) => continue,
+                Run::Running { .. }
+                | Run::Stopped
+                | Run::Failed { .. }
+                | Run::LeftBehind { .. } => None,
+            };
+            match dropped {
+                None => restarts.push((repo, stopped)),
+                Some(why) => {
+                    let facts = self
+                        .bus
+                        .ludwig_restarted(repo.clone(), Some(why.clone()), now);
+                    self.record(facts)?;
+                    self.tell_coordinator(checks::restart_told(&repo, &Err(why)))?;
+                }
+            }
+        }
+        Ok(restarts)
+    }
+
+    /// A message from Ludwig itself to the coordinator's repo.
+    fn tell_coordinator(&mut self, text: String) -> Result<(), HubError> {
+        let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
+        let now = (self.now)();
+        let (_, facts) = self.bus.ludwig_writes_to(coordinator, |_| text, now)?;
+        Ok(self.record(facts)?)
+    }
+
     /// What a session that ended said it does is gone for good, and so are the reports of
     /// a run that ended.
     fn keep_progress(&mut self) {
@@ -964,6 +1210,7 @@ impl Owner {
             activities: &self.activities,
             shelves: &self.shelves,
             calls: &self.calls,
+            checks: &self.checks,
             progress: &self.progress,
             nows: &self.nows,
             devices: &self.devices,
@@ -2340,6 +2587,8 @@ mod on_issue_tests;
 #[cfg(test)]
 mod overview_tests;
 
+#[cfg(test)]
+mod checks_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]

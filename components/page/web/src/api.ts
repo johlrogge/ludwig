@@ -275,8 +275,10 @@ export type Run =
 /** A message to a repo. */
 export interface Message {
   readonly id: number;
-  /** The sending repo's name, or null for the operator. */
+  /** The sending repo's name, or null for the operator and for Ludwig. */
   readonly from: string | null;
+  /** Whether it is from Ludwig itself, never from the operator. */
+  readonly ludwig: boolean;
   /** The receiving repo's name. */
   readonly to: string;
   /** When it was sent, ready to show. */
@@ -429,6 +431,27 @@ export type Activity =
     readonly ran: boolean;
   };
 
+/** A session that Ludwig started didn't take its check that it hears, within 10 minutes. */
+export interface NotResponding {
+  /** Since when, ready to show. */
+  readonly since: string;
+  /** Ludwig's message that it didn't take. */
+  readonly ping: number;
+  readonly restart: RestartShown;
+}
+
+/** What Ludwig did about it: it restarts a session at most once an hour. Times are ready to show. */
+export type RestartShown =
+  | { readonly state: "restarting" }
+  | { readonly state: "restarted"; readonly at: string }
+  | { readonly state: "failed"; readonly why: string }
+  /** Not again: the last restart, at `last`, was less than an hour before. */
+  | { readonly state: "notAgain"; readonly last: string }
+  /** Not while you have it open in a terminal. */
+  | { readonly state: "joined" }
+  /** Not while it can't be told whether you have, and why. */
+  | { readonly state: "cannotTell"; readonly why: string };
+
 /** A repo and the issues that aren't done in it. */
 export interface Deck {
   readonly repo: string;
@@ -445,6 +468,11 @@ export interface Deck {
   readonly lastSeen: string | null;
   /** Whether a session of it waits in `ludwig inbox` now. */
   readonly listening: boolean;
+  /**
+   * Its session didn't take Ludwig's check in time, and what Ludwig did about it; null if
+   * not. Never stored.
+   */
+  readonly notResponding: NotResponding | null;
   /** The ids of its questions that a session of it waits for an answer to now. */
   readonly asking: readonly number[];
   /** Its questions and documents in `waiting`. */

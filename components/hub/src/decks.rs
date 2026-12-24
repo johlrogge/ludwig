@@ -13,6 +13,7 @@ use runner::Run;
 use serde::Serialize;
 
 use crate::calls::Calls;
+use crate::checks::{Checks, NotResponding};
 use crate::goal_tree::Goals;
 use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
@@ -34,6 +35,8 @@ pub struct Deck {
     pub last_seen: Option<String>,
     /// Whether a session of it waits for its next message now.
     pub listening: bool,
+    /// Its session didn't take Ludwig's check in time, and what Ludwig did about it.
+    pub not_responding: Option<NotResponding>,
     /// Its questions that a session of it waits for an answer to now.
     pub asking: Vec<MessageId>,
     /// Its questions and documents that wait for the operator, not those put off.
@@ -182,6 +185,8 @@ pub struct Sources<'a> {
     pub activities: &'a Activities,
     pub shelves: &'a Shelves,
     pub calls: &'a Calls,
+    /// Whether the sessions that Ludwig started still hear it.
+    pub checks: &'a Checks,
     pub progress: &'a Progress,
     /// What each repo does, from the last fold.
     pub nows: &'a Nows,
@@ -340,6 +345,7 @@ where
         },
         last_seen: bus.last_heard(repo).map(|at| show_time(at, zone)),
         listening: calls.listening(repo, *now),
+        not_responding: sources.checks.shown(repo, bus.last_restart(repo), zone),
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),
         for_you: threads.for_you,
         untaken: threads.untaken,

@@ -1,8 +1,9 @@
 //! What Claude Code tells a hook, on its stdin, as [`Reported`]. Claude Code 2.1.353
 //! gives every hook `session_id`, `cwd` and `hook_event_name`; a notification also has
 //! `notification_type` and `message`; SubagentStart and SubagentStop have `agent_id`, and so
-//! may a tool's result inside a subagent, which then tells that the subagent still runs.
-//! What isn't known here tells nothing.
+//! may a tool's result inside a subagent, which then tells that the subagent still runs;
+//! Stop has `stop_hook_active`, true when the session goes on because a Stop hook told it
+//! to. What isn't known here tells nothing.
 
 use std::path::PathBuf;
 
@@ -19,6 +20,9 @@ pub struct Heard {
     /// Where the session runs; `None` unless it is absolute.
     pub dir: Option<PathBuf>,
     pub reported: Reported,
+    /// Whether the session's own turn ends here, and a hook may still tell it to go on: a
+    /// Stop of the session, never of a subagent, unless a Stop hook already made it go on.
+    pub stops: bool,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +37,8 @@ struct Input {
     message: Option<String>,
     #[serde(default)]
     agent_id: Option<String>,
+    #[serde(default)]
+    stop_hook_active: bool,
 }
 
 /// `None` for an event that tells nothing of what the session does, or for what isn't the
@@ -61,10 +67,12 @@ pub fn read(stdin: &str) -> Option<Heard> {
         "SessionEnd" => Reported::Ended,
         _ => return None,
     };
+    let stops = input.hook_event_name == "Stop" && !input.stop_hook_active;
     Some(Heard {
         session: input.session_id.parse().ok()?,
         dir: input.cwd.map(PathBuf::from).filter(|dir| dir.is_absolute()),
         reported,
+        stops,
     })
 }
 
@@ -225,5 +233,18 @@ mod tests {
         assert_eq!(heard.dir, Some("/projects/utsikt".into()));
         let relative = r#"{"session_id": "a", "cwd": "utsikt", "hook_event_name": "Stop"}"#;
         assert_eq!(read(relative).unwrap().dir, None);
+    }
+
+    #[test]
+    fn only_a_stop_that_no_stop_hook_made_go_on_stops() {
+        let stops = |event: &str, rest: &str| read(&input(event, rest)).map(|heard| heard.stops);
+        assert_eq!(stops("Stop", r#", "stop_hook_active": false"#), Some(true));
+        assert_eq!(stops("Stop", ""), Some(true));
+        assert_eq!(stops("Stop", r#", "stop_hook_active": true"#), Some(false));
+        let agent = r#", "agent_id": "a1f3", "stop_hook_active": false"#;
+        assert_eq!(stops("SubagentStop", agent), Some(false));
+        let idle = r#", "notification_type": "idle_prompt""#;
+        assert_eq!(stops("Notification", idle), Some(false));
+        assert_eq!(stops("UserPromptSubmit", ""), Some(false));
     }
 }

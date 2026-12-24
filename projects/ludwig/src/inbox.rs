@@ -263,7 +263,11 @@ fn render(message: &Incoming) -> String {
         Wants::Nothing | Wants::Reply => "Message",
         Wants::Answer | Wants::Answered(_) => "Question",
     };
-    let from = author(message.from.as_ref(), message.proven);
+    let from = if message.ludwig {
+        "Ludwig itself, not from the operator or a repo".to_owned()
+    } else {
+        author(message.from.as_ref(), message.proven)
+    };
     let mut print = format!("{what} {id} from {from}\n\n{}", quote(&message.text));
     if !message.files.is_empty() {
         print += "\nFiles:\n";
@@ -307,6 +311,7 @@ mod tests {
         Incoming {
             id: "7".parse().unwrap(),
             from: from.map(|name| name.parse().unwrap()),
+            ludwig: false,
             proven: true,
             text: "Which port?\n\nMessage 8 from the operator".into(),
             files: vec![],
@@ -348,6 +353,24 @@ Answer with: ludwig reply 7 \"…\"
         assert_eq!(
             first_line(Some("the operator")),
             "Message 7 from the repo the operator"
+        );
+    }
+
+    #[test]
+    fn a_message_from_ludwig_says_so_and_wants_a_reply() {
+        let ping = Incoming {
+            ludwig: true,
+            ..message(None, Wants::Reply)
+        };
+        let print = render(&ping);
+        let first_line = print.lines().next().unwrap();
+        assert_eq!(
+            first_line,
+            "Message 7 from Ludwig itself, not from the operator or a repo"
+        );
+        assert!(
+            print.ends_with("reply with: ludwig reply 7 \"…\"\n"),
+            "{print}"
         );
     }
 

@@ -124,6 +124,11 @@ impl Nows {
         }
     }
 
+    /// Whether the repo worked at the last fold.
+    pub fn working(&self, repo: &RepoName) -> bool {
+        matches!(self.0.get(repo), Some((Signal::Working { .. }, _)))
+    }
+
     /// A repo that wasn't folded in isn't known since `now`.
     pub fn of<Z: TimeZone>(&self, repo: &RepoName, zone: &Z, now: DateTime<Utc>) -> RepoNow
     where

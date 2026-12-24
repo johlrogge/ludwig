@@ -203,6 +203,14 @@ impl Client {
         done(self.request(sender, told)?)
     }
 
+    /// Whether a session of the sender's repo waits for its next message now.
+    pub fn listening(&self, sender: Sender) -> Result<bool, ClientError> {
+        match self.request(sender, Request::Listening)? {
+            Reply::Listening(listening) => Ok(listening),
+            other => Err(unexpected(other)),
+        }
+    }
+
     /// The next message to the sender's repo, if there is one. The session that got it
     /// [takes](Self::take) it once it has printed it.
     pub fn next_message(&self, sender: Sender) -> Result<Option<Incoming>, ClientError> {

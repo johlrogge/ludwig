@@ -41,6 +41,9 @@ const GRACE: Duration = Duration::from_secs(2);
 const LOOK_INTERVAL: Duration = Duration::from_secs(2);
 const SESSIONS_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How often the hub checks that the sessions it started still hear it.
+const CHECK_INTERVAL: Duration = Duration::from_secs(60);
+
 /// How often the network door's certificate is looked at.
 const CERTIFICATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -143,6 +146,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         tokio::spawn(look_at_runs(hub.clone(), doors)),
         tokio::spawn(look_at_sessions(hub.clone())),
         tokio::spawn(look_at_issues(hub.clone())),
+        tokio::spawn(check_sessions(hub.clone())),
     ];
     if let Some(lan) = lan {
         let web = axum::serve(lan.listener, web::router(hub.clone(), lan.door));
@@ -241,6 +245,25 @@ async fn look_at_runs(hub: Hub, mut doors: Doors) {
             return;
         }
         doors.keep();
+    }
+}
+
+/// Whether the sessions that Ludwig started still hear it; a restart that this asks for is
+/// done before the next check. What fails is said in the daemon's output, and tried again
+/// at the next.
+async fn check_sessions(hub: Hub) {
+    let mut ticks = tokio::time::interval(CHECK_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let checking = hub.clone();
+        let checked = tokio::task::spawn_blocking(move || checking.check_sessions()).await;
+        match checked {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => eprintln!("ludwig: cannot check the sessions: {error}"),
+            // It panicked, and so would the next.
+            Err(_) => return,
+        }
     }
 }
 
@@ -409,6 +432,7 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
             sequence,
             missed,
         } => done(hub.told(speaker, reported, sequence, missed)?),
+        Request::Listening => Reply::Listening(hub.listening(speaker)?),
         Request::Run { name, values } => Reply::RunStarted(hub.run(speaker, &name, values)?),
         Request::RunResult(id) => Reply::RunResult(hub.run_result(speaker, id)?),
         Request::Commands => Reply::Commands(listed(hub.commands_of(speaker)?)),
@@ -673,6 +697,14 @@ mod tests {
         assert!(why.contains("its repo's own door"), "{why}");
         let door = Door::Of(sender.repo.clone());
         assert_eq!(reply(&hub, &door, call(&sender, told())), Reply::Done);
+        let Reply::Refused(why) = send(Request::Listening) else {
+            panic!("the shared socket was told who listens");
+        };
+        assert!(why.contains("its repo's own door"), "{why}");
+        let Reply::Refused(why) = reply(&hub, &door, call(&sender, Request::Listening)) else {
+            panic!("a session outside a run that Ludwig started was told who listens");
+        };
+        assert!(why.starts_with("Ludwig can't tell"), "{why}");
     }
 
     #[test]

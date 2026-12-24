@@ -18,6 +18,7 @@ import type {
   Message,
   MessageReply,
   Need,
+  NotResponding,
   Now,
   OnIssue,
   Part,
@@ -236,6 +237,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
     forYou,
     untaken,
     blocked,
+    notResponding,
     doing,
     onIssues,
     moreOnIssues,
@@ -257,6 +259,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
         blocked.reason,
         blocked.proven,
       ),
+      notResponding === null ? null : notRespondingLine(notResponding),
       h("p", { id, class: "repo named" }, repo),
       stateLine(now, onIssuesOf(onIssues, moreOnIssues)),
       h("p", { class: "heard" }, headline(deck)),
@@ -292,6 +295,34 @@ function blockedLine(
     h("span", { class: "flag" }, "BLOCKED"),
     proven ? null : h("span", { class: "claimed" }, " (not verified)"),
     `${about}: ${reason}`,
+  );
+}
+
+/** Its session didn't take Ludwig's check in time; why a restart failed is text. */
+function notRespondingLine(
+  { since, ping, restart }: NotResponding,
+): View<Action> {
+  const done = (() => {
+    switch (restart.state) {
+      case "restarting":
+        return "Ludwig restarts it with its conversation";
+      case "restarted":
+        return `Ludwig restarted it with its conversation at ${restart.at}`;
+      case "failed":
+        return `Ludwig couldn't restart it: ${restart.why}`;
+      case "cannotTell":
+        return `not restarted: Ludwig can't tell whether you have it open in a terminal (${restart.why})`;
+      case "joined":
+        return "not restarted while you have it open in a terminal";
+      case "notAgain":
+        return `not restarted again: Ludwig restarted it at ${restart.last}, less than an hour before`;
+    }
+  })();
+  return h(
+    "p",
+    { class: "blocked not-responding" },
+    h("span", { class: "flag" }, "NOT RESPONDING"),
+    ` since ${since}: it didn't take Ludwig's message ${ping}; ${done}`,
   );
 }
 
@@ -1866,15 +1897,17 @@ function messages(state: State, { messages }: Data): View<Action> {
 }
 
 function message(state: State, message: Message): View<Action> {
-  const { id, from, color, proven, to, at, taken, open, reply } = message;
+  const { id, from, ludwig, color, proven, to, at, taken, open, reply } =
+    message;
   const work = workOn(state, id);
+  const by = ludwig ? "Ludwig" : party(from);
   return h(
     "li",
     { key: id, class: band(color) },
     h(
       "div",
       { class: "sent" },
-      byline([...sender(named(party(from)), proven), ` to ${party(to)}`], at),
+      byline([...sender(named(by), proven), ` to ${party(to)}`], at),
       taken
         ? h("p", { class: "taken" }, `Taken by ${party(to)}`)
         : h("p", { class: "untaken" }, "Not taken yet"),

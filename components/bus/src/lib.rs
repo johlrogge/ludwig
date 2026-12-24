@@ -12,6 +12,7 @@ mod options;
 mod parts;
 mod repo;
 mod repo_messages;
+mod restarts;
 pub mod text;
 mod threads;
 pub mod view;
@@ -40,6 +41,7 @@ pub use parts::{
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
 pub use repo_messages::{Incoming, Wants};
+pub use restarts::{Ended, Restart};
 pub use threads::{Thread, Threads};
 use view::View;
 
@@ -154,6 +156,8 @@ pub struct Bus {
     messages: BTreeMap<MessageId, Message>,
     /// What is for a repo. The ids are from the same series.
     repo_messages: BTreeMap<MessageId, RepoMessage>,
+    /// Ludwig's latest restart of each repo that it restarted by itself.
+    restarts: BTreeMap<RepoName, Restart>,
     /// Statuses and closed items, in the order they became so.
     history: Vec<MessageId>,
     /// The repos that can't go on.
@@ -313,16 +317,27 @@ impl Bus {
             }
             match subject {
                 Subject::Session(session) => self.assert(session, value, at, source),
-                Subject::Repo { repo } => self.assert_of_repo(repo, value, at),
+                Subject::Repo { repo } => self.assert_of_repo(repo, value, at, source),
                 // Folded by `devices::Devices`, through `device_fact`.
                 Subject::Device { .. } => {}
             }
         }
     }
 
-    fn assert_of_repo(&mut self, repo: RepoName, value: Value, at: DateTime<Utc>) {
+    fn assert_of_repo(&mut self, repo: RepoName, value: Value, at: DateTime<Utc>, source: Source) {
+        if matches!(
+            value,
+            Value::Restarting { .. } | Value::Restarted { .. } | Value::Overruled
+        ) {
+            self.fold_restart(repo, value, at, source);
+            return;
+        }
         if let Value::Message { id, text, issue } = value {
-            let message = RepoMessage::new(Author::Operator, repo, at, text, issue);
+            let from = match source {
+                Source::Ludwig => Author::Ludwig,
+                Source::Operator | Source::Session | Source::Started => Author::Operator,
+            };
+            let message = RepoMessage::new(from, repo, at, text, issue);
             self.repo_messages.insert(id, message);
         }
     }
@@ -473,6 +488,8 @@ impl Bus {
             Value::DevicePaired { .. } | Value::DeviceRevoked => {}
             // Folded by the hub.
             Value::RunAsked { .. } | Value::RunAnswered { .. } | Value::RunEnded { .. } => {}
+            // Only of a repo.
+            Value::Restarting { .. } | Value::Restarted { .. } | Value::Overruled => {}
         }
     }
 
@@ -649,6 +666,7 @@ impl Bus {
             },
             Some(message) => match &message.from {
                 Author::Operator => return Err(Refusal::OwnMessage(item)),
+                Author::Ludwig => return Err(Refusal::NotAQuestion(item)),
                 Author::Session {
                     question: false, ..
                 } => return Err(Refusal::NotAQuestion(item)),

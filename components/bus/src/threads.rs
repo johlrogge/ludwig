@@ -66,7 +66,7 @@ impl Bus {
                     let thread = issues.entry(issue).or_default();
                     thread.waits_for.insert(message.to.clone());
                 }
-                Author::Operator | Author::Session { .. } => {}
+                Author::Operator | Author::Ludwig | Author::Session { .. } => {}
             }
         }
         Threads {
