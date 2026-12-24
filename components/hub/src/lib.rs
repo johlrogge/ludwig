@@ -46,7 +46,7 @@ use tokio::sync::{Notify, watch};
 
 use calls::Calls;
 pub use checks::{ANSWER, NotResponding, RESTARTS, RestartShown, SILENT, UNTAKEN};
-use checks::{Checks, Seen, Step};
+use checks::{Checks, Decided, Seen, Step};
 pub use decks::{Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage};
 use decks::{Sources, presence};
 use drafts::Keeper;
@@ -465,8 +465,12 @@ impl Hub {
     /// [`ANSWER`], and restart that with its conversation, at most once in [`RESTARTS`].
     /// Each restart is done before this returns, and the coordinator hears how it went.
     /// A restart that a daemon before this one decided on, and didn't end, is ended here.
+    /// A session that the operator has open in a terminal is never restarted.
     pub fn check_sessions(&self) -> Result<(), HubError> {
-        let restarts = self.owner().check()?;
+        let repos = self.0.runner.repos().iter();
+        let joined = repos.filter(|repo| self.0.runner.joined(&repo.name) == Ok(true));
+        let joined: Vec<_> = joined.map(|repo| repo.name.clone()).collect();
+        let restarts = self.owner().check(&joined)?;
         for (repo, run) in restarts {
             let outcome = self.restart(&repo, &run);
             let mut owner = self.owner();
@@ -1042,7 +1046,7 @@ impl Owner {
 
     /// One step of the checks for each listed repo whose run Ludwig started and that runs,
     /// as the last look found it: the runs to restart.
-    fn check(&mut self) -> Result<Vec<(RepoName, RunId)>, HubError> {
+    fn check(&mut self, joined: &[RepoName]) -> Result<Vec<(RepoName, RunId)>, HubError> {
         self.fold_now();
         let now = (self.now)();
         let running: Vec<_> = self
@@ -1080,10 +1084,12 @@ impl Owner {
                 continue;
             }
             let last = self.bus.last_restart(&repo).map(|restart| restart.at);
-            let Some((ping, run)) = self.checks.due_again(&repo, last, now) else {
+            let open = joined.contains(&repo);
+            let Some((ping, run)) = self.checks.due_again(&repo, last, open, now) else {
                 continue;
             };
-            self.tell_coordinator(checks::not_responding(&repo, ping, true))?;
+            let decided = Decided::Restart(run.clone());
+            self.tell_coordinator(checks::not_responding(&repo, ping, &decided))?;
             let facts = self.bus.ludwig_restarts(repo.clone(), run.0.clone(), now);
             self.record(facts)?;
             restarts.push((repo, run));
@@ -1099,6 +1105,7 @@ impl Owner {
                 heard: self.activities.last_heard(&repo, &self.runs),
                 untaken: self.bus.untaken_since(&repo),
                 restarted: self.bus.last_restart(&repo).map(|restart| restart.at),
+                joined: joined.contains(&repo),
             };
             let bus = &self.bus;
             let step = self.checks.step(&repo, &seen, |m| bus.is_taken(m), now);
@@ -1109,14 +1116,16 @@ impl Owner {
                     self.record(facts)?;
                     self.checks.pinged(&repo, run, id, now);
                 }
-                Some(Step::NotResponding { ping, restart }) => {
-                    let text = checks::not_responding(&repo, ping, restart.is_some());
-                    if let Some(run) = &restart {
+                Some(Step::NotResponding { ping, decided }) => {
+                    let text = checks::not_responding(&repo, ping, &decided);
+                    if let Decided::Restart(run) = &decided {
                         let facts = self.bus.ludwig_restarts(repo.clone(), run.0.clone(), now);
                         self.record(facts)?;
                     }
                     self.tell_coordinator(text)?;
-                    restarts.extend(restart.map(|run| (repo.clone(), run)));
+                    if let Decided::Restart(run) = decided {
+                        restarts.push((repo.clone(), run));
+                    }
                 }
             }
         }

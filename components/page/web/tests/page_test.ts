@@ -1783,6 +1783,11 @@ Deno.test("a deck says first when its session isn't responding, and what Ludwig 
     flagged,
     0,
   ]);
+  assert.deepEqual(line(since({ state: "joined" })), [
+    `${start}not restarted while you have it open in a terminal`,
+    flagged,
+    0,
+  ]);
   assert.notEqual(line(null)[1], flagged);
 });
 

@@ -159,6 +159,12 @@ pub trait Units: Send + Sync {
     /// What there is for each of the repos, in the same order. After those, the units of
     /// other repos that have a process, or may have.
     fn list(&self, repos: &[Repo]) -> Result<Vec<Found>, UnitsError>;
+
+    /// Whether the operator has the repo's session open in a terminal now, with `ludwig
+    /// join`. Units that can't tell say so.
+    fn joined(&self, repo: &RepoName) -> Result<bool, UnitsError> {
+        Err(UnitsError(format!("cannot tell whether {repo} is joined")))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -227,6 +233,11 @@ impl Runner {
     /// have a process.
     pub fn list(&self) -> Result<Vec<Found>, UnitsError> {
         self.units.list(&self.repos)
+    }
+
+    /// Whether the operator has the repo's session open in a terminal now.
+    pub fn joined(&self, name: &RepoName) -> Result<bool, UnitsError> {
+        self.units.joined(name)
     }
 
     pub fn start(&self, name: &RepoName, conversation: Conversation) -> Result<(), RunnerError> {

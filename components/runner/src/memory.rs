@@ -16,6 +16,8 @@ struct State {
     started: Vec<(RepoName, Conversation)>,
     hidden: BTreeMap<String, UnitsError>,
     broken: Option<UnitsError>,
+    /// The repos whose session the operator has open in a terminal.
+    joined: Vec<RepoName>,
     /// For how many more looks the processes of a stopped repo are left behind.
     lingering: BTreeMap<String, usize>,
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
@@ -28,6 +30,7 @@ impl MemoryUnits {
             started: Vec::new(),
             hidden: BTreeMap::new(),
             broken: None,
+            joined: Vec::new(),
             lingering: BTreeMap::new(),
             now: Box::new(now),
         })))
@@ -72,6 +75,15 @@ impl MemoryUnits {
         self.state().lingering.insert(repo.to_string(), looks);
     }
 
+    /// The operator opens the repo's session in a terminal, or leaves it.
+    pub fn joins(&self, repo: &RepoName, joined: bool) {
+        let mut state = self.state();
+        state.joined.retain(|other| other != repo);
+        if joined {
+            state.joined.push(repo.clone());
+        }
+    }
+
     /// Until this is `None` again, everything fails.
     pub fn fail(&self, error: Option<UnitsError>) {
         self.state().broken = error;
@@ -91,6 +103,10 @@ impl MemoryUnits {
 }
 
 impl Units for MemoryUnits {
+    fn joined(&self, repo: &RepoName) -> Result<bool, UnitsError> {
+        Ok(self.working()?.joined.contains(repo))
+    }
+
     fn start(&self, repo: &Repo, conversation: Conversation) -> Result<(), UnitsError> {
         let mut state = self.working()?;
         state.started.push((repo.name.clone(), conversation));

@@ -488,3 +488,29 @@ fn a_restart_that_a_daemon_was_cut_off_in_is_ended_by_the_next() {
         assert_eq!(utsikt.starts().len(), 2, "once");
     }
 }
+
+#[test]
+fn a_session_that_the_operator_has_open_is_never_restarted() {
+    let (utsikt, ping) = pinged();
+    utsikt.units.joins(&name("utsikt"), true);
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New]);
+    assert_eq!(
+        utsikt.told_coordinator(),
+        [format!(
+            "utsikt is not responding: it didn't take Ludwig's message {ping} within 10 \
+             minutes. The operator has its session open in a terminal, so Ludwig doesn't \
+             restart it: see to it."
+        )]
+    );
+    let shown = utsikt.not_responding().map(|shown| shown.restart);
+    assert_eq!(shown, Some(RestartShown::Joined));
+    utsikt.minutes(70);
+    utsikt.check();
+    assert_eq!(utsikt.starts().len(), 1, "while it is open");
+    utsikt.units.joins(&name("utsikt"), false);
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
+}
