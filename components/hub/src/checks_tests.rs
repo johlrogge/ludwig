@@ -50,7 +50,8 @@ impl Checked {
             crate::Stores::in_memory(),
             vec![],
         )
-        .unwrap();
+        .unwrap()
+        .with_pause(|_| {});
         hub.start(&name("utsikt"), Conversation::New).unwrap();
         Self {
             hub,
@@ -329,4 +330,42 @@ fn a_restart_that_fails_is_told_as_such() {
         matches!(&shown.restart, RestartShown::Failed { why } if why.contains("systemd is gone")),
         "{shown:?}"
     );
+}
+
+#[test]
+fn processes_left_behind_for_a_while_are_waited_for() {
+    let (utsikt, _) = pinged();
+    utsikt.units.lingers(&name("utsikt"), 5);
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
+    let told = utsikt.told_coordinator();
+    assert_eq!(
+        told.last().unwrap(),
+        "Ludwig restarted the session of utsikt with its conversation."
+    );
+}
+
+#[test]
+fn processes_that_stay_behind_are_no_restart_and_said_so() {
+    let (utsikt, ping) = pinged();
+    utsikt.units.lingers(&name("utsikt"), usize::MAX);
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New], "never started again");
+    let told = utsikt.told_coordinator();
+    let why = "it was stopped, but left 2 processes behind for 60s; it wasn't started again";
+    assert_eq!(
+        told.last().unwrap(),
+        &format!("Ludwig couldn't restart the session of utsikt: {why}")
+    );
+    let shown = NotResponding {
+        since: "22 Dec 14:40".into(),
+        ping,
+        restart: RestartShown::Failed { why: why.into() },
+    };
+    assert_eq!(utsikt.not_responding(), Some(shown.clone()));
+    utsikt.minutes(5);
+    utsikt.check();
+    assert_eq!(utsikt.not_responding(), Some(shown), "while nothing runs");
 }

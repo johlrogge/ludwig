@@ -113,14 +113,15 @@ pub enum HubError {
 /// Why a session that Ludwig stopped, to start it again, was not started.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 enum RestartError {
-    #[error("it was asked to stop, but still ran after {0} seconds")]
-    StillRuns(u64),
-    #[error("it was stopped, but left {0} behind")]
-    LeftBehind(String),
+    #[error("it was asked to stop, but still ran after {0:?}; it wasn't started again")]
+    StillRuns(std::time::Duration),
+    #[error("it was stopped, but left {0} behind for {1:?}; it wasn't started again")]
+    LeftBehind(String, std::time::Duration),
 }
 
-/// How long a restart waits for the session to end.
+/// How long a restart waits for the session to end, and how often it looks meanwhile.
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+const RESTART_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
 /// Why an issue was not handed to its repo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -172,6 +173,8 @@ struct Shared {
     doers: Doers,
     /// Where the drafts are kept: outside the owner's lock too, for the disk.
     keeper: Mutex<Keeper>,
+    /// How a restart waits before it looks again.
+    pause: fn(std::time::Duration),
 }
 
 /// Which looks count: those that began since the last time that one was given up.
@@ -296,6 +299,7 @@ impl Hub {
             visits: Notify::new(),
             doers: Doers::default(),
             keeper: Mutex::new(keeper),
+            pause: std::thread::sleep,
         })))
     }
 
@@ -473,30 +477,39 @@ impl Hub {
         Ok(())
     }
 
+    /// How a restart waits before it looks again, instead of sleeping: for tests.
+    pub fn with_pause(mut self, pause: fn(std::time::Duration)) -> Self {
+        let shared = Arc::get_mut(&mut self.0);
+        shared
+            .expect("the hub is given its pause before it is shared")
+            .pause = pause;
+        self
+    }
+
     /// Stop this run, as `ludwig stop` does, and once it has ended start the repo's session
     /// again with its latest conversation.
     fn restart(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
         let said = |e: HubError| e.to_string();
         self.stop(repo, run).map_err(said)?;
-        let until = std::time::Instant::now() + RESTART_WAIT;
-        loop {
+        let mut waited = std::time::Duration::ZERO;
+        // Processes that are left behind may still be on their way out.
+        let error = loop {
             let left = match self.run_of(repo).map_err(said)? {
-                Run::Running { id, .. } if id == *run => None,
+                Run::Running { id, .. } if id == *run => RestartError::StillRuns(RESTART_WAIT),
                 Run::LeftBehind { processes } => {
-                    Some(RestartError::LeftBehind(runner::count(&processes)))
+                    RestartError::LeftBehind(runner::count(&processes), RESTART_WAIT)
                 }
-                Run::Running { .. } | Run::Stopped | Run::Failed { .. } => break,
+                Run::Running { .. } | Run::Stopped | Run::Failed { .. } => {
+                    return self.start(repo, Conversation::Latest).map_err(said);
+                }
             };
-            let left = left.or_else(|| {
-                let late = std::time::Instant::now() >= until;
-                late.then_some(RestartError::StillRuns(RESTART_WAIT.as_secs()))
-            });
-            if let Some(error) = left {
-                return Err(error.to_string());
+            if waited >= RESTART_WAIT {
+                break left;
             }
-            std::thread::sleep(std::time::Duration::from_millis(200));
-        }
-        self.start(repo, Conversation::Latest).map_err(said)
+            (self.0.pause)(RESTART_POLL);
+            waited += RESTART_POLL;
+        };
+        Err(error.to_string())
     }
 
     /// What there is for a managed repo now.

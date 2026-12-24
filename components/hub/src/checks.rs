@@ -205,11 +205,13 @@ impl Checks {
         }
     }
 
-    /// Forget the checks of the repos that don't run, but for a restart that goes on.
+    /// Forget the checks of the repos that don't run, but for a restart that goes on or
+    /// failed: the deck still shows that.
     pub fn keep(&mut self, running: impl Fn(&RepoName) -> bool) {
         self.of.retain(|repo, check| {
-            let restarting = matches!(check.unanswered, Some((_, Restart::Asked)));
-            restarting || running(repo)
+            let restart = check.unanswered.as_ref().map(|(_, restart)| restart);
+            let shown = matches!(restart, Some(Restart::Asked | Restart::Failed(_)));
+            shown || running(repo)
         });
     }
 
