@@ -25,6 +25,16 @@ use crate::seen::Kept;
 /// For all that a hook asks of the daemon together.
 const DEADLINE: Duration = Duration::from_secs(2);
 
+/// For asking, as the session's turn ends, whether its repo listens: after the report.
+const HEARING: Duration = Duration::from_millis(1800);
+
+/// How long an inbox that was just started may take to call the daemon: it calls at once,
+/// then every second.
+const AGAIN: Duration = Duration::from_millis(1100);
+
+/// Why a session that Ludwig started is told to go on as its turn ends.
+pub const NOBODY_HEARS: &str = "Start `ludwig inbox` in the background: nobody hears the operator.";
+
 /// The most of stdin that is read: a hook's input is far less.
 const LONGEST_INPUT: u64 = 1 << 20;
 
@@ -40,6 +50,9 @@ pub const READ_THE_GUIDE: &str =
 /// proves. A report that didn't get through is counted in `$XDG_STATE_HOME/ludwig/hooks/`
 /// and said on stderr; the page shows what Ludwig missed while reports are missing. On
 /// SessionStart it prints one line, to run `ludwig guide`, if this session never read it.
+/// On the session's own Stop, not a subagent's, it tells Claude Code to go on and start
+/// `ludwig inbox` when Ludwig says that no inbox of the repo listens; never when a Stop hook
+/// already made it go on, nor when Ludwig can't tell.
 #[command]
 pub fn hook(ctx: &Ctx) -> Result<Success, Box<dyn Error>> {
     let mut input = String::new();
@@ -61,6 +74,7 @@ pub fn hook(ctx: &Ctx) -> Result<Success, Box<dyn Error>> {
         project: std::env::var_os("CLAUDE_PROJECT_DIR").map(PathBuf::from),
         now: Utc::now,
         deadline: Instant::now() + DEADLINE,
+        pause: std::thread::sleep,
     };
     let said = reporter.report(heard, &seen_files(ctx));
     for line in said.stderr {
@@ -149,6 +163,8 @@ struct Reporter<'a> {
     project: Option<PathBuf>,
     now: fn() -> DateTime<Utc>,
     deadline: Instant,
+    /// How it waits before it asks again.
+    pause: fn(Duration),
 }
 
 impl Reporter<'_> {
@@ -158,6 +174,7 @@ impl Reporter<'_> {
             session,
             dir,
             reported,
+            stops,
         } = heard;
         let started = reported == Reported::Started;
         let mut said = Said::default();
@@ -174,11 +191,17 @@ impl Reporter<'_> {
             (Ok(_), last) => last.saturating_add(1),
             (Err(_), _) => 0,
         };
-        let sent = self
-            .sender(session.clone(), dir)
+        let sender = self.sender(session.clone(), dir);
+        let sent = sender
+            .clone()
             .and_then(|sender| self.send(sender, started, reported, sequence, before.missed));
         let missed = match sent {
-            Ok(()) => before.missed,
+            Ok(()) => {
+                if stops && sender.is_ok_and(|sender| self.nobody_listens(&sender)) {
+                    said.stdout = Some(go_on(NOBODY_HEARS));
+                }
+                before.missed
+            }
             Err(error) => {
                 let missed = Missed {
                     count: before.missed.map_or(0, |m| m.count).saturating_add(1),
@@ -204,6 +227,28 @@ impl Reporter<'_> {
             said.stdout = Some(READ_THE_GUIDE.to_owned());
         }
         said
+    }
+
+    /// Whether the daemon says that no inbox of the sender's repo listens, twice: an inbox
+    /// that was started just before may not have called yet. Never what can't be told.
+    fn nobody_listens(&self, sender: &Sender) -> bool {
+        let Ok(address) = &self.daemon else {
+            return false;
+        };
+        let until = Instant::now() + HEARING;
+        let listens = || {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            let client = Client::new(address.clone()).within(left / 2);
+            client.listening(sender.clone()).ok()
+        };
+        if listens() != Some(false) {
+            return false;
+        }
+        (self.pause)(AGAIN);
+        listens() == Some(false)
     }
 
     /// The session in its project's repo, which is called what that directory is called:
@@ -245,6 +290,11 @@ impl Reporter<'_> {
         }
         within(&|client| client.told(sender.clone(), reported.clone(), sequence, missed))
     }
+}
+
+/// What tells Claude Code to go on instead of ending the turn, and why.
+fn go_on(reason: &str) -> String {
+    serde_json::json!({ "decision": "block", "reason": reason }).to_string()
 }
 
 #[cfg(test)]
@@ -306,6 +356,14 @@ mod tests {
             session: session(),
             dir: Some("/projects/utsikt/.claude/worktrees/x".into()),
             reported,
+            stops: false,
+        }
+    }
+
+    fn stop() -> Heard {
+        Heard {
+            stops: true,
+            ..heard(Reported::Doing(sessions::Doing::Idle))
         }
     }
 
@@ -350,7 +408,97 @@ mod tests {
             project: Some("/projects/utsikt".into()),
             now: two,
             deadline: Instant::now() + DEADLINE,
+            pause: |_| {},
         }
+    }
+
+    /// A daemon that takes every report, and answers whether the repo listens with each of
+    /// `listening` in turn, and then refuses; it keeps what it was asked.
+    fn hearing(address: &str, listening: Vec<Reply>) -> (Arc<Mutex<Vec<Request>>>, impl FnOnce()) {
+        let server = Server::listen(address).unwrap();
+        let stopper = server.stopper();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let kept = got.clone();
+        let mut listening = std::collections::VecDeque::from(listening);
+        let serving = thread::spawn(move || {
+            server.run(|call, responder| {
+                let Call::Session { what, .. } = call else {
+                    panic!("{call:?}");
+                };
+                let reply = match what {
+                    Request::Listening => listening
+                        .pop_front()
+                        .unwrap_or_else(|| Reply::Refused("no".into())),
+                    _ => Reply::Done,
+                };
+                kept.lock().unwrap().push(what);
+                responder.reply(&reply);
+            })
+        });
+        let stop = move || {
+            stopper.stop();
+            serving.join().unwrap().unwrap();
+        };
+        (got, stop)
+    }
+
+    #[test]
+    fn a_session_that_stops_while_nobody_listens_is_told_to_start_its_inbox() {
+        let tried = MemoryTried::default();
+        let seen = MemorySeen::default();
+        let stops = |address: &str, heard: Heard, listening: Vec<Reply>| {
+            let (got, stop) = hearing(address, listening);
+            let said = reporter(address, &tried).report(heard, &quiet(&seen));
+            stop();
+            let got = got.lock().unwrap();
+            let asked = got
+                .iter()
+                .filter(|what| **what == Request::Listening)
+                .count();
+            (said.stdout, asked)
+        };
+        let block = r#"{"decision":"block","reason":"Start `ludwig inbox` in the background: nobody hears the operator."}"#;
+        let no = || Reply::Listening(false);
+        assert_eq!(
+            stops("inproc://hook-deaf", stop(), vec![no(), no()]),
+            (Some(block.to_owned()), 2)
+        );
+        let reason: serde_json::Value = serde_json::from_str(block).unwrap();
+        assert_eq!(reason["reason"], NOBODY_HEARS);
+        assert_eq!(
+            stops("inproc://hook-hears", stop(), vec![Reply::Listening(true)]),
+            (None, 1)
+        );
+        assert_eq!(
+            stops(
+                "inproc://hook-late",
+                stop(),
+                vec![no(), Reply::Listening(true)]
+            ),
+            (None, 2),
+            "an inbox that was just started"
+        );
+        assert_eq!(
+            stops("inproc://hook-unknown", stop(), vec![]),
+            (None, 1),
+            "Ludwig can't tell"
+        );
+        assert_eq!(
+            stops("inproc://hook-then", stop(), vec![no()]),
+            (None, 2),
+            "nor the second time"
+        );
+        let went_on = Heard {
+            stops: false,
+            ..stop()
+        };
+        assert_eq!(
+            stops("inproc://hook-again", went_on, vec![no(), no()]),
+            (None, 0),
+            "a Stop hook made it go on already"
+        );
+        let down = reporter("inproc://hook-down", &tried);
+        assert_eq!(down.report(stop(), &quiet(&seen)).stdout, None);
     }
 
     fn quiet<'a>(seen: &'a MemorySeen) -> Kept<'a> {

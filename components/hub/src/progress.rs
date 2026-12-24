@@ -41,6 +41,11 @@ pub enum DoingError {
          its run runs"
     )]
     TooManySessions(usize),
+    #[error(
+        "Ludwig can't tell: the hooks of this session don't report during a run of its repo \
+         that Ludwig started"
+    )]
+    UnknownSession,
 }
 
 /// Why an issue can't be the one that a session works on.

@@ -361,8 +361,9 @@ fn claude(conversation: Conversation, kickoff: bool, sandbox: &str) -> Vec<Strin
 }
 
 /// The events whose hooks tell Ludwig what a session in a sandbox does: Claude Code outside
-/// can't see into it. Never one that allows or denies, such as PreToolUse or
-/// PermissionRequest: Ludwig is never in that path.
+/// can't see into it. Never one that allows or denies a tool, such as PreToolUse or
+/// PermissionRequest: Ludwig is never in that path. Stop may make the session go on, when
+/// no `ludwig inbox` of its repo listens: `ludwig hook` says when.
 const HOOKED: [&str; 8] = [
     "SessionStart",
     "UserPromptSubmit",

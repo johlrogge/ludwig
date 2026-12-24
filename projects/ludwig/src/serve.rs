@@ -409,6 +409,7 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
             sequence,
             missed,
         } => done(hub.told(speaker, reported, sequence, missed)?),
+        Request::Listening => Reply::Listening(hub.listening(speaker)?),
         Request::Run { name, values } => Reply::RunStarted(hub.run(speaker, &name, values)?),
         Request::RunResult(id) => Reply::RunResult(hub.run_result(speaker, id)?),
         Request::Commands => Reply::Commands(listed(hub.commands_of(speaker)?)),
@@ -673,6 +674,14 @@ mod tests {
         assert!(why.contains("its repo's own door"), "{why}");
         let door = Door::Of(sender.repo.clone());
         assert_eq!(reply(&hub, &door, call(&sender, told())), Reply::Done);
+        let Reply::Refused(why) = send(Request::Listening) else {
+            panic!("the shared socket was told who listens");
+        };
+        assert!(why.contains("its repo's own door"), "{why}");
+        let Reply::Refused(why) = reply(&hub, &door, call(&sender, Request::Listening)) else {
+            panic!("a session outside a run that Ludwig started was told who listens");
+        };
+        assert!(why.starts_with("Ludwig can't tell"), "{why}");
     }
 
     #[test]

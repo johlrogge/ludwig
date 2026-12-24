@@ -122,6 +122,10 @@ pub enum Request {
         /// what was missed before it heard from the session.
         missed: Option<Missed>,
     },
+    /// Whether a `ludwig inbox` of the session's repo waits for its next message now. Only
+    /// a repo's own door takes it, for a session whose hooks report during the run that
+    /// Ludwig started: for any other the daemon can't tell.
+    Listening,
     /// Run one of the commands that the operator's list gives the session's repo, with
     /// these values in its slots. Only a repo's own door takes it. The reply comes at once;
     /// the run may first wait for the operator.
@@ -168,6 +172,8 @@ pub enum Reply {
     },
     /// Messages to a repo, oldest first.
     Inbox(Vec<Incoming>),
+    /// Whether a session of the repo waits for its next message now.
+    Listening(bool),
     Files(Vec<File>),
     /// Where a question or a document stands.
     Answer(Answer),
@@ -346,6 +352,7 @@ mod tests {
             Request::Run { .. } => Reply::RunStarted("1".parse().unwrap()),
             Request::RunResult(_) => Reply::RunResult(RunResult::Open),
             Request::Commands => Reply::Commands(vec![]),
+            Request::Listening => Reply::Listening(true),
         }
     }
 
@@ -436,6 +443,7 @@ mod tests {
                 r#"no: #47 by Some("x"): Some("Testing")"#
             );
             client.told(sender(), Reported::Started, 1, None).unwrap();
+            assert!(client.listening(sender()).unwrap());
             let since = "2026-12-22T14:02:00Z".parse().unwrap();
             let missed = Some(Missed { count: 3, since });
             let refused = client

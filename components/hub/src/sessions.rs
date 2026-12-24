@@ -280,6 +280,13 @@ impl Activities {
         Ok(())
     }
 
+    /// Whether the session's hooks report during its repo's run.
+    pub fn reports(&self, repo: &RepoName, id: &SessionId, runs: &Runs) -> bool {
+        let key = (repo.clone(), id.clone());
+        let told = self.told.get(&key);
+        told.is_some_and(|told| counts(runs, repo, told.heard))
+    }
+
     /// Forget the subagents of each session that wasn't heard from for [`AGENTS_UNHEARD`]
     /// before `now`, unless its repo's run is busy.
     pub fn forget_lost_agents(&mut self, runs: &Runs, now: DateTime<Utc>) {

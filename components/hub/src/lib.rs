@@ -587,6 +587,21 @@ impl Hub {
         Ok(())
     }
 
+    /// Whether a session of the speaker's repo waits for its next message now. Only for a
+    /// session whose hooks report during the run that Ludwig started, through its repo's
+    /// own door: for any other it can't be told whom the answer is about.
+    pub fn listening(&self, speaker: &Speaker) -> Result<bool, HubError> {
+        if !speaker.is_proven() {
+            return Err(DoingError::NotOwnDoor.into());
+        }
+        let owner = self.owner();
+        let (repo, session) = (speaker.repo(), speaker.session());
+        if !owner.activities.reports(repo, session, &owner.runs) {
+            return Err(DoingError::UnknownSession.into());
+        }
+        Ok(owner.calls.listening(repo, (owner.now)()))
+    }
+
     fn done_doing(&self, speaker: &Speaker) {
         let mut owner = self.owner();
         owner.progress.clear(speaker);
