@@ -52,8 +52,10 @@ impl Arg for Invocation {
 ///
 /// Only the commands that the operator's list gives this repo run, each with the values
 /// that its slots take, and nothing else. It runs outside the sandbox, in a box of its own,
-/// with the secret in its environment: the session never sees it. A command that isn't
-/// standing waits for the operator to say yes on the page, for up to 30 minutes. What it
+/// with the secret in its environment: the session never sees it. One that runs on a
+/// branch's files gets them as they are committed there, never the working tree. A command
+/// that isn't standing waits for the operator to say yes on the page, for up to 30
+/// minutes, and so does a standing one whose files changed since he last said yes. What it
 /// printed, its errors too, goes to stdout as it is, unless it holds the secret: then none
 /// of it is given. The exit code is the command's own; 125 means that Ludwig refused or
 /// failed, and stderr says why. Without a name, it lists the commands.
@@ -84,8 +86,8 @@ fn carry(session: RunSession, invocation: Invocation, ctx: &Ctx) -> Result<u8, S
     let mut patience = Patience::real();
     let id = ask(&client, &sender, name, values, &mut patience)?;
     eprintln!(
-        "run {id}; a command that isn't standing waits for the operator's yes on the page, \
-         for up to {} minutes",
+        "run {id}; a command that isn't standing, or whose files changed since the operator \
+         last approved them, waits for his yes on the page, for up to {} minutes",
         hub::ANSWER_WITHIN.num_minutes()
     );
     let result = wait(&client, &sender, id, &mut patience)?;
@@ -160,12 +162,21 @@ fn list(listed: &[Listed]) -> String {
             .into_iter()
             .chain(command.args.iter().map(arg));
         let words: Vec<_> = words.collect();
-        let asks = if command.standing {
-            "standing"
-        } else {
-            "waits for the operator's yes"
+        let asks = match (&command.checkout, command.standing) {
+            (None, true) => "standing".to_owned(),
+            (_, false) => "waits for the operator's yes".to_owned(),
+            (Some(_), true) => {
+                "standing while its files are the tree that the operator last approved for it"
+                    .to_owned()
+            }
         };
-        format!("{}: {} ({asks})\n", command.name, words.join(" "))
+        let on = match &command.checkout {
+            None => String::new(),
+            Some((branch, paths)) => {
+                format!("; runs on {} of {branch} as committed", paths.join(", "))
+            }
+        };
+        format!("{}: {} ({asks}{on})\n", command.name, words.join(" "))
     };
     listed.iter().map(line).collect()
 }
@@ -239,19 +250,31 @@ mod tests {
                     ListedArg::Choice(vec!["json".into(), "text".into()]),
                 ],
                 standing: false,
+                checkout: None,
             },
             Listed {
                 name: "status".into(),
                 program: "/nix/store/abc-gh/bin/gh".into(),
                 args: vec![ListedArg::Fixed("status".into())],
                 standing: true,
+                checkout: None,
+            },
+            Listed {
+                name: "infra-plan".into(),
+                program: "/nix/store/abc-just/bin/just".into(),
+                args: vec![ListedArg::Fixed("infra-plan".into())],
+                standing: true,
+                checkout: Some(("develop".into(), vec!["justfile".into(), "infra".into()])),
             },
         ];
         assert_eq!(
             list(&listed),
             "ci: /nix/store/abc-gh/bin/gh run <run: a number> <json|text> \
              (waits for the operator's yes)\n\
-             status: /nix/store/abc-gh/bin/gh status (standing)\n"
+             status: /nix/store/abc-gh/bin/gh status (standing)\n\
+             infra-plan: /nix/store/abc-just/bin/just infra-plan (standing while its files \
+             are the tree that the operator last approved for it; runs on justfile, infra of \
+             develop as committed)\n"
         );
     }
 

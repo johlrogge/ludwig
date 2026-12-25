@@ -437,6 +437,10 @@ fn listed(commands: Vec<(repos::CommandName, repos::Command)>) -> Vec<Listed> {
         program: command.program().display().to_string(),
         args: command.args().iter().map(arg).collect(),
         standing: command.standing(),
+        checkout: command.checkout().map(|checkout| {
+            let paths = checkout.paths().iter().map(|path| path.to_string());
+            (checkout.branch().to_string(), paths.collect())
+        }),
     };
     commands.into_iter().map(listed).collect()
 }
@@ -742,6 +746,7 @@ mod tests {
             program: "/usr/bin/gh".into(),
             args: vec![ListedArg::Fixed("status".into())],
             standing: false,
+            checkout: None,
         };
         let commands = reply(&hub, &own, call(&sender, Request::Commands));
         assert_eq!(commands, Reply::Commands(vec![listed]));

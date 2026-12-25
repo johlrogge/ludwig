@@ -429,9 +429,10 @@ impl Hub {
             state: command
                 .state()
                 .zip(self.0.doers.states.as_ref())
+                // By its place in the checkout, so that a plan sees what an apply left.
                 .map(|(at, states)| State {
                     at: at.clone(),
-                    kept: states.join(repo.to_string()).join(name),
+                    kept: states.join(repo.to_string()).join(at.as_str()),
                 }),
         });
         let job = errand::Job {

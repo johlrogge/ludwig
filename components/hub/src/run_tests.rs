@@ -804,7 +804,7 @@ fn a_standing_command_on_a_checkout_runs_freely_only_on_the_tree_he_approved() {
     assert_eq!(state.at.as_str(), "infra/.state");
     assert_eq!(
         state.kept,
-        std::path::Path::new("/data/ludwig/state/mdma/plan")
+        std::path::Path::new("/data/ludwig/state/mdma/infra/.state")
     );
 
     // On the approved tree it needs nobody, whatever else is committed.
@@ -880,6 +880,19 @@ fn a_command_that_isnt_standing_waits_each_time_with_what_changed() {
     fixture.hub.answer_run(second, true).unwrap();
     fixture.work();
     assert_eq!(fixture.result(second), done(0, b"Apply complete!"));
+    let kept = |job: &errand::Job| {
+        job.work
+            .as_ref()
+            .unwrap()
+            .state
+            .as_ref()
+            .unwrap()
+            .kept
+            .clone()
+    };
+    let asked = fixture.errands.asked();
+    let shared = std::path::Path::new("/data/ludwig/state/mdma/infra/.state");
+    assert_eq!(kept(&asked[1]), shared, "where plan keeps it too");
     assert!(
         fixture.run("plan", &[]).is_ok() && fixture.view().runs.len() == 1,
         "an apply approves no plan"
