@@ -6,13 +6,14 @@ use std::time::Duration;
 use super::*;
 use ::sessions::MemorySessions;
 use bus::{ErrandId, RunOutcome, RunResult, Source, Value};
+use checkouts::MemoryCheckouts;
 use errand::{ErrandError, MemoryErrands, Ran, Scripted};
 use fact_log::MemoryLog;
 use file_store::MemoryStorage;
 use issue::MemoryFiles;
-use repos::{Arg, Bytes, Command, Repo, SlotKind};
+use repos::{Arg, Bytes, Checkout, Command, Repo, SlotKind};
 use runner::MemoryUnits;
-use secrets::{MemorySecrets, SecretId};
+use secrets::{MemorySecrets, ProjectId, SecretId};
 
 const SECRET: &[u8] = b"ghp_Xy7s3cr3tT0ken";
 const GH: &str = "/nix/store/abc-gh/bin/gh";
@@ -35,6 +36,30 @@ fn command(args: Vec<Arg>, standing: bool) -> Command {
         standing,
         Duration::from_secs(60),
     )
+}
+
+const PASSWORD: &[u8] = b"os-pa55w0rd-of-the-project";
+
+fn project() -> ProjectId {
+    "a1b2c3-project".parse().unwrap()
+}
+
+const JUST: &str = "/nix/store/abc-just/bin/just";
+const TOFU: &str = "/nix/store/abc-tofu/bin/tofu";
+
+/// `plan` on develop's justfile and infra, with the project's secrets: standing while its
+/// tree is the one that the operator approved. `apply` the same, never standing.
+fn infra(name: &str, standing: bool) -> Command {
+    let args = vec![fixed(name)];
+    let checkout = Checkout::new(
+        "develop".parse().unwrap(),
+        vec!["justfile".parse().unwrap(), "infra".parse().unwrap()],
+    );
+    let env = "UNUSED".parse().unwrap();
+    let limit = Duration::from_secs(600);
+    Command::for_tests(JUST, args, secret_id(), env, standing, limit)
+        .on_checkout(checkout.unwrap().keeping_state())
+        .with_project(project(), vec![TOFU.into()])
 }
 
 fn fixed(arg: &str) -> Arg {
@@ -60,10 +85,16 @@ fn repos() -> Vec<Repo> {
     };
     let ci = command(vec![fixed("run"), fixed("view"), slot], false);
     let status = command(vec![fixed("auth"), fixed("status")], true);
-    mdma.commands = [("ci", ci), ("status", status)]
-        .into_iter()
-        .map(|(name, command)| (name.parse().unwrap(), command))
-        .collect();
+    let (plan, apply) = (infra("plan", true), infra("apply", false));
+    mdma.commands = [
+        ("ci", ci),
+        ("status", status),
+        ("plan", plan),
+        ("apply", apply),
+    ]
+    .into_iter()
+    .map(|(name, command)| (name.parse().unwrap(), command))
+    .collect();
     vec![mdma, repo("utsikt")]
 }
 
@@ -72,23 +103,49 @@ fn repos() -> Vec<Repo> {
 struct Errands(Arc<MemoryErrands>, Arc<std::sync::atomic::AtomicBool>);
 
 impl errand::Errands for Errands {
-    fn run(
-        &self,
-        program: &std::path::Path,
-        args: &[String],
-        var: &str,
-        secret: secrets::Secret,
-        limit: Duration,
-    ) -> Result<Ran, ErrandError> {
+    fn run(&self, job: errand::Job) -> Result<Ran, ErrandError> {
         if self.1.load(std::sync::atomic::Ordering::SeqCst) {
             panic!("a bug in what runs it");
         }
-        self.0.run(program, args, var, secret, limit)
+        self.0.run(job)
+    }
+}
+
+/// Shares the branches with the test.
+#[derive(Clone, Default)]
+struct Branches(Arc<MemoryCheckouts>);
+
+impl checkouts::Checkouts for Branches {
+    fn tree(
+        &self,
+        repo: &std::path::Path,
+        branch: &checkouts::Branch,
+        paths: &[checkouts::RepoPath],
+    ) -> Result<checkouts::TreeId, checkouts::CheckoutError> {
+        self.0.tree(repo, branch, paths)
+    }
+
+    fn export(
+        &self,
+        repo: &std::path::Path,
+        tree: &checkouts::TreeId,
+    ) -> Result<checkouts::Export, checkouts::CheckoutError> {
+        self.0.export(repo, tree)
+    }
+
+    fn diff(
+        &self,
+        repo: &std::path::Path,
+        from: Option<&checkouts::TreeId>,
+        to: &checkouts::TreeId,
+    ) -> Result<checkouts::Diff, checkouts::CheckoutError> {
+        self.0.diff(repo, from, to)
     }
 }
 
 struct Fixture {
     hub: Hub,
+    branches: Branches,
     log: MemoryLog,
     errands: Arc<MemoryErrands>,
     /// Whether what runs the commands panics.
@@ -100,7 +157,10 @@ struct Fixture {
 impl Fixture {
     /// The commands do as `script` says, one after the other, and mdma has its secret.
     fn new(script: Vec<Scripted>) -> Self {
-        let secrets = MemorySecrets::default().with(&name("mdma"), &secret_id(), SECRET);
+        let keyed: [(&str, &[u8]); 2] = [("OS_PASSWORD", PASSWORD), ("OS_USERNAME", b"ci-user")];
+        let secrets = MemorySecrets::default()
+            .with(&name("mdma"), &secret_id(), SECRET)
+            .with_project(&name("mdma"), &project(), &keyed);
         Self::with(MemoryLog::default(), script, secrets)
     }
 
@@ -110,6 +170,7 @@ impl Fixture {
             log,
             script,
             secrets,
+            Branches::default(),
         )
     }
 
@@ -118,6 +179,7 @@ impl Fixture {
         log: MemoryLog,
         script: Vec<Scripted>,
         secrets: MemorySecrets,
+        branches: Branches,
     ) -> Self {
         let clock = Arc::new(Mutex::new(start));
         let read = clock.clone();
@@ -149,9 +211,11 @@ impl Fixture {
             move |job| {
                 held.lock().unwrap().push(job);
             },
-        );
+        )
+        .with_checkouts(branches.clone(), "/data/ludwig/state".into());
         Self {
             hub,
+            branches,
             log,
             errands,
             panics,
@@ -163,8 +227,9 @@ impl Fixture {
     /// The same log, as a daemon that starts again sees it.
     fn restart(self) -> Self {
         let (log, now) = (self.log.clone(), *self.clock.lock().unwrap());
+        let branches = self.branches.clone();
         drop(self);
-        Self::at(now, log, vec![], MemorySecrets::default())
+        Self::at(now, log, vec![], MemorySecrets::default(), branches)
     }
 
     fn tick(&self, by: TimeDelta) {
@@ -272,10 +337,11 @@ fn a_standing_command_runs_at_once_and_its_output_is_given_once() {
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].program, std::path::Path::new(GH));
     assert_eq!(asked[0].args, ["auth", "status"]);
-    assert_eq!(
-        (asked[0].var.as_str(), asked[0].secret.bytes()),
-        ("GH_TOKEN", SECRET)
-    );
+    let [(var, secret)] = &asked[0].env[..] else {
+        panic!("one secret");
+    };
+    assert_eq!((var.as_str(), secret.bytes()), ("GH_TOKEN", SECRET));
+    assert_eq!(asked[0].work, None, "no files to work on");
     assert_eq!(asked[0].limit, Duration::from_secs(60));
     assert_eq!(fixture.result(run), done(0, b"Logged in\n"));
     assert_eq!(
@@ -293,6 +359,7 @@ fn a_standing_command_runs_at_once_and_its_output_is_given_once() {
                     name: "status".into(),
                     argv: argv(&["auth", "status"]),
                     standing: true,
+                    tree: None,
                 },
                 Source::Started
             ),
@@ -339,6 +406,7 @@ fn a_run_waits_for_the_operator_and_runs_what_was_asked() {
             at: "22 Dec 14:00".into(),
             until: "22 Dec 14:30".into(),
             color: Some(palette::Color::Sky),
+            diff: None,
         }]
     );
     assert_eq!(fixture.deck(), [RunState::Waiting]);
@@ -581,7 +649,7 @@ fn a_repo_lists_its_own_commands_through_its_own_door() {
         let listed = fixture.hub.commands_of(speaker).unwrap();
         listed.iter().map(|(name, _)| name.to_string()).collect()
     };
-    assert_eq!(names(&fixture.mdma()), ["ci", "status"]);
+    assert_eq!(names(&fixture.mdma()), ["apply", "ci", "plan", "status"]);
     let utsikt = fixture.session("utsikt", &Door::Of(name("utsikt")));
     assert_eq!(names(&utsikt), Vec::<String>::new());
     let shared = fixture.session("mdma", &Door::Shared);
@@ -661,4 +729,301 @@ fn cut_output_that_cant_be_checked_is_withheld_as_such() {
                so the output is withheld";
     assert_eq!(fixture.result(run), failed(why));
     assert_eq!(fixture.deck(), [RunState::Unchecked]);
+}
+
+impl Fixture {
+    /// Commit to mdma's develop.
+    fn commit(&self, path: &str, text: &str) {
+        let repo = std::path::Path::new("/projects/mdma");
+        self.branches.0.commit(repo, "develop", path, text);
+    }
+
+    /// The trees in the run facts, in order.
+    fn trees(&self) -> Vec<Option<String>> {
+        let asked = self
+            .facts()
+            .into_iter()
+            .filter_map(|(value, _)| match value {
+                Value::RunAsked { tree, .. } => Some(tree),
+                _ => None,
+            });
+        asked.collect()
+    }
+}
+
+#[test]
+fn a_standing_command_on_a_checkout_runs_freely_only_on_the_tree_he_approved() {
+    let fixture = Fixture::new(vec![Ok((0, b"No changes.".to_vec())); 3]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    fixture.commit("src/lib.rs", "never in the box\n");
+
+    let first = fixture.run("plan", &[]).unwrap();
+    assert_eq!(fixture.held(), 0, "no tree was ever approved for it");
+    let cards = fixture.view().runs.clone();
+    let [card] = &cards[..] else {
+        panic!("one card: {cards:?}");
+    };
+    let diff = card.diff.as_ref().unwrap();
+    assert_eq!(diff.since, None);
+    assert_eq!(
+        diff.text,
+        "--- a/infra/main.tf\n+++ b/infra/main.tf\n+a\n--- a/justfile\n+++ b/justfile\n+plan:\n"
+    );
+    let tree = fixture.trees()[0].clone().unwrap();
+    assert_eq!(diff.tree, tree[..12]);
+    fixture.hub.answer_run(first, true).unwrap();
+    fixture.work();
+    assert_eq!(fixture.result(first), done(0, b"No changes."));
+
+    let asked = fixture.errands.asked();
+    let job = &asked[0];
+    assert_eq!(job.program, std::path::Path::new(JUST));
+    assert_eq!(job.args, ["plan"]);
+    assert_eq!(job.tools, [std::path::PathBuf::from(TOFU)]);
+    assert_eq!(job.limit, Duration::from_secs(600));
+    let env: Vec<(&str, &[u8])> = job
+        .env
+        .iter()
+        .map(|(v, s)| (v.as_str(), s.bytes()))
+        .collect();
+    assert_eq!(
+        env,
+        [("OS_PASSWORD", PASSWORD), ("OS_USERNAME", &b"ci-user"[..])]
+    );
+    let work = job.work.as_ref().unwrap();
+    let exported = fixture.branches.0.exported();
+    assert_eq!(work.dir, exported[0].0);
+    let files: Vec<&String> = exported[0].1.keys().collect();
+    assert_eq!(
+        files,
+        ["infra/main.tf", "justfile"],
+        "the listed paths alone"
+    );
+    assert_eq!(
+        work.state.as_deref(),
+        Some(std::path::Path::new("/data/ludwig/state/mdma"))
+    );
+
+    // On the approved tree it needs nobody, whatever else is committed.
+    fixture.commit("src/lib.rs", "changed\n");
+    let free = fixture.run("plan", &[]).unwrap();
+    assert_eq!(fixture.view().runs, [], "nothing to answer");
+    fixture.work();
+    assert_eq!(fixture.result(free), done(0, b"No changes."));
+
+    // A commit under its paths waits for him, with what changed.
+    fixture.commit("infra/main.tf", "b\n");
+    let changed = fixture.run("plan", &[]).unwrap();
+    assert_eq!(fixture.held(), 0);
+    let cards = fixture.view().runs.clone();
+    let diff = cards[0].diff.as_ref().unwrap();
+    assert_eq!(diff.since.as_deref(), Some(&tree[..12]));
+    assert_eq!(
+        diff.text,
+        "--- a/infra/main.tf\n+++ b/infra/main.tf\n-a\n+b\n"
+    );
+    assert!(!diff.truncated);
+    fixture.hub.answer_run(changed, false).unwrap();
+    assert_eq!(fixture.view().runs, []);
+    let again = fixture.run("plan", &[]).unwrap();
+    assert_eq!(fixture.held(), 0, "a refused tree is not approved");
+    assert_eq!(fixture.view().runs[0].id, again);
+
+    let trees = fixture.trees();
+    assert_eq!(trees[..2], [Some(tree.clone()), Some(tree.clone())]);
+    assert_ne!(trees[2], Some(tree));
+    let standing: Vec<bool> = fixture
+        .facts()
+        .into_iter()
+        .filter_map(|(value, _)| match value {
+            Value::RunAsked { standing, .. } => Some(standing),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(standing, [false, true, false, false]);
+}
+
+#[test]
+fn the_approved_tree_is_folded_from_the_facts() {
+    let fixture = Fixture::new(vec![Ok((0, vec![]))]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let first = fixture.run("plan", &[]).unwrap();
+    fixture.hub.answer_run(first, true).unwrap();
+    fixture.work();
+    let fixture = fixture.restart();
+    fixture.run("plan", &[]).unwrap();
+    assert_eq!(fixture.view().runs, [], "approved before the restart");
+    assert_eq!(fixture.held(), 1);
+}
+
+#[test]
+fn a_command_that_isnt_standing_waits_each_time_with_what_changed() {
+    let fixture = Fixture::new(vec![Ok((0, b"Apply complete!".to_vec())); 2]);
+    fixture.commit("justfile", "apply:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let first = fixture.run("apply", &[]).unwrap();
+    fixture.hub.answer_run(first, true).unwrap();
+    fixture.work();
+    let second = fixture.run("apply", &[]).unwrap();
+    assert_eq!(fixture.held(), 0);
+    let cards = fixture.view().runs.clone();
+    let diff = cards[0].diff.as_ref().unwrap();
+    assert_eq!(
+        (diff.text.as_str(), diff.since.is_some()),
+        ("", true),
+        "nothing changed"
+    );
+    fixture.hub.answer_run(second, true).unwrap();
+    fixture.work();
+    assert_eq!(fixture.result(second), done(0, b"Apply complete!"));
+    let kept = |job: &errand::Job| job.work.as_ref().unwrap().state.clone().unwrap();
+    let asked = fixture.errands.asked();
+    let shared = std::path::Path::new("/data/ludwig/state/mdma");
+    assert_eq!(kept(&asked[1]), shared, "where plan keeps it too");
+    assert!(
+        fixture.run("plan", &[]).is_ok() && fixture.view().runs.len() == 1,
+        "an apply approves no plan"
+    );
+}
+
+#[test]
+fn output_that_holds_any_secret_of_the_project_is_withheld() {
+    let printed = [b"password: ".as_slice(), PASSWORD].concat();
+    let fixture = Fixture::new(vec![Ok((0, printed))]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let run = fixture.run("plan", &[]).unwrap();
+    fixture.hub.answer_run(run, true).unwrap();
+    fixture.work();
+    let why = "the command printed its secret, so its output is withheld";
+    assert_eq!(fixture.result(run), failed(why));
+}
+
+#[test]
+fn a_project_secret_that_cant_be_a_variable_runs_nothing() {
+    for (key, why) in [
+        (
+            "PATH",
+            "the project's secret \"PATH\" can't be a variable: PATH is not for a secret",
+        ),
+        (
+            "LD_PRELOAD",
+            "the project's secret \"LD_PRELOAD\" can't be a variable",
+        ),
+        (
+            "os-password",
+            "the project's secret \"os-password\" can't be a variable",
+        ),
+        (
+            "TOFU_STATE",
+            "the project's secret \"TOFU_STATE\" can't be a variable: TOFU_STATE is not for",
+        ),
+    ] {
+        let secrets = MemorySecrets::default().with_project(
+            &name("mdma"),
+            &project(),
+            &[("OS_PASSWORD", PASSWORD), (key, b"x")],
+        );
+        let fixture = Fixture::with(MemoryLog::default(), vec![Ok((0, vec![]))], secrets);
+        fixture.commit("justfile", "plan:\n");
+        fixture.commit("infra/main.tf", "a\n");
+        let run = fixture.run("plan", &[]).unwrap();
+        fixture.hub.answer_run(run, true).unwrap();
+        fixture.work();
+        assert_eq!(fixture.errands.asked().len(), 0, "{key}");
+        let RunResult::Failed(shown) = fixture.result(run) else {
+            panic!("{key} ran");
+        };
+        assert!(shown.contains(why), "{shown}");
+    }
+}
+
+#[test]
+fn a_project_secret_may_name_a_lowercase_variable_as_bws_run_takes_it() {
+    let secrets = MemorySecrets::default().with_project(
+        &name("mdma"),
+        &project(),
+        &[("TF_VAR_password", PASSWORD)],
+    );
+    let fixture = Fixture::with(MemoryLog::default(), vec![Ok((0, vec![]))], secrets);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let run = fixture.run("plan", &[]).unwrap();
+    fixture.hub.answer_run(run, true).unwrap();
+    fixture.work();
+    assert_eq!(fixture.result(run), done(0, b""));
+    let asked = fixture.errands.asked();
+    let names: Vec<&str> = asked[0].env.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(names, ["TF_VAR_password"]);
+}
+
+#[test]
+fn files_that_cant_be_taken_refuse_the_run_before_it_is_asked() {
+    let fixture = Fixture::new(vec![]);
+    assert_eq!(
+        refusal(fixture.run("plan", &[])),
+        "plan runs on files of mdma's that Ludwig can't take: there is no branch develop"
+    );
+    fixture.commit("justfile", "plan:\n");
+    assert_eq!(
+        refusal(fixture.run("plan", &[])),
+        "plan runs on files of mdma's that Ludwig can't take: infra is not on develop"
+    );
+    assert_eq!(fixture.facts(), [], "nothing was asked");
+}
+
+#[test]
+fn a_run_on_files_that_waited_over_a_restart_is_never_approved() {
+    let fixture = Fixture::new(vec![]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let waiting = fixture.run("plan", &[]).unwrap();
+    let fixture = fixture.restart();
+    assert_eq!(fixture.view().runs, [], "no card without its diff");
+    let error = fixture
+        .hub
+        .answer_run(waiting, true)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "run 1 doesn't wait for an answer");
+    assert_eq!(fixture.errands.asked().len(), 0);
+}
+
+#[test]
+fn a_diff_too_long_to_read_whole_is_never_approved() {
+    let fixture = Fixture::new(vec![]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", &"a\n".repeat(40_000));
+    let run = fixture.run("plan", &[]).unwrap();
+    let diff = fixture.view().runs[0].diff.clone().unwrap();
+    assert!(diff.truncated);
+    assert!(diff.blocked.unwrap().contains("too long"));
+    let error = fixture.hub.answer_run(run, true).unwrap_err().to_string();
+    assert!(error.contains("can't be approved, only refused"), "{error}");
+    assert_eq!(fixture.errands.asked().len(), 0);
+}
+
+#[test]
+fn when_the_approved_files_are_gone_he_reads_all_of_them_again() {
+    let fixture = Fixture::new(vec![Ok((0, vec![]))]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let first = fixture.run("plan", &[]).unwrap();
+    fixture.hub.answer_run(first, true).unwrap();
+    fixture.work();
+    let approved: checkouts::TreeId = fixture.trees()[0].clone().unwrap().parse().unwrap();
+    fixture.branches.0.forget(&approved);
+    fixture.commit("justfile", "plan:\napply:\n");
+    fixture.run("plan", &[]).unwrap();
+    let diff = fixture.view().runs[0].diff.clone().unwrap();
+    assert_eq!(diff.since, None);
+    assert!(diff.text.contains("+plan:\n+apply:\n"), "{}", diff.text);
+    assert!(
+        diff.note
+            .unwrap()
+            .starts_with("Ludwig no longer has the files of tree")
+    );
+    assert_eq!(diff.blocked, None);
 }

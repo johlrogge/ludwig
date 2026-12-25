@@ -12,6 +12,7 @@ test-support = []
 
 [dependencies]
 bus.workspace = true
+checkouts.workspace = true
 palette.workspace = true
 program.workspace = true
 secrets.workspace = true

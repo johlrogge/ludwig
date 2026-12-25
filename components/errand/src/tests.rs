@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::Path;
 use std::thread;
 
 use super::*;
@@ -14,9 +15,24 @@ fn printing(output: &[u8]) -> MemoryErrands {
     MemoryErrands::default().then(Ok((0, output.to_vec())))
 }
 
-fn run(errands: &impl Errands, var: &str, bytes: &[u8]) -> Result<Ran, ErrandError> {
-    let args = ["api".to_owned(), "user".to_owned()];
-    errands.run(Path::new("/usr/bin/gh"), &args, var, secret(bytes), LIMIT)
+fn job(program: &str, args: &[&str], env: Vec<(EnvName, Secret)>) -> Job {
+    Job {
+        program: program.into(),
+        args: args.iter().map(|a| a.to_string()).collect(),
+        env,
+        tools: vec![],
+        work: None,
+        limit: LIMIT,
+    }
+}
+
+fn var(name: &str) -> EnvName {
+    name.parse().unwrap()
+}
+
+fn run(errands: &impl Errands, name: &str, bytes: &[u8]) -> Result<Ran, ErrandError> {
+    let env = vec![(var(name), secret(bytes))];
+    errands.run(job("/usr/bin/gh", &["api", "user"], env))
 }
 
 /// Neither shown nor in a debug print.
@@ -44,8 +60,10 @@ fn what_the_command_printed_comes_back_with_its_exit() {
     };
     assert_eq!(asked.program, Path::new("/usr/bin/gh"));
     assert_eq!(asked.args, ["api", "user"]);
-    assert_eq!(asked.var, "GH_TOKEN");
-    assert_eq!(asked.secret.bytes(), SECRET);
+    let [(name, given)] = &asked.env[..] else {
+        panic!("one secret");
+    };
+    assert_eq!((name.as_str(), given.bytes()), ("GH_TOKEN", SECRET));
     assert!(!format!("{asked:?}").contains("Xy7s3cr3t"));
     let error = run(&errands, "GH_TOKEN", SECRET).unwrap_err();
     assert_eq!(error, ErrandError::NotRun("nothing scripted".into()));
@@ -138,27 +156,52 @@ fn output_is_cut_at_the_cap() {
 }
 
 #[test]
-fn a_secret_or_variable_that_no_environment_can_hold_is_not_run() {
-    for (var, bytes) in [
-        ("GH_TOKEN", &b"ghp_Xy7s3cr3tT0ken\0"[..]),
-        ("GH_TOKEN", b""),
-        ("", SECRET),
-        ("GH=TOKEN", SECRET),
-        ("GH TOKEN", SECRET),
-        ("1TOKEN", SECRET),
-        ("PATH", SECRET),
-        ("HOME", SECRET),
-        ("LANG", SECRET),
-        ("BASH_ENV", SECRET),
-        ("LD_PRELOAD", SECRET),
-        ("gh_token", SECRET),
+fn a_secret_that_no_environment_can_hold_is_not_run() {
+    let both = |first: &[u8], second: &[u8]| {
+        vec![
+            (var("GH_TOKEN"), secret(first)),
+            (var("OS_PASSWORD"), secret(second)),
+        ]
+    };
+    for (env, why) in [
+        (
+            both(SECRET, b"ok\0"),
+            "the secret for OS_PASSWORD holds a NUL byte",
+        ),
+        (both(b"", SECRET), "the secret for GH_TOKEN is empty"),
+        (vec![], "the command has no secret"),
+        (
+            vec![(var("A"), secret(b"1")), (var("A"), secret(b"2"))],
+            "A is given twice",
+        ),
     ] {
         let errands = printing(b"ok");
-        let error = run(&errands, var, bytes).unwrap_err();
-        assert!(matches!(error, ErrandError::NotRun(_)), "{var:?}: {error}");
+        let error = errands.run(job("/usr/bin/gh", &[], env)).unwrap_err();
+        assert!(
+            matches!(&error, ErrandError::NotRun(shown) if shown.starts_with(why)),
+            "{error}"
+        );
         hidden(&error);
-        assert!(errands.asked().is_empty(), "{var:?}");
+        assert!(errands.asked().is_empty(), "{why}");
     }
+}
+
+#[test]
+fn output_that_holds_any_of_its_secrets_is_withheld() {
+    let env = || {
+        vec![
+            (var("OS_USERNAME"), secret(b"presemble-ci")),
+            (var("OS_PASSWORD"), secret(SECRET)),
+        ]
+    };
+    for printed in [&b"user presemble-ci"[..], SECRET] {
+        let errands = printing(printed);
+        let error = errands.run(job("/usr/bin/just", &[], env())).unwrap_err();
+        assert_eq!(error, ErrandError::Withheld);
+    }
+    let errands = printing(b"Plan: 1 to add");
+    let ran = errands.run(job("/usr/bin/just", &[], env())).unwrap();
+    assert_eq!(ran.output, b"Plan: 1 to add");
 }
 
 #[test]
@@ -189,18 +232,15 @@ fn boxed() -> BoxedErrands {
 }
 
 fn shell(script: &str, args: &[&str], limit: Duration) -> Result<Ran, ErrandError> {
-    let args: Vec<String> = ["-c", script]
-        .iter()
-        .chain(args)
-        .map(|a| a.to_string())
+    let args: Vec<&str> = ["-c", script]
+        .into_iter()
+        .chain(args.iter().copied())
         .collect();
-    boxed().run(
-        Path::new("/usr/bin/sh"),
-        &args,
-        "GH_TOKEN",
-        secret(SECRET),
+    let env = vec![(var("GH_TOKEN"), secret(SECRET))];
+    boxed().run(Job {
         limit,
-    )
+        ..job("/usr/bin/sh", &args, env)
+    })
 }
 
 #[test]
@@ -219,13 +259,8 @@ fn a_real_box_has_four_variables_and_the_secret_in_none_of_its_arguments() {
     let expected =
         format!("GH_TOKEN\nHOME\nLANG\nPATH\nPATH={path} HOME=/home/errand LANG=C.UTF-8\n18\n0\n");
     assert_eq!(output, expected);
-    let printed = boxed().run(
-        Path::new("/usr/bin/env"),
-        &[],
-        "GH_TOKEN",
-        secret(SECRET),
-        LIMIT,
-    );
+    let env = vec![(var("GH_TOKEN"), secret(SECRET))];
+    let printed = boxed().run(job("/usr/bin/env", &[], env));
     assert_eq!(printed.unwrap_err(), ErrandError::Withheld);
 }
 
@@ -241,8 +276,9 @@ fn a_real_box_runs_a_program_by_the_name_it_was_found_by() {
     ] {
         let found = program::on_path(name, &path).unwrap();
         let program = program::unchanging(&found).unwrap();
-        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-        let ran = boxed().run(&program, &args, "GH_TOKEN", secret(SECRET), LIMIT);
+        let env = vec![(var("GH_TOKEN"), secret(SECRET))];
+        let program = program.to_str().unwrap();
+        let ran = boxed().run(job(program, args, env));
         let ran = ran.unwrap();
         assert_eq!(
             (ran.exit, &ran.output[..]),
@@ -295,4 +331,48 @@ fn a_real_box_that_takes_too_long_is_killed_whole() {
         thread::sleep(Duration::from_millis(50));
     }
     panic!("{} processes of the box are left", left());
+}
+
+#[test]
+#[ignore = "runs a real box"]
+fn a_real_box_works_on_its_files_read_only_and_keeps_its_state() {
+    let root = tempfile::tempdir().unwrap();
+    let files = root.path().join("export");
+    fs::create_dir_all(files.join("infra")).unwrap();
+    fs::write(files.join("justfile"), "plan:\n").unwrap();
+    let kept = root.path().join("state/presemble");
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let tar = program::on_path("tar", &path).unwrap();
+    let tar = program::unchanging(&tar).unwrap();
+    let script = r#"cat justfile
+        { echo edited > justfile; } 2>/dev/null && echo "wrote the files"
+        echo run >> "$TOFU_STATE/log" && cat "$TOFU_STATE/log" && echo "$TOFU_STATE"
+        echo "$PATH""#;
+    let job = || Job {
+        tools: vec![tar.clone()],
+        work: Some(Work {
+            dir: files.clone(),
+            state: Some(kept.clone()),
+        }),
+        ..job(
+            "/usr/bin/sh",
+            &["-c", script],
+            vec![(var("GH_TOKEN"), secret(SECRET))],
+        )
+    };
+    boxed().run(job()).unwrap();
+    let ran = boxed().run(job()).unwrap();
+    let output = String::from_utf8(ran.output).unwrap();
+    let sh = program::unchanging(Path::new("/usr/bin/sh")).unwrap();
+    let dirs = [sh.parent().unwrap(), tar.parent().unwrap()];
+    let expected = format!(
+        "plan:\nrun\nrun\n/state\n{}\n",
+        std::env::join_paths(dirs).unwrap().display()
+    );
+    assert_eq!(output, expected);
+    assert_eq!(
+        fs::read_to_string(files.join("justfile")).unwrap(),
+        "plan:\n"
+    );
+    assert_eq!(fs::read_to_string(kept.join("log")).unwrap(), "run\nrun\n");
 }

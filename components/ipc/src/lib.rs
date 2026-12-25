@@ -222,8 +222,12 @@ pub struct Listed {
     /// Where the program is, which runs.
     pub program: String,
     pub args: Vec<ListedArg>,
-    /// Runs without the operator saying yes each time.
+    /// Runs without the operator saying yes each time: on a checkout, only while its files
+    /// are the tree that he last approved for it.
     pub standing: bool,
+    /// The branch and paths that it runs on, as they are committed, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<(String, Vec<String>)>,
 }
 
 /// An argument of a [`Listed`] command.

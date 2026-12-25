@@ -208,6 +208,18 @@ pub fn arguments(seen: &Seen, host: &Host, home: &Path, devenv: &Path) -> Vec<Os
     args.0
 }
 
+/// What an errand works on: files that Ludwig wrote for it, and the directory where what
+/// lasts from one of its runs to the next is kept, if anything does.
+#[derive(Debug, Clone, Copy)]
+pub struct Work<'a> {
+    pub dir: &'a Path,
+    /// Where it is really: at [`ERRAND_STATE`] in the box.
+    pub state: Option<&'a Path>,
+}
+
+/// Where an errand's state is, writable, outside its read-only files: `$TOFU_STATE`.
+pub const ERRAND_STATE: &str = "/state";
+
 /// An errand's home and working directory, both empty, in memory, and gone with it.
 pub const ERRAND_HOME: &str = "/home/errand";
 const ERRAND_WORK: &str = "/work";
@@ -223,9 +235,12 @@ const NOT_GIVEN: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
 /// directory: no repo, nothing of the operator's home, no Nix daemon, runtime directory,
 /// D-Bus or ssh agent.
 ///
+/// With `work`, its working directory is that, read-only, and its state is writable at
+/// [`ERRAND_STATE`].
+///
 /// The environment isn't here, so that no value is in an argument, where every process on
 /// the computer could read it: the box passes on its own, but for [`NOT_GIVEN`].
-pub fn errand_arguments(host: &Host) -> Vec<OsString> {
+pub fn errand_arguments(host: &Host, work: Option<&Work>) -> Vec<OsString> {
     let mut args = Args(Vec::new());
     args.add(["--unshare-user", "--unshare-pid", "--unshare-ipc"]);
     args.add(["--unshare-uts", "--unshare-cgroup-try", "--die-with-parent"]);
@@ -251,11 +266,40 @@ pub fn errand_arguments(host: &Host) -> Vec<OsString> {
     args.add(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
     args.add(["--perms", "0700", "--tmpfs", ERRAND_HOME]);
     args.add(["--perms", "0700", "--tmpfs", ERRAND_WORK]);
+    if let Some(work) = work {
+        args.bind(Access::Read, work.dir, ERRAND_WORK);
+        if let Some(kept) = work.state {
+            args.bind(Access::Write, kept, ERRAND_STATE);
+        }
+    }
     args.add(["--chdir", ERRAND_WORK]);
     args.add(["--", "/usr/bin/env"]);
     for name in NOT_GIVEN {
         args.add(["-u", name]);
     }
+    args.0
+}
+
+/// Where a repo's `.git` is in the box that git reads it in.
+pub const GIT_DIR: &str = "/repo.git";
+
+/// Everything up to git, in a box of its own that reads a repo's `.git`: the store and
+/// the system's programs, the `.git` read-only, and nothing else. No network, no home, no
+/// runtime directory: a git that obeys settings that a session wrote runs nothing that
+/// reaches out of it.
+pub fn git_arguments(host: &Host, git_dir: &Path) -> Vec<OsString> {
+    let mut args = Args(Vec::new());
+    args.add(["--unshare-all", "--die-with-parent", "--new-session"]);
+    args.add(["--cap-drop", "ALL"]);
+    for dir in program::FIXED {
+        args.bind(Access::Read, dir, dir);
+    }
+    for (link, to) in &host.links {
+        args.add([OsString::from("--symlink"), to.into(), link.into()]);
+    }
+    args.add(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    args.bind(Access::Read, git_dir, GIT_DIR);
+    args.add(["--chdir", "/", "--"]);
     args.0
 }
 
@@ -486,6 +530,34 @@ mod tests {
     }
 
     #[test]
+    fn git_reads_a_repo_in_a_box_without_a_network_or_a_home() {
+        let host = Host {
+            uid: 7,
+            gid: 8,
+            user: "n".into(),
+            links: vec![],
+            addresses: Addresses::default(),
+        };
+        let args: Vec<String> = git_arguments(&host, Path::new("/projects/mdma/.git"))
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            mounted(&args),
+            [
+                ("--ro-bind", "/nix/store", "/nix/store"),
+                ("--ro-bind", "/usr", "/usr"),
+                ("--ro-bind", "/projects/mdma/.git", "/repo.git"),
+            ]
+        );
+        assert!(
+            args.iter().any(|a| a == "--unshare-all"),
+            "no network either"
+        );
+        assert_eq!(args.last().unwrap(), "--");
+    }
+
+    #[test]
     fn an_errand_sees_the_store_and_nothing_of_the_operator() {
         let host = Host {
             uid: 7,
@@ -494,7 +566,7 @@ mod tests {
             links: vec![("/bin".into(), "usr/bin".into())],
             addresses: Addresses::default(),
         };
-        let args: Vec<String> = errand_arguments(&host)
+        let args: Vec<String> = errand_arguments(&host, None)
             .into_iter()
             .map(|a| a.into_string().unwrap())
             .collect();
@@ -540,5 +612,32 @@ mod tests {
             args[program + 1..],
             [&["/usr/bin/env"][..], &unset].concat()
         );
+
+        let work = Work {
+            dir: Path::new("/tmp/ludwig-export-1"),
+            state: Some(Path::new("/data/state/presemble")),
+        };
+        let args: Vec<String> = errand_arguments(&host, Some(&work))
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        let rest: Vec<_> = mounted(&args)
+            .into_iter()
+            .filter(|(_, from, _)| !from.starts_with("/etc/"))
+            .collect();
+        assert_eq!(
+            rest[2..],
+            [
+                ("--ro-bind", "/tmp/ludwig-export-1", "/work"),
+                ("--bind", "/data/state/presemble", "/state"),
+            ],
+            "the export over the empty one, and the state beside it"
+        );
+        let tmpfs = args.iter().position(|a| a == "/work").unwrap();
+        let export = args
+            .iter()
+            .position(|a| a == "/tmp/ludwig-export-1")
+            .unwrap();
+        assert!(tmpfs < export);
     }
 }

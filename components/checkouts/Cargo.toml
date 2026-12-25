@@ -1,0 +1,19 @@
+[package]
+name = "checkouts"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "The tree of a few listed paths at a branch's tip, out of a repo's .git"
+
+[dependencies]
+program.workspace = true
+rustix = { workspace = true, features = ["fs"] }
+serde.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+tempfile.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

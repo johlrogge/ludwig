@@ -29,6 +29,29 @@ pub fn field(json: &[u8], field: &str) -> Option<Zeroizing<Vec<u8>>> {
     }
 }
 
+/// The string fields `key` and `value` of each object in the array `json`, decoded into
+/// room that is wiped, or `None` if `json` isn't such an array, or an object lacks one.
+pub fn pairs(json: &[u8], key: &str, value: &str) -> Option<Vec<Pair>> {
+    let mut at = Reader { json, at: 0 };
+    at.expect(b'[')?;
+    let mut pairs = Vec::new();
+    if at.peek()? == b']' {
+        at.next()?;
+        return at.end().then_some(pairs);
+    }
+    loop {
+        pairs.push(at.pair(key, value)?);
+        match at.next()? {
+            b',' => continue,
+            b']' => return at.end().then_some(pairs),
+            _ => return None,
+        }
+    }
+}
+
+/// A key and its value, both wiped when they are dropped.
+pub type Pair = (Zeroizing<Vec<u8>>, Zeroizing<Vec<u8>>);
+
 struct Reader<'a> {
     json: &'a [u8],
     at: usize,
@@ -41,6 +64,45 @@ impl Reader<'_> {
             self.at += 1;
         }
         self.json.get(self.at).copied()
+    }
+
+    /// Whether nothing but white space is left.
+    fn end(&mut self) -> bool {
+        self.peek().is_none()
+    }
+
+    /// The fields `key` and `value` of the object that comes next.
+    fn pair(&mut self, key: &str, value: &str) -> Option<Pair> {
+        self.expect(b'{')?;
+        let (mut found_key, mut found_value) = (None, None);
+        if self.peek()? == b'}' {
+            return None;
+        }
+        loop {
+            let mut name = Zeroizing::new(Vec::new());
+            self.string(&mut name)?;
+            self.expect(b':')?;
+            let wanted = match name.as_slice() {
+                name if name == key.as_bytes() => Some(&mut found_key),
+                name if name == value.as_bytes() => Some(&mut found_value),
+                _ => None,
+            };
+            match wanted {
+                // Twice is once too many.
+                Some(Some(_)) => return None,
+                Some(slot) => {
+                    let mut text = Zeroizing::new(Vec::with_capacity(self.json.len()));
+                    self.string(&mut text)?;
+                    *slot = Some(text);
+                }
+                None => self.skip()?,
+            }
+            match self.next()? {
+                b',' => continue,
+                b'}' => return Some((found_key?, found_value?)),
+                _ => return None,
+            }
+        }
     }
 
     fn next(&mut self) -> Option<u8> {
@@ -164,6 +226,31 @@ mod tests {
         assert_eq!(&value[..], "-----BEGIN\n\tA\"\\/é😀".as_bytes());
         assert_eq!(value.capacity(), json.len(), "it never grew");
         assert_eq!(&field(json, "id").unwrap()[..], b"x");
+    }
+
+    #[test]
+    fn each_object_of_a_list_gives_its_key_and_value() {
+        let json = br#" [{"object":"secret","key":"OS_PASSWORD","n":[1,{}],"value":"p\"w"},
+            {"value":"","key":"EMPTY"}] "#;
+        let found = pairs(json, "key", "value").unwrap();
+        let shown: Vec<(&[u8], &[u8])> = found.iter().map(|(k, v)| (&k[..], &v[..])).collect();
+        assert_eq!(
+            shown,
+            [(&b"OS_PASSWORD"[..], &b"p\"w"[..]), (b"EMPTY", b"")]
+        );
+        assert_eq!(pairs(b"[]", "key", "value").unwrap().len(), 0);
+        for bad in [
+            &br#"{"key":"a","value":"b"}"#[..],
+            br#"[{"key":"a"}]"#,
+            br#"[{"key":"a","value":"b","key":"c"}]"#,
+            br#"[{"key":"a","value":1}]"#,
+            br#"[{"key":"a","value":"b"}"#,
+            br#"[{"key":"a","value":"b"}] x"#,
+            br#"[{}]"#,
+        ] {
+            let shown = String::from_utf8_lossy(bad);
+            assert!(pairs(bad, "key", "value").is_none(), "{shown}");
+        }
     }
 
     #[test]

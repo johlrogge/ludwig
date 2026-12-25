@@ -24,6 +24,7 @@ import type {
   Part,
   Run,
   RunCard,
+  RunDiff,
   RunLine,
   RunState,
   Session,
@@ -764,7 +765,7 @@ function waiting(state: State, { waiting, runs }: Data): View<Action> {
  * no article, as every question of a session's is.
  */
 function runCard(state: State, run: RunCard): View<Action> {
-  const { id, repo, name, argv, at, until, color } = run;
+  const { id, repo, name, argv, at, until, color, diff } = run;
   const about = `run-${id}`;
   const answer = (yes: boolean, label: string) => {
     const attempt = answeringOf(state, id, yes);
@@ -773,7 +774,9 @@ function runCard(state: State, run: RunCard): View<Action> {
       class: yes ? "run-it" : "refuse",
       type: "button",
       "aria-describedby": about,
-      disabled: answerRequest(state, id, yes) === null,
+      // He approves only a tree whose change he could read whole; he can always refuse.
+      disabled: answerRequest(state, id, yes) === null ||
+        (yes && diff !== null && diff.blocked !== null),
       on: { click: { type: "answerRun", id, run: yes } },
     }, progressOr(label, attempt));
   };
@@ -812,6 +815,7 @@ function runCard(state: State, run: RunCard): View<Action> {
         { class: "argv", "aria-label": "What runs, one argument a box" },
         argv.map((arg, n) => h("code", { key: n, class: "arg" }, arg)),
       ),
+      diff === null ? null : changed(diff),
       h(
         "p",
         { class: "until" },
@@ -821,6 +825,55 @@ function runCard(state: State, run: RunCard): View<Action> {
     h("div", { class: "acts" }, answer(true, "Run"), answer(false, "Refuse")),
     ...failed,
   );
+}
+
+/**
+ * The files of a branch that a run works on: what changed since the tree that the
+ * operator last approved for its command, each line as git wrote it, colored by whether
+ * it was taken out or put in.
+ */
+function changed(
+  { tree, since, text, truncated, note, blocked }: RunDiff,
+): View<Action> {
+  const about = since === null
+    ? `It runs on tree ${tree} of the repo's files, which you never approved for it. All of it:`
+    : `It runs on tree ${tree} of the repo's files. What changed since ${since}, the last you approved for it:`;
+  const shown = text !== ""
+    ? h(
+      "pre",
+      { class: "diff" },
+      text.split("\n").slice(0, text.endsWith("\n") ? -1 : undefined).map((
+        line,
+        n,
+      ) => h("span", { key: n, class: diffLine(line) }, `${line}\n`)),
+    )
+    : blocked === null
+    ? h("p", { class: "unchanged" }, "Nothing changed.")
+    : null;
+  return h(
+    "div",
+    { class: "files" },
+    h("p", { class: "tree" }, about),
+    note === null ? null : h("p", { class: "note" }, `${note}.`),
+    shown,
+    truncated
+      ? h("p", { class: "cut" }, "The diff is longer; it is cut here.")
+      : null,
+    blocked === null
+      ? null
+      : h("p", { class: "blocked" }, `${blocked}. You can only refuse it.`),
+  );
+}
+
+/** What a line of git's diff is. */
+function diffLine(line: string): string {
+  if (/^(diff |index |--- |\+\+\+ |new file|deleted file|Binary )/.test(line)) {
+    return "meta";
+  }
+  if (line.startsWith("@@")) return "hunk";
+  if (line.startsWith("+")) return "added";
+  if (line.startsWith("-")) return "removed";
+  return "same";
 }
 
 /** What a run on a deck came to. */

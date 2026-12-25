@@ -120,13 +120,17 @@ pub enum Value {
     /// The device that the fact is about may no longer.
     DeviceRevoked,
     /// The session asked Ludwig to run one of its repo's commands, with exactly this argv,
-    /// the program first. `standing` if the list lets it run without the operator's yes.
+    /// the program first. `standing` if it runs without the operator's yes: the list says
+    /// so, and its tree, if it has one, is the one the operator last approved for it.
+    /// `tree` is the git tree of the files that it runs on, if it runs on a checkout.
     RunAsked {
         id: ErrandId,
         repo: RepoName,
         name: String,
         argv: Vec<String>,
         standing: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tree: Option<String>,
     },
     /// The operator's yes or no to a run of the session's.
     RunAnswered { id: ErrandId, run: bool },
@@ -372,6 +376,7 @@ mod tests {
         let lines = [
             r#"["session-m",{"t":"Place","v":{"dir":"/projects/mdma","repo":"mdma"}},"2026-12-22T14:00:00Z","started","Assert"]"#,
             r#"["session-m",{"t":"RunAsked","v":{"id":1,"repo":"mdma","name":"ci","argv":["/usr/bin/gh","run","view","42"],"standing":false}},"2026-12-22T14:00:00Z","started","Assert"]"#,
+            r#"["session-m",{"t":"RunAsked","v":{"id":5,"repo":"mdma","name":"plan","argv":["/usr/bin/just","plan"],"standing":true,"tree":"4b825dc642cb6eb9a060e54bf8d69288fbee4904"}},"2026-12-22T14:00:00Z","started","Assert"]"#,
             r#"["session-m",{"t":"RunAnswered","v":{"id":1,"run":true}},"2026-12-22T14:01:00Z","operator","Assert"]"#,
             r#"["session-m",{"t":"RunEnded","v":{"id":1,"outcome":{"t":"Exit","v":0}}},"2026-12-22T14:01:00Z","ludwig","Assert"]"#,
             r#"["session-m",{"t":"RunEnded","v":{"id":2,"outcome":{"t":"NotRun","v":"no token"}}},"2026-12-22T14:02:00Z","ludwig","Assert"]"#,

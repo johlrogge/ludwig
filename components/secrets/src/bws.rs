@@ -14,7 +14,7 @@ use rustix::fs::OFlags;
 use rustix::io::Errno;
 use zeroize::Zeroizing;
 
-use crate::{Secret, SecretError, SecretId, Secrets, json};
+use crate::{Keyed, ProjectId, Secret, SecretError, SecretId, Secrets, json};
 
 /// How long Secrets Manager may take to answer.
 const LIMIT: Duration = Duration::from_secs(30);
@@ -59,8 +59,10 @@ impl Bws {
     }
 }
 
-impl Secrets for Bws {
-    fn fetch(&self, repo: &RepoName, id: &SecretId) -> Result<Secret, SecretError> {
+impl Bws {
+    /// What bws prints for `args`, with the repo's token, which goes in its environment and
+    /// never in an argument.
+    fn bws(&self, repo: &RepoName, args: &[&str]) -> Result<Zeroizing<Vec<u8>>, SecretError> {
         let program = self.program.path()?;
         let no_token = |why| SecretError::Token {
             repo: repo.clone(),
@@ -79,26 +81,46 @@ impl Secrets for Bws {
             .configure()
             .map_err(|e| failed(format!("cannot write its settings: {e}")))?;
         let mut bws = Command::new(program);
-        bws.args([
-            "secret",
-            "get",
-            id.as_str(),
-            "--output",
-            "json",
-            "--color",
-            "no",
-        ]);
+        bws.args(args).args(["--output", "json", "--color", "no"]);
         // Through the environment, which no other user can see, and never the arguments.
         bws.env("BWS_ACCESS_TOKEN", token.as_str());
         bws.env("BWS_CONFIG_FILE", config)
             .env("RUST_BACKTRACE", "0");
         bws.env_remove("BWS_PROFILE").env_remove("BWS_SERVER_URL");
-        let output = call_with(&mut bws, &[], LIMIT).map_err(|e| failed(said(e)))?;
+        let output = call_with(&mut bws, &[], LIMIT).map_err(|e| failed(said(e)));
         drop(token);
+        output
+    }
+}
+
+impl Secrets for Bws {
+    fn fetch(&self, repo: &RepoName, id: &SecretId) -> Result<Secret, SecretError> {
+        let output = self.bws(repo, &["secret", "get", id.as_str()])?;
         let value = json::field(&output, "value");
-        let value =
-            value.ok_or_else(|| failed("bws printed something else than a secret".into()))?;
+        let value = value.ok_or_else(|| SecretError::Fetch {
+            repo: repo.clone(),
+            why: "bws printed something else than a secret".into(),
+        })?;
         Ok(Secret::new(value))
+    }
+
+    fn project(&self, repo: &RepoName, id: &ProjectId) -> Result<Vec<Keyed>, SecretError> {
+        let output = self.bws(repo, &["secret", "list", id.as_str()])?;
+        let failed = |why: &str| SecretError::Fetch {
+            repo: repo.clone(),
+            why: why.to_owned(),
+        };
+        let pairs = json::pairs(&output, "key", "value");
+        let pairs = pairs.ok_or_else(|| failed("bws printed something else than secrets"))?;
+        let keyed = pairs.into_iter().map(|(key, value)| {
+            let key = String::from_utf8(key.to_vec());
+            let key = key.map_err(|_| failed("a key of the project isn't UTF-8"))?;
+            Ok(Keyed {
+                key,
+                secret: Secret::new(value),
+            })
+        });
+        keyed.collect()
     }
 }
 
@@ -173,7 +195,10 @@ if [ "$BWS_ACCESS_TOKEN" != "0.token:key" ]; then
   printf 'Error: \n   0: Secret %s not found for %s\n\nLocation:\n' "$3" "$BWS_ACCESS_TOKEN" >&2
   exit 1
 fi
-printf '{"object":"secret","id":"%s","key":"mdma_pi","value":"-----BEGIN KEY-----\\nAB\\n"}' "$3"
+case "$1 $2" in
+  "secret list") printf '[{"key":"OS_PASSWORD","value":"pw\\n1","projectId":"%s"},{"key":"OS_USERNAME","value":"n"}]' "$3";;
+  *) printf '{"object":"secret","id":"%s","key":"mdma_pi","value":"-----BEGIN KEY-----\\nAB\\n"}' "$3";;
+esac
 "#;
 
     struct Place {
@@ -221,6 +246,34 @@ printf '{"object":"secret","id":"%s","key":"mdma_pi","value":"-----BEGIN KEY----
         assert_eq!(fs::read_to_string(config).unwrap(), CONFIG);
         let mode = fs::metadata(&place.bws.config).unwrap().mode();
         assert_eq!(mode & 0o777, 0o700);
+    }
+
+    #[test]
+    fn a_project_comes_whole_with_the_repos_own_token() {
+        let place = place();
+        put(&place.tokens.join("mdma"), "0.token:key\n", 0o600);
+        let project = place
+            .bws
+            .project(&"mdma".parse().unwrap(), &ID.parse().unwrap())
+            .unwrap();
+        let shown: Vec<(&str, &[u8])> = project
+            .iter()
+            .map(|keyed| (&*keyed.key, keyed.secret.bytes()))
+            .collect();
+        assert_eq!(
+            shown,
+            [("OS_PASSWORD", &b"pw\n1"[..]), ("OS_USERNAME", b"n")]
+        );
+        put(&place.tokens.join("mdma"), "0.other:key", 0o600);
+        let error = place
+            .bws
+            .project(&"mdma".parse().unwrap(), &ID.parse().unwrap())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.ends_with("bws failed, with exit status: 1"),
+            "{error}"
+        );
     }
 
     #[test]

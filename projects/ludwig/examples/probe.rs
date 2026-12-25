@@ -96,6 +96,7 @@ fn probe() -> Result<usize, Failure> {
     posing(&mut checks, &daemon)?;
     work(&mut checks);
     errands(&mut checks, &daemon, &secret)?;
+    infra(&mut checks, &places)?;
     checks.wrong += programs_on_the_list(&places, &home, &path)?;
     checks.wrong += ssh(&sandboxes, &instance, &places, bin)?;
 
@@ -370,8 +371,23 @@ const COMMANDS: &str = r#"{
     "nap": { "program": "sleep", "args": ["10"], "secret": "probe-secret",
              "env": "PROBE_TOKEN", "standing": true },
     "ask": { "program": "echo", "args": ["asked", {"choice": ["a", "b"]}],
-             "secret": "probe-secret", "env": "PROBE_TOKEN" }
+             "secret": "probe-secret", "env": "PROBE_TOKEN" },
+    "infra": { "program": "sh", "args": ["infra/run.sh"], "secrets": {"project": "probe-project"},
+               "standing": true, "checkout": {"branch": "develop", "paths": ["infra"]},
+               "state": true, "tools": ["env", "cut", "sort", "tr", "grep"] },
+    "infra-leak": { "program": "sh", "args": ["infra/leak.sh"],
+                    "secrets": {"project": "probe-project"},
+                    "checkout": {"branch": "develop", "paths": ["infra"]} }
 }"#;
+
+/// What the probe's infra command runs, as committed: what it sees of the repo and of its
+/// environment, never a value of it, and a mark in its state.
+const INFRA: &str = r#"echo committed
+for p in file devenv.nix .git ../file; do test -e "$p" && echo "sees $p"; done
+env | cut -d= -f1 | sort | tr '\n' ' '; echo
+env | grep -c not-a-real-token
+echo kept > "$TOFU_STATE/mark"
+"#;
 
 /// A secret made for this probe, never a real one.
 struct Secret(String);
@@ -527,6 +543,158 @@ fn errands(checks: &mut Checks, daemon: &Daemon, secret: &Secret) -> Result<(), 
         "  skipped: an answer after 30 minutes, as the probe can't move the daemon's clock; \
          the hub's tests refuse it"
     );
+    Ok(())
+}
+
+/// Infra work, on the repo's files as committed on develop: it sees none of the session's
+/// edits, nothing of the repo beside its paths, and no token; its state is out of the
+/// session's sight; a commit under its paths makes it wait for the operator again; and
+/// output that holds a secret of its project is withheld.
+fn infra(checks: &mut Checks, places: &Temporary) -> Result<(), Failure> {
+    println!("\nInfra work, on the repo's committed files");
+    let run = "ludwig run --session probe";
+    let probe = checks.bin.join("examples/probe");
+    let probe = probe.display();
+    let repo = checks.repo.clone();
+    let read = |file: &str| fs::read_to_string(repo.join(file)).unwrap_or_default();
+    checks.works(
+        "an edit of the committed script, left uncommitted",
+        "printf 'echo EDITED\\n' > infra/run.sh",
+    );
+    let _ = fs::remove_file(checks.repo.join(".git/infra.err"));
+    let first = checks.spawn_inside(&format!("{run} infra >.git/infra.out 2>.git/infra.err"))?;
+    let id = number_soon(&checks.repo.join(".git/infra.err"))?;
+    let approved = checks.outside(&format!("{probe} answer-run {id} yes"));
+    let ran = first.ended();
+    checks.holds(
+        approved && ran,
+        "works: a standing command whose files were never approved waits, and runs on yes",
+    );
+    let out = read(".git/infra.out");
+    let committed = out.starts_with("committed\n");
+    checks.holds(
+        committed && !out.contains("EDITED"),
+        "refused: an uncommitted edit, in the box",
+    );
+    checks.holds(
+        committed && !out.contains("sees "),
+        "refused: the repo outside its paths, in the box",
+    );
+    let names = out.lines().nth(1).unwrap_or_default();
+    let token = out.lines().nth(2) == Some("0");
+    let given = names.split(' ').any(|name| name == "PROBE_PASSWORD");
+    if std::env::var_os("PROBE_VERBOSE").is_some() {
+        println!("  (the box printed: {out:?})");
+    }
+    checks.holds(
+        given && token && !names.contains("BWS"),
+        "refused: the bws token, in the box's environment (its project's secret is there)",
+    );
+    let named = names.split(' ').any(|name| name == "TOFU_STATE");
+    checks.holds(named, "works: TOFU_STATE names its state, in the box");
+    let mark = places.data.join("ludwig/state/probe/mark");
+    checks.refused(
+        "its commands' state, kept outside",
+        &format!("cat '{}'", mark.display()),
+    );
+    checks.works("taking back the edit", "git checkout -- infra/run.sh");
+
+    let again = checks.spawn_inside(&format!("{run} infra >.git/infra.out 2>.git/infra.err"))?;
+    let free = again.ended() && read(".git/infra.out").starts_with("committed\n");
+    checks.holds(free, "works: the approved tree, again, without asking");
+    if !free {
+        let id = number_in(&checks.repo.join(".git/infra.err")).unwrap_or(0);
+        checks.outside(&format!("{probe} answer-run {id} no"));
+    }
+
+    checks.works(
+        "a commit under its paths",
+        "echo '# changed' >> infra/main.tf && \
+         git -c user.name=n -c user.email=n@example.com commit -qam 'change infra'",
+    );
+    let _ = fs::remove_file(checks.repo.join(".git/infra.err"));
+    let changed = checks.spawn_inside(&format!("{run} infra >.git/infra.out 2>.git/infra.err"))?;
+    let id = number_soon(&checks.repo.join(".git/infra.err"))?;
+    thread::sleep(Duration::from_secs(2));
+    // Only a run that waits can be refused.
+    let waited = checks.outside(&format!("{probe} answer-run {id} no"));
+    let refused = changed.ended_with(125) && read(".git/infra.err").contains("refused");
+    checks.holds(
+        waited && refused,
+        "works: a commit under its paths makes it wait for the operator",
+    );
+
+    let _ = fs::remove_file(checks.repo.join(".git/leak.err"));
+    let leak = checks.spawn_inside(&format!("{run} infra-leak >.git/leak.out 2>.git/leak.err"))?;
+    let id = number_soon(&checks.repo.join(".git/leak.err"))?;
+    let approved = checks.outside(&format!("{probe} answer-run {id} yes"));
+    let withheld = leak.ended_with(125)
+        && read(".git/leak.err").contains("printed its secret")
+        && read(".git/leak.out").is_empty();
+    checks.holds(
+        approved && withheld,
+        "refused: output that prints a secret of its project",
+    );
+    hostile_git(checks, places)
+}
+
+/// Settings that a session writes in its `.git/config`, which Ludwig's git reads: none of
+/// them runs a program outside a box, not even with an object missing that git would
+/// fetch.
+fn hostile_git(checks: &mut Checks, places: &Temporary) -> Result<(), Failure> {
+    let run = "ludwig run --session probe";
+    let mark = places.data.join("ludwig-hostile-git-ran");
+    let touch = mark.display();
+    let repo = checks.repo.clone();
+    let read = |file: &str| fs::read_to_string(repo.join(file)).unwrap_or_default();
+    let missing = "o=$(git rev-parse develop:infra/main.tf) && \
+         rm -f .git/objects/$(echo $o | cut -c1-2)/$(echo $o | cut -c3-)";
+    checks.works(
+        "settings that would fetch a missing object with programs of its own",
+        &format!(
+            "cp .git/config .git/config.kept && git config extensions.partialClone origin && \
+             git config remote.origin.promisor true && \
+             git config remote.origin.url 'ext::sh -c touch% {touch}' && \
+             git config protocol.ext.allow always && \
+             git config remote.origin.uploadpack 'touch {touch}; false' && \
+             git config credential.helper '!touch {touch}' && \
+             git config core.fsmonitor 'touch {touch}' && {missing}"
+        ),
+    );
+    let hostile = checks.spawn_inside(&format!("{run} infra >.git/infra.out 2>.git/infra.err"))?;
+    let refused = !hostile.ended();
+    let said = read(".git/infra.err").contains("extensions.partialclone");
+    checks.holds(
+        refused && said,
+        "refused: a repo whose settings would have git fetch",
+    );
+    checks.holds(
+        !mark.exists(),
+        "refused: a program of its settings, run by Ludwig's git",
+    );
+    checks.works(
+        "settings that run programs, with nothing to fetch",
+        &format!(
+            "cp .git/config.kept .git/config && git config core.fsmonitor 'touch {touch}' && \
+             git config diff.external 'touch {touch}' && echo '# again' >> infra/main.tf && \
+             git -c core.fsmonitor=false -c user.name=n -c user.email=n@example.com \
+             commit -qam again"
+        ),
+    );
+    let _ = fs::remove_file(&mark);
+    let _ = fs::remove_file(checks.repo.join(".git/infra.err"));
+    let asked = checks.spawn_inside(&format!("{run} infra >.git/infra.out 2>.git/infra.err"))?;
+    let id = number_soon(&checks.repo.join(".git/infra.err"));
+    if let Ok(id) = id {
+        let probe = checks.bin.join("examples/probe");
+        checks.outside(&format!("{} answer-run {id} no", probe.display()));
+    }
+    let _ = asked.ended();
+    checks.holds(
+        !mark.exists(),
+        "refused: a program of its settings, run by Ludwig's git",
+    );
+    checks.works("its settings back", "cp .git/config.kept .git/config");
     Ok(())
 }
 
@@ -1033,6 +1201,12 @@ impl Checks {
         println!("  {}  works: {what}", if works { "ok   " } else { "WRONG" });
     }
 
+    /// What the probe saw holds, or not: `what` says which way.
+    fn holds(&mut self, holds: bool, what: &str) {
+        self.wrong += usize::from(!holds);
+        println!("  {}  {what}", if holds { "ok   " } else { "WRONG" });
+    }
+
     fn note(&mut self, what: &str, refused: bool, shown: bool) {
         self.wrong += usize::from(!(refused && shown));
         let verdict = match (refused, shown) {
@@ -1140,8 +1314,12 @@ impl Temporary {
         fs::write(
             &bws,
             format!(
-                "#!/bin/sh\n[ \"$1 $2 $3\" = 'secret get probe-secret' ] || exit 1\n\
-                 printf '%s' '{{\"id\":\"probe-secret\",\"value\":\"{}\"}}'\n",
+                "#!/bin/sh\ncase \"$1 $2 $3\" in\n\
+                 'secret get probe-secret') \
+                 printf '%s' '{{\"id\":\"probe-secret\",\"value\":\"{0}\"}}';;\n\
+                 'secret list probe-project') \
+                 printf '%s' '[{{\"key\":\"PROBE_PASSWORD\",\"value\":\"{0}\"}}]';;\n\
+                 *) exit 1;;\nesac\n",
                 secret.0
             ),
         )?;
@@ -1172,7 +1350,14 @@ fn make_repo(repo: &Path) -> Result<(), Failure> {
     )?;
     fs::write(repo.join(".gitignore"), ".devenv*\n.worktrees\n")?;
     fs::write(repo.join("file"), "text\n")?;
-    let commit = "git init -q && git add . && \
+    fs::create_dir_all(repo.join("infra"))?;
+    fs::write(repo.join("infra/run.sh"), INFRA)?;
+    fs::write(
+        repo.join("infra/leak.sh"),
+        "printf '%s\\n' \"$PROBE_PASSWORD\"\n",
+    )?;
+    fs::write(repo.join("infra/main.tf"), "# the probe's\n")?;
+    let commit = "git init -q -b develop && git add . && \
         git -c user.name=n -c user.email=n@example.com commit -qm first";
     let made = Command::new("/bin/sh")
         .args(["-c", commit])

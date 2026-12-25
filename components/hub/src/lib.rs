@@ -52,7 +52,7 @@ use decks::{Sources, presence};
 use drafts::Keeper;
 pub use drafts::{Drafts, DraftsError, LARGEST_DRAFTS};
 use errands::Errands;
-pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunLine, RunState};
+pub use errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunCard, RunDiff, RunLine, RunState};
 pub use goal_tree::{
     FAILING_SHOWN, Freshness, GoalNode, Goals, LONGEST_TEXT, MOST_DEPTH, MOST_NODES, MOST_TEXT,
     Marked, NEXT_SHOWN, NextNode, Shown,

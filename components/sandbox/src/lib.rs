@@ -26,6 +26,7 @@ use program::{CallError, Missing, Program, call};
 use repos::{Private, PrivateError, Repo};
 use secrets::Secret;
 
+pub use bubble::{ERRAND_STATE, Work};
 use bubble::{Host, Keyed, Seen};
 use names::Names;
 pub use names::Unresolved;
@@ -148,6 +149,8 @@ pub enum SandboxError {
     Unseen(PathBuf),
     #[error("{} has a '=' in its name, which env would take for a variable", .0.display())]
     Equals(PathBuf),
+    #[error("{} has a ':' in its name, which a PATH can't have", .0.display())]
+    Colon(PathBuf),
 }
 
 /// The places of one repo, which nothing else uses.
@@ -340,39 +343,57 @@ fn network(tools: &Tools, filter: String) -> Result<Vec<OsString>, Missing> {
 pub struct Errand {
     line: Vec<OsString>,
     path: PathBuf,
+    /// Whether it keeps state, at [`ERRAND_STATE`].
+    state: bool,
 }
 
 impl Errand {
     /// For `program`, which must be in the store or `/usr`, where it is really. It runs by
     /// the first link on the way there that is in one of them, which a program that is more
-    /// than one, as coreutils is, needs to know which it is.
-    pub fn new(tools: &Tools, program: &Path) -> Result<Self, SandboxError> {
+    /// than one, as coreutils is, needs to know which it is. So do the `tools` that it runs,
+    /// whose directories are its `PATH`, after its own; and it works on `work`, if given.
+    pub fn new(
+        tools: &Tools,
+        program: &Path,
+        others: &[PathBuf],
+        work: Option<&Work>,
+    ) -> Result<Self, SandboxError> {
         if let Some(missing) = tools.missing_for_errand() {
             return Err(missing.into());
         }
-        let real = program.canonicalize()?;
-        let kept = program::unchanging(program);
-        for path in kept.iter().chain([&real]) {
-            if path.as_os_str().as_bytes().contains(&b'=') {
-                return Err(SandboxError::Equals(path.clone()));
+        let program = seen_by_errand(program)?;
+        let mut path: Vec<PathBuf> = Vec::new();
+        let others = others.iter().map(|other| seen_by_errand(other));
+        let others = others.collect::<Result<Vec<_>, _>>()?;
+        for kept in [&program].into_iter().chain(&others) {
+            let dir = kept
+                .parent()
+                .ok_or_else(|| SandboxError::Unseen(kept.clone()))?;
+            if !path.iter().any(|had| had == dir) {
+                path.push(dir.to_owned());
             }
         }
-        let seen = program::FIXED.iter().any(|dir| real.starts_with(dir));
-        let (true, Some(program)) = (seen, kept) else {
-            return Err(SandboxError::Unseen(real));
-        };
-        let dir = program.parent().ok_or(SandboxError::Unseen(real))?;
-        let path = dir.to_owned();
+        let path = std::env::join_paths(&path).map_err(|_| {
+            let joined = path
+                .iter()
+                .find(|dir| dir.as_os_str().as_bytes().contains(&b':'));
+            SandboxError::Colon(joined.cloned().unwrap_or_default())
+        })?;
         let host = host()?;
         let mut line = network(tools, host.addresses.filter(None))?;
-        line.extend(bubble::errand_arguments(&host));
+        line.extend(bubble::errand_arguments(&host, work));
         line.push(program.into());
-        Ok(Self { line, path })
+        Ok(Self {
+            line,
+            path: path.into(),
+            state: work.is_some_and(|work| work.state.is_some()),
+        })
     }
 
     /// The program with `args`, in its box. Its environment is empty but for `PATH`, which
-    /// is the program's own directory, `HOME` and `LANG`: what else it needs goes in with
-    /// [`Command::env`], never in an argument.
+    /// is the program's own directory, `HOME`, `LANG`, and `TOFU_STATE` where its state is,
+    /// if it keeps any: what else it needs goes in with [`Command::env`], never in an
+    /// argument.
     pub fn command(&self, args: &[String]) -> Command {
         let [first, rest @ ..] = &self.line[..] else {
             unreachable!("an errand has a box");
@@ -382,7 +403,51 @@ impl Errand {
         command.env("PATH", &self.path);
         command.env("HOME", bubble::ERRAND_HOME);
         command.env("LANG", "C.UTF-8");
+        if self.state {
+            command.env("TOFU_STATE", bubble::ERRAND_STATE);
+        }
         command
+    }
+}
+
+/// A box of its own that reads the repo's `.git` at [`bubble::GIT_DIR`], read-only, for
+/// git and the `programs` that it runs: the command line up to the first of them, where
+/// the `.git` is in it, and where each program is in it.
+pub fn git_box(tools: &Tools, programs: &[&Path], git_dir: &Path) -> Result<GitBox, SandboxError> {
+    let bwrap = tools.bwrap.path()?;
+    let programs = programs.iter().map(|program| seen_by_errand(program));
+    let mut line: Vec<OsString> = vec![bwrap.into()];
+    line.extend(bubble::git_arguments(&host()?, git_dir));
+    Ok(GitBox {
+        line,
+        git_dir: bubble::GIT_DIR.into(),
+        programs: programs.collect::<Result<_, _>>()?,
+    })
+}
+
+/// A command line that runs a program in git's box, where the repo's `.git` is in it, and
+/// where the programs are.
+#[derive(Debug, Clone)]
+pub struct GitBox {
+    pub line: Vec<OsString>,
+    pub git_dir: PathBuf,
+    pub programs: Vec<PathBuf>,
+}
+
+/// Where an errand runs `program` from: the first link on its way that can't change, if
+/// it leads into the store or `/usr`, where it is really.
+fn seen_by_errand(program: &Path) -> Result<PathBuf, SandboxError> {
+    let real = program.canonicalize()?;
+    let kept = program::unchanging(program);
+    for path in kept.iter().chain([&real]) {
+        if path.as_os_str().as_bytes().contains(&b'=') {
+            return Err(SandboxError::Equals(path.clone()));
+        }
+    }
+    let seen = program::FIXED.iter().any(|dir| real.starts_with(dir));
+    match (seen, kept) {
+        (true, Some(program)) if program.parent().is_some() => Ok(program),
+        _ => Err(SandboxError::Unseen(real)),
     }
 }
 
@@ -638,7 +703,7 @@ mod tests {
     #[test]
     fn an_errand_runs_only_what_its_box_can_see() {
         let tools = Tools::find(OsStr::new("/no/such/directory"));
-        let error = Errand::new(&tools, Path::new("/usr/bin/env")).unwrap_err();
+        let error = Errand::new(&tools, Path::new("/usr/bin/env"), &[], None).unwrap_err();
         assert_eq!(
             error.to_string(),
             "pasta is not on the PATH of the ludwig daemon"
@@ -654,18 +719,33 @@ mod tests {
         };
         let program = root.path().join("bin/gh");
         fs::write(&program, "").unwrap();
-        let error = Errand::new(&tools, &program).unwrap_err().to_string();
+        let error = Errand::new(&tools, &program, &[], None)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.ends_with("which is all that an errand sees"),
             "{error}"
         );
         let named = bin.join("a=b");
         fs::write(&named, "").unwrap();
-        let error = Errand::new(&tools, &named).unwrap_err().to_string();
+        let error = Errand::new(&tools, &named, &[], None)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("env would take for a variable"), "{error}");
         // Where it is really counts.
         symlink("/usr/bin/env", bin.join("linked")).unwrap();
-        let errand = Errand::new(&tools, &bin.join("linked")).unwrap();
+        let error = Errand::new(
+            &tools,
+            Path::new("/usr/bin/env"),
+            std::slice::from_ref(&program),
+            None,
+        );
+        let error = error.unwrap_err().to_string();
+        assert!(
+            error.ends_with("which is all that an errand sees"),
+            "a tool too: {error}"
+        );
+        let errand = Errand::new(&tools, &bin.join("linked"), &[], None).unwrap();
         let command = errand.command(&["-0".into()]);
         let args: Vec<_> = command.get_args().collect();
         // By the first link on the way there that can't change, which is in /usr.
@@ -679,5 +759,12 @@ mod tests {
             (OsStr::new("PATH"), Some(dir)),
         ];
         assert_eq!(envs, expected);
+
+        // The tools' directories follow the program's, each once.
+        let sh = Path::new("/usr/bin/sh");
+        let errand = Errand::new(&tools, &bin.join("linked"), &[sh.into(), sh.into()], None);
+        let command = errand.unwrap().command(&[]);
+        let path = command.get_envs().find(|(n, _)| *n == "PATH");
+        assert_eq!(path.unwrap().1, Some(OsStr::new("/usr/bin")));
     }
 }

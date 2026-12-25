@@ -20,9 +20,10 @@ use serde_json::Value;
 use command::{CommandEntry, Lookup, OnPath};
 
 pub use bytes::{BadBytes, Bytes};
+pub use checkouts::{Branch, RepoPath};
 pub use command::{
-    Arg, Argv, BadArgs, BadCommandName, BadEnvName, BadValue, Command, CommandName, EnvName,
-    SlotKind,
+    Arg, Argv, BadArgs, BadCommandName, BadEnvName, BadValue, Checkout, Command, CommandName,
+    EnvName, Injected, SlotKind,
 };
 pub use name::{NameError, repo_of};
 pub use private::{Private, PrivateError};
@@ -600,11 +601,11 @@ mod tests {
             ),
             (
                 r#""program": "gh", "env": "T""#.into(),
-                "entry 1: /x/one: missing field `secret`",
+                "entry 1: commands: c: give secret and env, or secrets with a project",
             ),
             (
                 r#""program": "gh", "secret": "s""#.into(),
-                "entry 1: /x/one: missing field `env`",
+                "entry 1: commands: c: give secret and env, or secrets with a project",
             ),
             (
                 r#""program": "gh", "secret": "a b", "env": "T""#.into(),

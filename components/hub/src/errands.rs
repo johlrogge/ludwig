@@ -34,6 +34,9 @@ pub struct Errands {
     outputs: BTreeMap<ErrandId, (Ran, DateTime<Utc>)>,
     /// Runs that ended without the end being recorded, and why it wasn't.
     lost: BTreeMap<ErrandId, String>,
+    /// What changed in the files of runs that wait for the operator, since the tree he
+    /// last approved.
+    diffs: BTreeMap<ErrandId, RunDiff>,
 }
 
 pub struct Errand {
@@ -43,6 +46,8 @@ pub struct Errand {
     /// The program first: what runs, exactly.
     pub argv: Vec<String>,
     pub standing: bool,
+    /// The git tree of the files that it runs on, if any.
+    pub tree: Option<String>,
     pub asked: DateTime<Utc>,
     answer: Option<bool>,
     ended: Option<RunOutcome>,
@@ -117,6 +122,7 @@ impl Errands {
                     name,
                     argv,
                     standing,
+                    tree,
                 },
                 Source::Started,
             ) => {
@@ -126,6 +132,7 @@ impl Errands {
                     name: name.clone(),
                     argv: argv.clone(),
                     standing: *standing,
+                    tree: tree.clone(),
                     asked: *fact.timestamp(),
                     answer: None,
                     ended: None,
@@ -159,6 +166,34 @@ impl Errands {
     pub fn stage(&self, id: ErrandId, now: DateTime<Utc>) -> Option<Stage<'_>> {
         let lost = self.lost.get(&id).map(String::as_str);
         self.runs.get(&id).map(|run| run.stage(lost, now))
+    }
+
+    /// The tree that the operator last said yes to a run of the repo's command on, if he
+    /// ever did.
+    pub fn last_approved(&self, repo: &RepoName, name: &str) -> Option<&str> {
+        let approved = self.runs.values().rev().find(|run| {
+            run.repo == *repo && run.name == name && run.answer == Some(true) && run.tree.is_some()
+        });
+        approved.and_then(|run| run.tree.as_deref())
+    }
+
+    /// What changed in the files of a run that waits for the operator: shown on its card.
+    pub fn show_diff(&mut self, id: ErrandId, diff: RunDiff) {
+        self.diffs.insert(id, diff);
+    }
+
+    /// What changed in the files of a run that runs on a checkout, as its card shows it;
+    /// `None` for a run that doesn't. One whose diff this daemon never worked out has
+    /// nothing to approve.
+    pub fn diff_of(&self, id: ErrandId) -> Option<RunDiff> {
+        let tree = self.runs.get(&id)?.tree.as_deref()?;
+        let shown = self.diffs.get(&id).cloned();
+        Some(shown.unwrap_or_else(|| RunDiff::missing(tree)))
+    }
+
+    /// A run that was never asked after all has no diff.
+    pub fn forget_diff(&mut self, id: ErrandId) {
+        self.diffs.remove(&id);
     }
 
     /// The run of the repo that waits for the operator or runs, if one does.
@@ -195,9 +230,17 @@ impl Errands {
 
     /// What was printed longer ago than [`KEEP_OUTPUT`] is dropped; so is what is from the
     /// future, printed before the clock was set back.
+    /// So is the diff of a run that no longer waits for the operator.
     pub fn age(&mut self, now: DateTime<Utc>) {
         let fresh = |at: DateTime<Utc>| at <= now && now - at < KEEP_OUTPUT;
         self.outputs.retain(|_, (_, at)| fresh(*at));
+        let waiting: Vec<ErrandId> = self
+            .diffs
+            .keys()
+            .filter(|id| matches!(self.stage(**id, now), Some(Stage::Waiting)))
+            .copied()
+            .collect();
+        self.diffs.retain(|id, _| waiting.contains(id));
     }
 
     /// The runs that wait for the operator, oldest first.
@@ -217,6 +260,7 @@ impl Errands {
             at: show_time(run.asked, zone),
             until: show_time(run.asked + ANSWER_WITHIN, zone),
             color: colors.get(&run.repo).copied(),
+            diff: self.diff_of(*id),
         };
         waiting.map(card).collect()
     }
@@ -253,9 +297,42 @@ pub struct RunCard {
     pub until: String,
     /// Its repo's; `None` for a repo that isn't listed.
     pub color: Option<Color>,
+    /// What changed in the files that it runs on, if it runs on a checkout.
+    pub diff: Option<RunDiff>,
 }
 
-/// A run of a repo's, on its deck.
+/// What changed in the files that a run works on, since the tree that the operator last
+/// approved for its command: git's diff, cut in size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RunDiff {
+    /// The tree that it runs on, shortened.
+    pub tree: String,
+    /// The tree that he approved, shortened; `None` if he never did, and the diff is all
+    /// of the files.
+    pub since: Option<String>,
+    pub text: String,
+    /// Whether there was more, which was cut.
+    pub truncated: bool,
+    /// What the operator should know beside the diff, if anything.
+    pub note: Option<String>,
+    /// Why he can't approve the tree, only refuse it: the diff can't be shown, or not
+    /// whole.
+    pub blocked: Option<String>,
+}
+
+impl RunDiff {
+    /// What a run's card shows when there is no diff for it: nothing to approve.
+    pub fn missing(tree: &str) -> Self {
+        Self {
+            tree: tree.chars().take(12).collect(),
+            since: None,
+            text: String::new(),
+            truncated: false,
+            note: None,
+            blocked: Some("Ludwig can't show what changed".into()),
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunLine {
     pub id: ErrandId,

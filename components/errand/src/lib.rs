@@ -6,17 +6,19 @@
 //! makes when they are dropped; that is best effort: the standard library keeps one of its
 //! own while it starts the command, and the command and the kernel have theirs.
 
+mod place;
 mod withhold;
 
 use std::collections::VecDeque;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::ExitStatusExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::time::Duration;
 
 use program::CallError;
+use repos::EnvName;
 use sandbox::{Errand, Tools};
 use secrets::Secret;
 use zeroize::Zeroizing;
@@ -54,37 +56,60 @@ pub enum ErrandError {
     NotRun(String),
 }
 
-/// Runs errands.
-pub trait Errands: Send + Sync {
-    /// Run `program` with `args`, and `secret` in the variable `var` of its environment,
-    /// for at most `limit`.
-    fn run(
-        &self,
-        program: &Path,
-        args: &[String],
-        var: &str,
-        secret: Secret,
-        limit: Duration,
-    ) -> Result<Ran, ErrandError>;
+/// One run of a command, as it is to run.
+#[derive(Debug)]
+pub struct Job {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The secrets, each in its variable.
+    pub env: Vec<(EnvName, Secret)>,
+    /// The other programs that it runs: their directories are its `PATH`, after its own's.
+    pub tools: Vec<PathBuf>,
+    /// What it works on, if anything.
+    pub work: Option<Work>,
+    pub limit: Duration,
 }
 
-/// Whether a variable and a secret can go in an environment at all. Which variables may
-/// take a secret is the list's rule: [`repos::EnvName`].
-fn check(var: &str, secret: &Secret) -> Result<(), ErrandError> {
-    let refuse = |why: &str| Err(ErrandError::NotRun(why.to_owned()));
-    if let Err(bad) = var.parse::<repos::EnvName>() {
-        return refuse(&bad.to_string());
+/// Files that Ludwig wrote for one run, which it sees read-only as its working directory;
+/// and where what lasts from one run to the next is kept, outside every sandbox, if
+/// anything does: writable in the box, where `$TOFU_STATE` says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Work {
+    pub dir: PathBuf,
+    pub state: Option<PathBuf>,
+}
+
+/// Runs errands.
+pub trait Errands: Send + Sync {
+    /// Run the job, for at most its limit.
+    fn run(&self, job: Job) -> Result<Ran, ErrandError>;
+}
+
+/// Whether the secrets can go in an environment at all: some, each once, none empty, and
+/// none with a NUL. Which variables may take a secret is the list's rule:
+/// [`repos::EnvName`].
+fn check(job: &Job) -> Result<(), ErrandError> {
+    let refuse = |why: String| Err(ErrandError::NotRun(why));
+    if job.env.is_empty() {
+        return refuse("the command has no secret".into());
     }
-    if secret.bytes().is_empty() {
-        return refuse("the secret is empty");
-    }
-    if secret.bytes().contains(&0) {
-        return refuse("the secret holds a NUL byte, which no environment can");
+    for (at, (var, secret)) in job.env.iter().enumerate() {
+        if job.env[..at].iter().any(|(had, _)| had == var) {
+            return refuse(format!("{var} is given twice"));
+        }
+        if secret.bytes().is_empty() {
+            return refuse(format!("the secret for {var} is empty"));
+        }
+        if secret.bytes().contains(&0) {
+            return refuse(format!(
+                "the secret for {var} holds a NUL byte, which no environment can"
+            ));
+        }
     }
     Ok(())
 }
 
-/// What the command printed, given only if it doesn't hold the secret. Either way it is
+/// What the command printed, given only if it holds none of the secrets. Either way it is
 /// wiped from memory unless it is given.
 /// What was cut, `beyond` holds the start of, so that a secret that the cut splits is
 /// found whole.
@@ -93,16 +118,18 @@ fn finish(
     mut output: Zeroizing<Vec<u8>>,
     truncated: bool,
     beyond: &[u8],
-    secret: &Secret,
+    secrets: &[(EnvName, Secret)],
 ) -> Result<Ran, ErrandError> {
-    let holds = match truncated {
+    let holds = |(_, secret): &(EnvName, Secret)| match truncated {
         false => Some(withhold::holds(&output, secret.bytes())),
         true => withhold::holds_cut(&output, beyond, MARGIN, secret.bytes()),
     };
-    match holds {
-        Some(true) => return Err(ErrandError::Withheld),
-        None => return Err(ErrandError::Unchecked),
-        Some(false) => {}
+    let holds: Vec<Option<bool>> = secrets.iter().map(holds).collect();
+    if holds.contains(&Some(true)) {
+        return Err(ErrandError::Withheld);
+    }
+    if holds.contains(&None) {
+        return Err(ErrandError::Unchecked);
     }
     let output = std::mem::take(&mut *output);
     Ok(Ran {
@@ -124,25 +151,30 @@ impl BoxedErrands {
 }
 
 impl Errands for BoxedErrands {
-    fn run(
-        &self,
-        program: &Path,
-        args: &[String],
-        var: &str,
-        secret: Secret,
-        limit: Duration,
-    ) -> Result<Ran, ErrandError> {
-        check(var, &secret)?;
-        let errand = Errand::new(&self.tools, program);
-        let errand = errand.map_err(|e| ErrandError::NotRun(e.to_string()))?;
-        let mut command = errand.command(args);
-        command.env(var, OsStr::from_bytes(secret.bytes()));
-        let ran = program::run(&mut command, limit);
+    fn run(&self, job: Job) -> Result<Ran, ErrandError> {
+        check(&job)?;
+        let not_run = |e: &dyn std::fmt::Display| ErrandError::NotRun(e.to_string());
+        let state = job.work.as_ref().and_then(|work| work.state.as_deref());
+        if let Some(kept) = state {
+            let failed = |e: std::io::Error| not_run(&format!("cannot keep its state: {e}"));
+            place::state(kept).map_err(failed)?;
+        }
+        let work = job.work.as_ref().map(|work| sandbox::Work {
+            dir: &work.dir,
+            state,
+        });
+        let errand = Errand::new(&self.tools, &job.program, &job.tools, work.as_ref());
+        let errand = errand.map_err(|e| not_run(&e))?;
+        let mut command = errand.command(&job.args);
+        for (var, secret) in &job.env {
+            command.env(var.as_str(), OsStr::from_bytes(secret.bytes()));
+        }
+        let ran = program::run(&mut command, job.limit);
         drop(command);
         let ran = match ran {
             Ok(ran) => ran,
             Err(CallError::TimedOut { .. }) => return Err(ErrandError::TimedOut),
-            Err(e) => return Err(ErrandError::NotRun(e.to_string())),
+            Err(e) => return Err(not_run(&e)),
         };
         let exit = ran.status.code();
         let exit = exit.or_else(|| ran.status.signal().map(|signal| 128 + signal));
@@ -152,20 +184,13 @@ impl Errands for BoxedErrands {
             ran.output,
             ran.truncated,
             beyond,
-            &secret,
+            &job.env,
         )
     }
 }
 
-/// What a [`MemoryErrands`] was asked.
-#[derive(Debug)]
-pub struct Asked {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-    pub var: String,
-    pub secret: Secret,
-    pub limit: Duration,
-}
+/// What a [`MemoryErrands`] was asked: the job.
+pub type Asked = Job;
 
 /// What a [`MemoryErrands`] lets the next command do: print this and exit so, or fail.
 pub type Scripted = Result<(i32, Vec<u8>), ErrandError>;
@@ -195,15 +220,8 @@ impl MemoryErrands {
 }
 
 impl Errands for MemoryErrands {
-    fn run(
-        &self,
-        program: &Path,
-        args: &[String],
-        var: &str,
-        secret: Secret,
-        limit: Duration,
-    ) -> Result<Ran, ErrandError> {
-        check(var, &secret)?;
+    fn run(&self, job: Job) -> Result<Ran, ErrandError> {
+        check(&job)?;
         let next = self
             .script
             .lock()
@@ -215,18 +233,12 @@ impl Errands for MemoryErrands {
             let kept = Zeroizing::new(output[..output.len().min(CAP)].to_vec());
             let beyond = output.get(CAP..).unwrap_or_default();
             let beyond = &beyond[..beyond.len().min(MARGIN)];
-            finish(exit, kept, output.len() > CAP, beyond, &secret)
+            finish(exit, kept, output.len() > CAP, beyond, &job.env)
         });
         self.asked
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .push(Asked {
-                program: program.to_owned(),
-                args: args.to_vec(),
-                var: var.to_owned(),
-                secret,
-                limit,
-            });
+            .push(job);
         ran
     }
 }
