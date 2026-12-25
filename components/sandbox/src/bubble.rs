@@ -276,6 +276,29 @@ pub fn errand_arguments(host: &Host, work: Option<&Work>) -> Vec<OsString> {
     args.0
 }
 
+/// Where a repo's `.git` is in the box that git reads it in.
+pub const GIT_DIR: &str = "/repo.git";
+
+/// Everything up to git, in a box of its own that reads a repo's `.git`: the store and
+/// the system's programs, the `.git` read-only, and nothing else. No network, no home, no
+/// runtime directory: a git that obeys settings that a session wrote runs nothing that
+/// reaches out of it.
+pub fn git_arguments(host: &Host, git_dir: &Path) -> Vec<OsString> {
+    let mut args = Args(Vec::new());
+    args.add(["--unshare-all", "--die-with-parent", "--new-session"]);
+    args.add(["--cap-drop", "ALL"]);
+    for dir in program::FIXED {
+        args.bind(Access::Read, dir, dir);
+    }
+    for (link, to) in &host.links {
+        args.add([OsString::from("--symlink"), to.into(), link.into()]);
+    }
+    args.add(["--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]);
+    args.bind(Access::Read, git_dir, GIT_DIR);
+    args.add(["--chdir", "/", "--"]);
+    args.0
+}
+
 struct Args(Vec<OsString>);
 
 impl Args {
@@ -500,6 +523,34 @@ mod tests {
             assert!(told.contains(part), "{part}");
         }
         assert!(!seen(&[]).told().contains("also read"));
+    }
+
+    #[test]
+    fn git_reads_a_repo_in_a_box_without_a_network_or_a_home() {
+        let host = Host {
+            uid: 7,
+            gid: 8,
+            user: "n".into(),
+            links: vec![],
+            addresses: Addresses::default(),
+        };
+        let args: Vec<String> = git_arguments(&host, Path::new("/projects/mdma/.git"))
+            .into_iter()
+            .map(|a| a.into_string().unwrap())
+            .collect();
+        assert_eq!(
+            mounted(&args),
+            [
+                ("--ro-bind", "/nix/store", "/nix/store"),
+                ("--ro-bind", "/usr", "/usr"),
+                ("--ro-bind", "/projects/mdma/.git", "/repo.git"),
+            ]
+        );
+        assert!(
+            args.iter().any(|a| a == "--unshare-all"),
+            "no network either"
+        );
+        assert_eq!(args.last().unwrap(), "--");
     }
 
     #[test]

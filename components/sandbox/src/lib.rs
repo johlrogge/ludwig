@@ -403,6 +403,27 @@ impl Errand {
     }
 }
 
+/// git, in a box of its own that reads the repo's `.git` at [`bubble::GIT_DIR`], read-only:
+/// the command line up to git's own arguments, and where the `.git` is in it.
+pub fn git_box(tools: &Tools, git: &Path, git_dir: &Path) -> Result<GitBox, SandboxError> {
+    let bwrap = tools.bwrap.path()?;
+    let git = seen_by_errand(git)?;
+    let mut line: Vec<OsString> = vec![bwrap.into()];
+    line.extend(bubble::git_arguments(&host()?, git_dir));
+    line.push(git.into());
+    Ok(GitBox {
+        line,
+        git_dir: bubble::GIT_DIR.into(),
+    })
+}
+
+/// A command line that runs git in a box, and where the repo's `.git` is in it.
+#[derive(Debug, Clone)]
+pub struct GitBox {
+    pub line: Vec<OsString>,
+    pub git_dir: PathBuf,
+}
+
 /// Where an errand runs `program` from: the first link on its way that can't change, if
 /// it leads into the store or `/usr`, where it is really.
 fn seen_by_errand(program: &Path) -> Result<PathBuf, SandboxError> {

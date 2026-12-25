@@ -15,6 +15,7 @@ use hicli::{Arg, command};
 use hub::{Hub, HubError};
 use ipc::{Call, Command, Listed, ListedArg, Reply, Request, Responder, RunNow, Sent, Server};
 use issue::DirFiles;
+use program::Program;
 use repos::{NameError, Private};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
 use sandbox::{Sandboxes, Tools};
@@ -105,7 +106,8 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let hub = hub.with_errands(errands, secrets(ctx, &path)?, hub::on_a_thread);
     // The files that they run on come from the repo's .git, never its working tree, and
     // what they keep from one run to the next is in Ludwig's data, which no session sees.
-    let hub = hub.with_checkouts(GitCheckouts::find(&path), data_dir.join("state"));
+    let checkouts = checkouts(&path, data_dir.join("trees"));
+    let hub = hub.with_checkouts(checkouts, data_dir.join("state"));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -224,6 +226,22 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
     }
     let runner = Runner::new(repos, units).joined_with(ludwig);
     Ok((runner, problems))
+}
+
+/// The files that errands run on, read by a git in a box of its own, and kept in `store`.
+fn checkouts(path: &OsStr, store: std::path::PathBuf) -> GitCheckouts {
+    let tools = Tools::find(path);
+    let git = Program::find("git", path);
+    let found = git.clone();
+    let boxer: checkouts::Boxer = Box::new(move |git_dir| {
+        let program = found.path().map_err(|e| e.to_string())?;
+        let boxed = sandbox::git_box(&tools, program, git_dir).map_err(|e| e.to_string())?;
+        Ok(checkouts::Boxed {
+            line: boxed.line,
+            git_dir: boxed.git_dir,
+        })
+    });
+    GitCheckouts::new(git, boxer, store)
 }
 
 /// Where the repos' secrets come from: each repo's token is read by the daemon alone, and

@@ -19,6 +19,7 @@ hub.workspace = true
 ipc.workspace = true
 goals.workspace = true
 issue.workspace = true
+program.workspace = true
 repos.workspace = true
 rustix = { workspace = true, features = ["system"] }
 runner.workspace = true

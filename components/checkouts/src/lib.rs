@@ -16,7 +16,7 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
-pub use git::GitCheckouts;
+pub use git::{Boxed, Boxer, GitCheckouts};
 pub use memory::MemoryCheckouts;
 
 /// The most of a diff that the operator is shown.
@@ -221,6 +221,9 @@ pub enum CheckoutError {
     Git(String),
     #[error("cannot write the export: {0}")]
     Write(String),
+    /// Ludwig no longer keeps its files.
+    #[error("Ludwig no longer has the files of tree {}", .0.short())]
+    Gone(TreeId),
 }
 
 /// Files written for one errand: gone when this is dropped.
@@ -240,7 +243,8 @@ impl Export {
 /// The trees of a repo's branches, and their files.
 pub trait Checkouts: Send + Sync {
     /// The tree of `paths` as the tip of `branch` has them, each where it is in the repo,
-    /// and nothing else. Each path must be there.
+    /// and nothing else; its files are kept from then on, where no session sees them. Each
+    /// path must be there, and every file in them text.
     fn tree(
         &self,
         repo: &Path,
@@ -248,7 +252,7 @@ pub trait Checkouts: Send + Sync {
         paths: &[RepoPath],
     ) -> Result<TreeId, CheckoutError>;
 
-    /// The files of `tree`, written out for an errand.
+    /// The files of `tree`, as they were kept, written out for an errand.
     fn export(&self, repo: &Path, tree: &TreeId) -> Result<Export, CheckoutError>;
 
     /// What changed from `from` to `to`, or what `to` has if there is no `from`.

@@ -28,6 +28,14 @@ impl MemoryCheckouts {
         self
     }
 
+    /// Lose the kept files of `tree`, as a daemon whose data was deleted would.
+    pub fn forget(&self, tree: &TreeId) {
+        self.trees
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(tree);
+    }
+
     /// What was exported, in order, and where: what an errand would see.
     pub fn exported(&self) -> Vec<(PathBuf, BTreeMap<String, String>)> {
         self.exported
@@ -64,6 +72,12 @@ impl Checkouts for MemoryCheckouts {
             .filter(|(file, _)| paths.iter().any(|path| under(path, file)))
             .map(|(file, text)| (file.clone(), text.clone()))
             .collect();
+        if let Some(file) = kept.iter().find(|(_, text)| text.contains('\0')) {
+            return Err(CheckoutError::Refused(format!(
+                "{}: not text, so the operator couldn't read what runs",
+                file.0
+            )));
+        }
         let mut hash = Sha256::new();
         for (file, text) in &kept {
             hash.update(format!("{}:{file}{}:{text}", file.len(), text.len()));
@@ -117,7 +131,7 @@ impl MemoryCheckouts {
     fn files(&self, tree: &TreeId) -> Result<Files, CheckoutError> {
         let trees = self.trees.lock().unwrap_or_else(|e| e.into_inner());
         let files = trees.get(tree).cloned();
-        files.ok_or_else(|| CheckoutError::Git(format!("there is no tree {tree}")))
+        files.ok_or_else(|| CheckoutError::Gone(tree.clone()))
     }
 }
 

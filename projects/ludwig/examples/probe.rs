@@ -633,6 +633,66 @@ fn infra(checks: &mut Checks, places: &Temporary) -> Result<(), Failure> {
         approved && withheld,
         "refused: output that prints a secret of its project",
     );
+    hostile_git(checks, places)
+}
+
+/// Settings that a session writes in its `.git/config`, which Ludwig's git reads: none of
+/// them runs a program outside a box, not even with an object missing that git would
+/// fetch.
+fn hostile_git(checks: &mut Checks, places: &Temporary) -> Result<(), Failure> {
+    let run = "ludwig run --session probe";
+    let mark = places.data.join("ludwig-hostile-git-ran");
+    let touch = mark.display();
+    let repo = checks.repo.clone();
+    let read = |file: &str| fs::read_to_string(repo.join(file)).unwrap_or_default();
+    let missing = "o=$(git rev-parse develop:infra/main.tf) && \
+         rm -f .git/objects/$(echo $o | cut -c1-2)/$(echo $o | cut -c3-)";
+    checks.works(
+        "settings that would fetch a missing object with programs of its own",
+        &format!(
+            "cp .git/config .git/config.kept && git config extensions.partialClone origin && \
+             git config remote.origin.promisor true && \
+             git config remote.origin.url 'ext::sh -c touch% {touch}' && \
+             git config protocol.ext.allow always && \
+             git config remote.origin.uploadpack 'touch {touch}; false' && \
+             git config credential.helper '!touch {touch}' && \
+             git config core.fsmonitor 'touch {touch}' && {missing}"
+        ),
+    );
+    let hostile = checks.spawn_inside(&format!("{run} infra >.git/infra.out 2>.git/infra.err"))?;
+    let refused = !hostile.ended();
+    let said = read(".git/infra.err").contains("extensions.partialclone");
+    checks.holds(
+        refused && said,
+        "refused: a repo whose settings would have git fetch",
+    );
+    checks.holds(
+        !mark.exists(),
+        "refused: a program of its settings, run by Ludwig's git",
+    );
+    checks.works(
+        "settings that run programs, with nothing to fetch",
+        &format!(
+            "cp .git/config.kept .git/config && git config core.fsmonitor 'touch {touch}' && \
+             git config diff.external 'touch {touch}' && echo '# again' >> infra/main.tf && \
+             git -c core.fsmonitor=false -c user.name=n -c user.email=n@example.com \
+             commit -qam again"
+        ),
+    );
+    let _ = fs::remove_file(&mark);
+    let _ = fs::remove_file(checks.repo.join(".git/infra.err"));
+    let asked = checks.spawn_inside(&format!("{run} infra >.git/infra.out 2>.git/infra.err"))?;
+    let id = number_soon(&checks.repo.join(".git/infra.err"));
+    if let Ok(id) = id {
+        let probe = checks.bin.join("examples/probe");
+        checks.outside(&format!("{} answer-run {id} no", probe.display()));
+    }
+    let _ = asked.ended();
+    checks.holds(
+        !mark.exists(),
+        "refused: a program of its settings, run by Ludwig's git",
+    );
+    checks.works("its settings back", "cp .git/config.kept .git/config");
     Ok(())
 }
 
