@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # Sessions leave dbus-daemons behind
