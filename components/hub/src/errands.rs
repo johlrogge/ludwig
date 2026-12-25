@@ -182,6 +182,15 @@ impl Errands {
         self.diffs.insert(id, diff);
     }
 
+    /// What changed in the files of a run that runs on a checkout, as its card shows it;
+    /// `None` for a run that doesn't. One whose diff this daemon never worked out has
+    /// nothing to approve.
+    pub fn diff_of(&self, id: ErrandId) -> Option<RunDiff> {
+        let tree = self.runs.get(&id)?.tree.as_deref()?;
+        let shown = self.diffs.get(&id).cloned();
+        Some(shown.unwrap_or_else(|| RunDiff::missing(tree)))
+    }
+
     /// A run that was never asked after all has no diff.
     pub fn forget_diff(&mut self, id: ErrandId) {
         self.diffs.remove(&id);
@@ -251,7 +260,7 @@ impl Errands {
             at: show_time(run.asked, zone),
             until: show_time(run.asked + ANSWER_WITHIN, zone),
             color: colors.get(&run.repo).copied(),
-            diff: self.diffs.get(id).cloned(),
+            diff: self.diff_of(*id),
         };
         waiting.map(card).collect()
     }
@@ -304,8 +313,25 @@ pub struct RunDiff {
     pub text: String,
     /// Whether there was more, which was cut.
     pub truncated: bool,
-    /// Why Ludwig can't tell what changed, if it can't.
-    pub unknown: Option<String>,
+    /// What the operator should know beside the diff, if anything.
+    pub note: Option<String>,
+    /// Why he can't approve the tree, only refuse it: the diff can't be shown, or not
+    /// whole.
+    pub blocked: Option<String>,
+}
+
+impl RunDiff {
+    /// What a run's card shows when there is no diff for it: nothing to approve.
+    pub fn missing(tree: &str) -> Self {
+        Self {
+            tree: tree.chars().take(12).collect(),
+            since: None,
+            text: String::new(),
+            truncated: false,
+            note: None,
+            blocked: Some("Ludwig can't show what changed".into()),
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RunLine {

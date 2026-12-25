@@ -961,3 +961,57 @@ fn files_that_cant_be_taken_refuse_the_run_before_it_is_asked() {
     );
     assert_eq!(fixture.facts(), [], "nothing was asked");
 }
+
+#[test]
+fn a_run_on_files_that_waited_over_a_restart_is_never_approved() {
+    let fixture = Fixture::new(vec![]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let waiting = fixture.run("plan", &[]).unwrap();
+    let fixture = fixture.restart();
+    assert_eq!(fixture.view().runs, [], "no card without its diff");
+    let error = fixture
+        .hub
+        .answer_run(waiting, true)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(error, "run 1 doesn't wait for an answer");
+    assert_eq!(fixture.errands.asked().len(), 0);
+}
+
+#[test]
+fn a_diff_too_long_to_read_whole_is_never_approved() {
+    let fixture = Fixture::new(vec![]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", &"a\n".repeat(40_000));
+    let run = fixture.run("plan", &[]).unwrap();
+    let diff = fixture.view().runs[0].diff.clone().unwrap();
+    assert!(diff.truncated);
+    assert!(diff.blocked.unwrap().contains("too long"));
+    let error = fixture.hub.answer_run(run, true).unwrap_err().to_string();
+    assert!(error.contains("can't be approved, only refused"), "{error}");
+    assert_eq!(fixture.errands.asked().len(), 0);
+}
+
+#[test]
+fn when_the_approved_files_are_gone_he_reads_all_of_them_again() {
+    let fixture = Fixture::new(vec![Ok((0, vec![]))]);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let first = fixture.run("plan", &[]).unwrap();
+    fixture.hub.answer_run(first, true).unwrap();
+    fixture.work();
+    let approved: checkouts::TreeId = fixture.trees()[0].clone().unwrap().parse().unwrap();
+    fixture.branches.0.forget(&approved);
+    fixture.commit("justfile", "plan:\napply:\n");
+    fixture.run("plan", &[]).unwrap();
+    let diff = fixture.view().runs[0].diff.clone().unwrap();
+    assert_eq!(diff.since, None);
+    assert!(diff.text.contains("+plan:\n+apply:\n"), "{}", diff.text);
+    assert!(
+        diff.note
+            .unwrap()
+            .starts_with("Ludwig no longer has the files of tree")
+    );
+    assert_eq!(diff.blocked, None);
+}

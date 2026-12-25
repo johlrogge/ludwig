@@ -51,6 +51,8 @@ pub enum RunError {
     Expired(ErrandId),
     #[error("run {0} doesn't wait for an answer")]
     NotWaiting(ErrandId),
+    #[error("run {id} can't be approved, only refused: {why}")]
+    Unreviewable { id: ErrandId, why: String },
     #[error("{name} runs on files of {repo}'s that Ludwig can't take: {why}")]
     Checkout {
         repo: RepoName,
@@ -243,23 +245,48 @@ impl Hub {
         tree.map(Some).map_err(|e| failed(e.to_string()))
     }
 
-    /// What changed from the tree that the operator last approved, if any, to `tree`.
+    /// What changed from the tree that the operator last approved, if any, to `tree`. If
+    /// Ludwig no longer has the files of that tree, all of `tree`, and it says so.
     fn diff(&self, repo: &RepoName, last: Option<&str>, tree: &TreeId) -> RunDiff {
         let since = last.and_then(|last| last.parse::<TreeId>().ok());
-        let diff = match self.dir(repo) {
-            Some(dir) => self.0.doers.checkouts.diff(dir, since.as_ref(), tree),
+        let checkouts = &self.0.doers.checkouts;
+        let diff = |since: Option<&TreeId>| match self.dir(repo) {
+            Some(dir) => checkouts.diff(dir, since, tree),
             None => Err(CheckoutError::Git("the repo is not listed".into())),
         };
-        let (text, truncated, unknown) = match diff {
+        let (diff, since, note) = match (diff(since.as_ref()), &since) {
+            (Err(CheckoutError::Gone(gone)), Some(_)) => {
+                let note = format!(
+                    "Ludwig no longer has the files of tree {}, which you approved last, so \
+                     this is all of it",
+                    gone.short()
+                );
+                (diff(None), None, Some(note))
+            }
+            (diff, since) => (diff, since.clone(), None),
+        };
+        let (text, truncated, blocked) = match diff {
+            Ok(Diff {
+                text,
+                truncated: true,
+            }) => {
+                let why = "the diff is too long to read here whole: list fewer paths";
+                (text, true, Some(why.to_owned()))
+            }
             Ok(Diff { text, truncated }) => (text, truncated, None),
-            Err(e) => (String::new(), false, Some(e.to_string())),
+            Err(e) => (
+                String::new(),
+                false,
+                Some(format!("Ludwig can't show what changed: {e}")),
+            ),
         };
         RunDiff {
             tree: tree.short().to_owned(),
             since: since.as_ref().map(|since| since.short().to_owned()),
             text,
             truncated,
-            unknown,
+            note,
+            blocked,
         }
     }
 
@@ -280,6 +307,11 @@ impl Hub {
                 Some(Stage::Waiting) => {}
                 Some(Stage::Expired) => return Err(RunError::Expired(id).into()),
                 _ => return Err(RunError::NotWaiting(id).into()),
+            }
+            // He approves only what he could read whole.
+            let blocked = owner.errands.diff_of(id).and_then(|diff| diff.blocked);
+            if let (true, Some(why)) = (run, blocked) {
+                return Err(RunError::Unreviewable { id, why }.into());
             }
             let fact = owner.bus.run_answered(&session, id, run, now);
             owner.record(vec![fact])?;

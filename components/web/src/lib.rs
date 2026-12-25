@@ -669,7 +669,8 @@ fn status_of(error: &HubError) -> StatusCode {
             RunError::Going { .. }
             | RunError::NotWaiting(_)
             | RunError::Expired(_)
-            | RunError::Checkout { .. } => StatusCode::CONFLICT,
+            | RunError::Checkout { .. }
+            | RunError::Unreviewable { .. } => StatusCode::CONFLICT,
         },
     }
 }

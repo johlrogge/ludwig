@@ -149,8 +149,10 @@ export interface RunDiff {
   readonly text: string;
   /** Whether the diff was longer, and cut. */
   readonly truncated: boolean;
-  /** Why Ludwig can't tell what changed, if it can't. */
-  readonly unknown: string | null;
+  /** What he should know beside the diff, if anything. */
+  readonly note: string | null;
+  /** Why he can't approve the tree, only refuse it: the diff can't be shown, or whole. */
+  readonly blocked: string | null;
 }
 
 /** A run of a command with a secret, on its repo's deck. Never its output or secret. */

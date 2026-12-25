@@ -743,7 +743,9 @@ function runCard(state: State, run: RunCard): View<Action> {
       class: yes ? "run-it" : "refuse",
       type: "button",
       "aria-describedby": about,
-      disabled: answerRequest(state, id, yes) === null,
+      // He approves only a tree whose change he could read whole; he can always refuse.
+      disabled: answerRequest(state, id, yes) === null ||
+        (yes && diff !== null && diff.blocked !== null),
       on: { click: { type: "answerRun", id, run: yes } },
     }, progressOr(label, attempt));
   };
@@ -800,31 +802,35 @@ function runCard(state: State, run: RunCard): View<Action> {
  * it was taken out or put in.
  */
 function changed(
-  { tree, since, text, truncated, unknown }: RunDiff,
+  { tree, since, text, truncated, note, blocked }: RunDiff,
 ): View<Action> {
   const about = since === null
     ? `It runs on tree ${tree} of the repo's files, which you never approved for it. All of it:`
     : `It runs on tree ${tree} of the repo's files. What changed since ${since}, the last you approved for it:`;
-  const shown = unknown !== null
-    ? h("p", { class: "unknown" }, `Ludwig can't tell what changed: ${unknown}`)
-    : text === ""
-    ? h("p", { class: "unchanged" }, "Nothing changed.")
-    : h(
+  const shown = text !== ""
+    ? h(
       "pre",
       { class: "diff" },
       text.split("\n").slice(0, text.endsWith("\n") ? -1 : undefined).map((
         line,
         n,
       ) => h("span", { key: n, class: diffLine(line) }, `${line}\n`)),
-    );
+    )
+    : blocked === null
+    ? h("p", { class: "unchanged" }, "Nothing changed.")
+    : null;
   return h(
     "div",
     { class: "files" },
     h("p", { class: "tree" }, about),
+    note === null ? null : h("p", { class: "note" }, `${note}.`),
     shown,
     truncated
       ? h("p", { class: "cut" }, "The diff is longer; it is cut here.")
       : null,
+    blocked === null
+      ? null
+      : h("p", { class: "blocked" }, `${blocked}. You can only refuse it.`),
   );
 }
 

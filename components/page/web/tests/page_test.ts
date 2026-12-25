@@ -79,6 +79,10 @@ const button = (node: FakeElement, label: string) => {
   assert.ok(found, `no button "${label}" in: ${node.text}`);
   return found;
 };
+const runButton = (card: FakeElement) =>
+  card.all("button").find((b) => b.text === "Run")!;
+const refuseButton = (card: FakeElement) =>
+  card.all("button").find((b) => b.text === "Refuse")!;
 const isDisabled = (node: FakeElement) =>
   node.getAttribute("disabled") !== null;
 
@@ -2029,8 +2033,9 @@ Deno.test("a run on a branch's files shows what changed since the tree he approv
     tree: "aaaaaaaaaaaa",
     since: "bbbbbbbbbbbb",
     text,
-    truncated: true,
-    unknown: null,
+    truncated: false,
+    note: null,
+    blocked: null,
   };
   const run = { ...sample.runs[0]!, diff };
   const { root } = open(arrived({ ...sample, runs: [run] }));
@@ -2047,7 +2052,7 @@ Deno.test("a run on a branch's files shows what changed since the tree he approv
     ["meta", "meta", "hunk", "removed", "added"],
   );
   assert.deepEqual(card!.all("b"), [], "no markup of the repo's");
-  assert.ok(card!.text.includes("The diff is longer; it is cut here."));
+  assert.ok(!isDisabled(runButton(card!)), "he read it whole");
 
   const never = { ...diff, since: null, text: "+plan:\n", truncated: false };
   const first = open(arrived({ ...sample, runs: [{ ...run, diff: never }] }));
@@ -2058,11 +2063,12 @@ Deno.test("a run on a branch's files shows what changed since the tree he approv
   );
   assert.ok(!shown.includes("cut here"));
   for (
-    const [other, says] of [
-      [{ ...diff, text: "", truncated: false }, "Nothing changed."],
+    const [other, says, approvable] of [
+      [{ ...diff, text: "" }, "Nothing changed.", true],
       [
-        { ...diff, text: "", unknown: "git failed" },
-        "Ludwig can't tell what changed: git failed",
+        { ...diff, text: "", blocked: "Ludwig can't show what changed" },
+        "Ludwig can't show what changed. You can only refuse it.",
+        false,
       ],
     ] as const
   ) {
@@ -2072,7 +2078,26 @@ Deno.test("a run on a branch's files shows what changed since the tree he approv
     const card = runCards(root)[0]!;
     assert.ok(card.text.includes(says), card.text);
     assert.deepEqual(card.all("pre"), []);
+    assert.equal(!isDisabled(runButton(card)), approvable, card.text);
+    assert.ok(!isDisabled(refuseButton(card)), "he can always refuse");
   }
+
+  const cut = {
+    ...diff,
+    truncated: true,
+    blocked: "the diff is too long to read here whole: list fewer paths",
+  };
+  const long = open(arrived({ ...sample, runs: [{ ...run, diff: cut }] }));
+  const card2 = runCards(long.root)[0]!;
+  assert.ok(card2.text.includes("The diff is longer; it is cut here."));
+  assert.ok(card2.text.includes("too long to read here whole"), card2.text);
+  assert.ok(isDisabled(runButton(card2)), "a cut diff is never approved");
+
+  const gone = { ...diff, since: null, note: "Ludwig no longer has tree b" };
+  const all = open(arrived({ ...sample, runs: [{ ...run, diff: gone }] }));
+  assert.ok(
+    runCards(all.root)[0]!.text.includes("Ludwig no longer has tree b."),
+  );
 });
 
 Deno.test("a run is answered once, Run or Refuse, and a refusal says why", () => {
