@@ -43,3 +43,17 @@ Done when MDMA deploys to stage2 from its sandbox, the session can't read the ke
 Joakim, question 163: MDMA has local SSH keys; presemble has cloud tokens and other SSH keys; different organizations, or one with different access rights?
 
 In Secrets Manager the project is the boundary of access: a machine account gets read access to the projects named for it and sees nothing else in the organization. So one organization, with a project and a machine account per repo, separates repos as well as organizations would, without a second plan and bill. A repo's project holds all its kinds of secret, keys and cloud tokens alike; `repos.json` says how Ludwig uses each (an SSH key goes into the agent; a cloud token, later, into one command or a call Ludwig makes for the session). A secret that two repos need lives in a shared project that both machine accounts may read. A separate organization is worth it only where someone else owns the secrets, such as a client's.
+
+## Infra work runs as errands
+
+Joakim, answer 940: "I won't run tofu every deploy and every debug… have ludwig study bws, I think it needs to be used as intended". Slice 1 OK'd in question 944; built in #51.
+
+Decided: infra work runs as errands, never in the session. An errand may run the repo's own code only from a commit's tree of listed paths, never the working tree. A standing errand runs freely only while that tree equals the last tree the operator approved for it; any change waits for his yes, with the diff. Secrets come from a bws project per environment and are injected by key name, as `bws run` does. The token stays in the daemon. Tofu state lives in Ludwig's data dir, outside every sandbox.
+
+Ruled out: bws tokens in sandboxes (the sandbox reaches the internet; the token opens its whole project).
+
+How it holds, as built:
+
+- The session can write its repo's `.git`, so Ludwig trusts nothing there. It reads it with git's plumbing alone, with the operator's and the system's settings left out, and with the repo's that run programs, replace objects or read another repo's (`core.fsmonitor`, hooks, `diff.external`, attributes, `refs/replace`) overridden; `.git/commondir` and `objects/info/alternates` are refused. Every file of a tree must hash to its id and the listing must make the tree again, so a changed object is refused, and the diff on the page is made from those checked files, outside the repo.
+- The tree is in the run's fact (`RunAsked.tree`); the last approved tree of a command is the tree of its latest run that the operator said yes to. What runs is that tree, written out for the run and gone after it, never the branch's tip at the time it runs.
+- A project's secrets are many, and short ones, such as a user name, would withhold most output: the project should hold only secrets.

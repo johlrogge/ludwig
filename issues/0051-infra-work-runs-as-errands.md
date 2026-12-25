@@ -1,5 +1,5 @@
 ---
-status: doing
+status: done
 needs: [41]
 ---
 
@@ -21,3 +21,5 @@ A `commands` entry in `repos.json` (#41) gets optional fields, parsed in `repos:
 Ruled out: tokens in sandboxes; mounts of the working tree; ssh and binary files in errands (slice 2); a devops repo (#52).
 
 Done when presemble's `infra-plan` runs from its session on the tree Joakim approved, an `infra-apply` waits for him each time, and `just probe-sandbox` shows that the session can't read the state, that the box has no token, that uncommitted edits and unlisted paths never reach the box, that a commit under the listed paths makes a standing command wait, and that output that prints a project secret is withheld.
+
+Built 2026-12-25, with `just probe-sandbox` holding. One change to the design: the state is kept by its path, `~/.local/share/ludwig/state/<repo>/<state>`, not by the command's name, so that a plan sees what an apply left. Ludwig checks every object it reads from `.git` against its id, and makes the diff from those checked files, since a session can write `.git`. Its first use waits for Joakim to list presemble's commands and project in `repos.json` (`templates/README.md`).
