@@ -64,14 +64,35 @@ const ENV: [(&str, &str); 9] = [
     ("GIT_PROTOCOL_FROM_USER", "0"),
 ];
 
-/// git in a box: the command line up to git's own arguments, for a repo's `.git`.
+/// git in a box: the command line up to git's own arguments, for a repo's `.git`. That is
+/// the daemon's own descriptor of it, `/proc/<pid>/fd/<n>`, which leads to the directory
+/// that was opened and checked, never to whatever has its name by then.
 pub type Boxer = Box<dyn Fn(&Path) -> Result<Boxed, String> + Send + Sync>;
 
-/// A command line that runs git in a box, and where the repo's `.git` is in it.
+/// A repo's `.git`, open while git reads it.
+struct Opened {
+    dir: PathBuf,
+    /// Its device and inode, as `stat -c %d:%i` prints them.
+    identity: String,
+    _fd: std::os::fd::OwnedFd,
+}
+
+/// A command line that runs a program in git's box (empty: no box), where the repo's
+/// `.git` is in it, and where git, a shell and `stat` are.
 pub struct Boxed {
     pub line: Vec<OsString>,
     pub git_dir: PathBuf,
+    pub git: PathBuf,
+    pub sh: PathBuf,
+    pub stat: PathBuf,
 }
+
+/// Runs git only if the `.git` in its box is the directory that Ludwig opened and checked:
+/// a box's mounts don't change, so a link put in place of `.git` meanwhile gets nothing
+/// read.
+const GUARD: &str = r#"[ "$("$1" -L -c %d:%i -- "$2")" = "$3" ] || {
+    echo "$2 is not the .git that Ludwig checked" >&2; exit 125; }
+shift 3; exec "$@""#;
 
 pub struct GitCheckouts {
     /// For diffs of Ludwig's own copies, which no repo has a say in.
@@ -89,40 +110,63 @@ impl GitCheckouts {
     /// git as it is, outside any box: for tests of repos that they made themselves.
     #[cfg(test)]
     fn unboxed(store: PathBuf) -> Self {
-        let git = Program::find("git", &std::env::var_os("PATH").unwrap_or_default());
-        let path = git.path().unwrap().to_owned();
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let git = Program::find("git", &path);
+        let found = |name| Program::find(name, &path).path().unwrap().to_owned();
+        let (sh, stat, path) = (found("sh"), found("stat"), git.path().unwrap().to_owned());
         let boxer: Boxer = Box::new(move |git_dir| {
             Ok(Boxed {
-                line: vec![path.clone().into()],
+                line: vec![],
                 git_dir: git_dir.to_owned(),
+                git: path.clone(),
+                sh: sh.clone(),
+                stat: stat.clone(),
             })
         });
         Self::new(git, boxer, store)
     }
 
-    /// git, in its box, for the repo, with nothing of the operator's and the overrides,
-    /// but without a `--git-dir`. Also where the `.git` is in the box.
-    fn boxed(&self, repo: &Path) -> Result<(Command, PathBuf), CheckoutError> {
-        let dir = repo.join(".git");
+    /// The repo's `.git`, opened once and never through a link: what is checked here is
+    /// what every git of the tree reads, whatever has the name by then.
+    fn open(&self, repo: &Path) -> Result<Opened, CheckoutError> {
+        use rustix::fs::{AtFlags, Mode, OFlags};
         let no_repo = |why: String| CheckoutError::NoRepo {
             repo: repo.to_owned(),
             why,
         };
-        match fs::symlink_metadata(&dir) {
-            Ok(found) if found.is_dir() => {}
-            Ok(_) => return Err(no_repo(".git is no directory".into())),
-            Err(e) => return Err(no_repo(e.to_string())),
-        }
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let fd =
+            rustix::fs::open(repo.join(".git"), flags, Mode::empty()).map_err(|e| match e {
+                rustix::io::Errno::NOTDIR | rustix::io::Errno::LOOP => {
+                    no_repo(".git is no directory".into())
+                }
+                e => no_repo(io::Error::from(e).to_string()),
+            })?;
         for file in ELSEWHERE {
-            if fs::symlink_metadata(dir.join(file)).is_ok() {
+            if rustix::fs::statat(&fd, file, AtFlags::SYMLINK_NOFOLLOW).is_ok() {
                 return Err(no_repo(format!(
                     ".git/{file} would have git read another repo's files"
                 )));
             }
         }
-        let boxed = (self.boxer)(&dir).map_err(CheckoutError::Git)?;
-        let [first, rest @ ..] = &boxed.line[..] else {
-            return Err(CheckoutError::Git("git has no command line".into()));
+        let found = rustix::fs::fstat(&fd).map_err(|e| no_repo(io::Error::from(e).to_string()))?;
+        Ok(Opened {
+            dir: repo.join(".git"),
+            identity: format!("{}:{}", found.st_dev, found.st_ino),
+            _fd: fd,
+        })
+    }
+
+    /// git, in its box, on the opened `.git`, with nothing of the operator's and the
+    /// overrides, but without a `--git-dir`. Also where the `.git` is in the box.
+    fn boxed(&self, opened: &Opened) -> Result<(Command, PathBuf), CheckoutError> {
+        let boxed = (self.boxer)(&opened.dir).map_err(CheckoutError::Git)?;
+        let mut line = boxed.line;
+        line.extend([boxed.sh.into(), "-c".into(), GUARD.into(), "sh".into()]);
+        line.extend([boxed.stat.into(), boxed.git_dir.clone().into()]);
+        line.extend([opened.identity.clone().into(), boxed.git.into()]);
+        let [first, rest @ ..] = &line[..] else {
+            unreachable!("the line has the guard");
         };
         let mut command = Command::new(first);
         command.args(rest).env_clear();
@@ -133,9 +177,9 @@ impl GitCheckouts {
         Ok((command, boxed.git_dir))
     }
 
-    /// git, in its box, on the repo's `.git`.
-    fn git(&self, repo: &Path) -> Result<Command, CheckoutError> {
-        let (mut command, git_dir) = self.boxed(repo)?;
+    /// git, in its box, on the opened `.git`.
+    fn git(&self, opened: &Opened) -> Result<Command, CheckoutError> {
+        let (mut command, git_dir) = self.boxed(opened)?;
         let mut flag = OsString::from("--git-dir=");
         flag.push(&git_dir);
         command.arg(flag);
@@ -143,8 +187,8 @@ impl GitCheckouts {
         Ok(command)
     }
 
-    fn ask(&self, repo: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CheckoutError> {
-        let mut git = self.git(repo)?;
+    fn ask(&self, opened: &Opened, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CheckoutError> {
+        let mut git = self.git(opened)?;
         git.args(args);
         let failed = |e: CallError| CheckoutError::Git(e.to_string());
         let output = call_with(&mut git, input, LIMIT).map_err(failed)?;
@@ -152,8 +196,8 @@ impl GitCheckouts {
     }
 
     /// Refused if the repo's own settings could have git fetch, or read what isn't in it.
-    fn settle(&self, repo: &Path) -> Result<(), CheckoutError> {
-        let (mut git, git_dir) = self.boxed(repo)?;
+    fn settle(&self, opened: &Opened) -> Result<(), CheckoutError> {
+        let (mut git, git_dir) = self.boxed(opened)?;
         let file = git_dir.join("config");
         git.arg("config").arg("--file").arg(file);
         git.args(["--no-includes", "--list", "-z"]);
@@ -170,6 +214,7 @@ impl GitCheckouts {
         branch: &Branch,
         paths: &[RepoPath],
     ) -> Result<Vec<(Entry, Vec<u8>)>, CheckoutError> {
+        let repo = &self.open(repo)?;
         self.settle(repo)?;
         let tip = format!("refs/heads/{branch}^{{commit}}");
         let verify = ["rev-parse", "--verify", "--quiet", "--end-of-options", &tip];

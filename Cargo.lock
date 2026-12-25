@@ -227,6 +227,7 @@ name = "checkouts"
 version = "0.1.0"
 dependencies = [
  "program",
+ "rustix",
  "serde",
  "sha1",
  "sha2",

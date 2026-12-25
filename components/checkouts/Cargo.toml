@@ -8,6 +8,7 @@ description = "The tree of a few listed paths at a branch's tip, out of a repo's
 
 [dependencies]
 program.workspace = true
+rustix = { workspace = true, features = ["fs"] }
 serde.workspace = true
 sha1.workspace = true
 sha2.workspace = true

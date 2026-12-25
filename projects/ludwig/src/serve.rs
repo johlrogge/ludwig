@@ -232,13 +232,21 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
 fn checkouts(path: &OsStr, store: std::path::PathBuf) -> GitCheckouts {
     let tools = Tools::find(path);
     let git = Program::find("git", path);
-    let found = git.clone();
+    let found = ["sh", "stat"].map(|name| Program::find(name, path));
+    let found = [git.clone(), found[0].clone(), found[1].clone()];
     let boxer: checkouts::Boxer = Box::new(move |git_dir| {
-        let program = found.path().map_err(|e| e.to_string())?;
-        let boxed = sandbox::git_box(&tools, program, git_dir).map_err(|e| e.to_string())?;
+        let programs = found
+            .iter()
+            .map(|program| program.path().map_err(|e| e.to_string()));
+        let programs = programs.collect::<Result<Vec<_>, _>>()?;
+        let boxed = sandbox::git_box(&tools, &programs, git_dir).map_err(|e| e.to_string())?;
+        let [git, sh, stat] = <[_; 3]>::try_from(boxed.programs).map_err(|_| "three programs")?;
         Ok(checkouts::Boxed {
             line: boxed.line,
             git_dir: boxed.git_dir,
+            git,
+            sh,
+            stat,
         })
     });
     GitCheckouts::new(git, boxer, store)

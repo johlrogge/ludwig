@@ -380,3 +380,30 @@ fn an_export_never_writes_outside_itself() {
         "through a link"
     );
 }
+
+#[test]
+fn git_reads_the_git_that_was_checked_never_one_put_in_its_place() {
+    let repo = Repo::new();
+    repo.commit(&[("justfile", "ours\n")]);
+    let other = Repo::new();
+    other.commit(&[("justfile", "theirs\n")]);
+    let git = repo.git();
+    let opened = git.open(repo.path()).unwrap();
+    // As a session could, after the check and before git reads it.
+    fs::rename(repo.path().join(".git"), repo.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(other.path().join(".git"), repo.path().join(".git")).unwrap();
+    let error = git.ask(&opened, &["cat-file", "blob", "develop:justfile"], &[]);
+    let error = error.unwrap_err().to_string();
+    assert!(
+        error.ends_with(".git is not the .git that Ludwig checked"),
+        "{error}"
+    );
+    let error = git.tree(repo.path(), &develop(), &paths(&["justfile"]));
+    assert_eq!(
+        error.unwrap_err().to_string(),
+        format!(
+            "{} has no .git directory of its own: .git is no directory",
+            repo.path().display()
+        )
+    );
+}
