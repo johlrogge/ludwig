@@ -17,8 +17,20 @@ use serde_json::Value;
 const DEFAULT_TIMEOUT: u64 = 60;
 const MAX_TIMEOUT: u64 = 600;
 
-/// The variables that the box sets itself, or that change what a program loads or runs.
-const RESERVED: [&str; 6] = ["PATH", "HOME", "LANG", "BASH_ENV", "ENV", "TOFU_STATE"];
+/// The variables that the box sets itself or takes out, or that change what a program
+/// loads or runs.
+const RESERVED: [&str; 10] = [
+    "PATH",
+    "HOME",
+    "LANG",
+    "BASH_ENV",
+    "ENV",
+    "TOFU_STATE",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+];
 
 /// What a session names a command by: lowercase letters, digits and dashes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -805,6 +817,9 @@ pub(crate) mod tests {
             "LD_PRELOAD",
             "LD_",
             "TOFU_STATE",
+            "PWD",
+            "OLDPWD",
+            "SHLVL",
         ] {
             let error = reserved.parse::<EnvName>().unwrap_err();
             assert_eq!(error, BadEnvName::Reserved(reserved.into()));
@@ -818,6 +833,9 @@ pub(crate) mod tests {
         for good in ["TF_VAR_password", "_x", "os_password", "A9"] {
             assert_eq!(EnvName::of_key(good).unwrap().as_str(), good);
         }
+        // The box takes these out, so a secret in them would never arrive.
+        let error = EnvName::of_key("_").unwrap_err();
+        assert_eq!(error, BadEnvName::Reserved("_".into()));
         for shape in ["", "9x", "a-b", "a b", "a=1", "ö"] {
             let error = EnvName::of_key(shape).unwrap_err();
             assert_eq!(error, BadEnvName::KeyShape(shape.into()));
