@@ -374,7 +374,7 @@ const COMMANDS: &str = r#"{
              "secret": "probe-secret", "env": "PROBE_TOKEN" },
     "infra": { "program": "sh", "args": ["infra/run.sh"], "secrets": {"project": "probe-project"},
                "standing": true, "checkout": {"branch": "develop", "paths": ["infra"]},
-               "state": "infra/.state", "tools": ["env", "cut", "sort", "tr", "grep"] },
+               "state": true, "tools": ["env", "cut", "sort", "tr", "grep"] },
     "infra-leak": { "program": "sh", "args": ["infra/leak.sh"],
                     "secrets": {"project": "probe-project"},
                     "checkout": {"branch": "develop", "paths": ["infra"]} }
@@ -386,7 +386,7 @@ const INFRA: &str = r#"echo committed
 for p in file devenv.nix .git ../file; do test -e "$p" && echo "sees $p"; done
 env | cut -d= -f1 | sort | tr '\n' ' '; echo
 env | grep -c not-a-real-token
-echo kept > infra/.state/mark
+echo kept > "$TOFU_STATE/mark"
 "#;
 
 /// A secret made for this probe, never a real one.
@@ -590,7 +590,9 @@ fn infra(checks: &mut Checks, places: &Temporary) -> Result<(), Failure> {
         given && token && !names.contains("BWS"),
         "refused: the bws token, in the box's environment (its project's secret is there)",
     );
-    let mark = places.data.join("ludwig/state/probe/infra/.state/mark");
+    let named = names.split(' ').any(|name| name == "TOFU_STATE");
+    checks.holds(named, "works: TOFU_STATE names its state, in the box");
+    let mark = places.data.join("ludwig/state/probe/mark");
     checks.refused(
         "its commands' state, kept outside",
         &format!("cat '{}'", mark.display()),

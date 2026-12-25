@@ -10,8 +10,8 @@ use std::thread;
 
 use bus::{Asked, ErrandId, RepoName, RunOutcome, RunResult, Speaker};
 use checkouts::{Branch, CheckoutError, Checkouts, Diff, Export, RepoPath, TreeId};
-use errand::{ErrandError, Errands, Ran, State, Work};
-use repos::{BadArgs, Command, CommandName, EnvName, Injected};
+use errand::{ErrandError, Errands, Ran, Work};
+use repos::{BadArgs, Checkout, Command, CommandName, EnvName, Injected};
 use secrets::{Keyed, ProjectId, Secret, SecretError, SecretId, Secrets};
 
 use crate::errands::{ANSWER_WITHIN, KEEP_OUTPUT, RunDiff, Stage};
@@ -458,14 +458,11 @@ impl Hub {
         };
         let work = export.as_ref().map(|export| Work {
             dir: export.path().to_owned(),
-            state: command
-                .state()
-                .zip(self.0.doers.states.as_ref())
-                // By its place in the checkout, so that a plan sees what an apply left.
-                .map(|(at, states)| State {
-                    at: at.clone(),
-                    kept: states.join(repo.to_string()).join(at.as_str()),
-                }),
+            // The repo's, which its commands share: a plan sees what an apply left.
+            state: keeps_state(command)
+                .then_some(self.0.doers.states.as_ref())
+                .flatten()
+                .map(|states| states.join(repo.to_string())),
         });
         let job = errand::Job {
             program: program.into(),
@@ -502,7 +499,7 @@ impl Hub {
             Injected::Project(project) => {
                 let keyed = secrets.project(repo, project).map_err(|e| e.to_string())?;
                 let named = keyed.into_iter().map(|Keyed { key, secret }| {
-                    let var = key.parse::<EnvName>().map_err(|why| {
+                    let var = EnvName::of_key(&key).map_err(|why| {
                         format!("the project's secret {key:?} can't be a variable: {why}")
                     })?;
                     Ok((var, secret))
@@ -527,7 +524,7 @@ impl Hub {
         let tree: TreeId = tree
             .parse()
             .map_err(|e: checkouts::BadTreeId| e.to_string())?;
-        if command.state().is_some() && self.0.doers.states.is_none() {
+        if keeps_state(command) && self.0.doers.states.is_none() {
             return Err("this Ludwig keeps no state for commands".into());
         }
         let dir = self.dir(repo).ok_or("the repo is no longer listed")?;
@@ -536,4 +533,9 @@ impl Hub {
             .map(Some)
             .map_err(|e| format!("cannot take its files: {e}"))
     }
+}
+
+/// Whether the command keeps state from one run to the next.
+fn keeps_state(command: &Command) -> bool {
+    command.checkout().is_some_and(Checkout::keeps_state)
 }

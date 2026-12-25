@@ -18,7 +18,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use program::CallError;
-use repos::{EnvName, RepoPath};
+use repos::EnvName;
 use sandbox::{Errand, Tools};
 use secrets::Secret;
 use zeroize::Zeroizing;
@@ -70,19 +70,13 @@ pub struct Job {
     pub limit: Duration,
 }
 
-/// Files that Ludwig wrote for one run, which it sees read-only as its working directory.
+/// Files that Ludwig wrote for one run, which it sees read-only as its working directory;
+/// and where what lasts from one run to the next is kept, outside every sandbox, if
+/// anything does: writable in the box, where `$TOFU_STATE` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Work {
     pub dir: PathBuf,
-    pub state: Option<State>,
-}
-
-/// What lasts from one run of a command to the next: kept outside every sandbox, and
-/// writable in the box at a path of its working directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct State {
-    pub at: RepoPath,
-    pub kept: PathBuf,
+    pub state: Option<PathBuf>,
 }
 
 /// Runs errands.
@@ -160,15 +154,11 @@ impl Errands for BoxedErrands {
     fn run(&self, job: Job) -> Result<Ran, ErrandError> {
         check(&job)?;
         let not_run = |e: &dyn std::fmt::Display| ErrandError::NotRun(e.to_string());
-        if let Some(work) = &job.work
-            && let Some(state) = &work.state
-        {
+        let state = job.work.as_ref().and_then(|work| work.state.as_deref());
+        if let Some(kept) = state {
             let failed = |e: std::io::Error| not_run(&format!("cannot keep its state: {e}"));
-            place::state(&state.kept).map_err(failed)?;
-            place::mount_point(&work.dir, &state.at).map_err(failed)?;
+            place::state(kept).map_err(failed)?;
         }
-        let state = job.work.as_ref().and_then(|work| work.state.as_ref());
-        let state = state.map(|State { at, kept }| (at.as_str(), kept.as_path()));
         let work = job.work.as_ref().map(|work| sandbox::Work {
             dir: &work.dir,
             state,

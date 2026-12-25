@@ -208,14 +208,17 @@ pub fn arguments(seen: &Seen, host: &Host, home: &Path, devenv: &Path) -> Vec<Os
     args.0
 }
 
-/// What an errand works on: files that Ludwig wrote for it, and in them, at a path of its
-/// own, the directory where what lasts from one of its runs to the next is kept.
+/// What an errand works on: files that Ludwig wrote for it, and the directory where what
+/// lasts from one of its runs to the next is kept, if anything does.
 #[derive(Debug, Clone, Copy)]
 pub struct Work<'a> {
     pub dir: &'a Path,
-    /// Where in `dir`, and where it is really. It must be in `dir` already.
-    pub state: Option<(&'a str, &'a Path)>,
+    /// Where it is really: at [`ERRAND_STATE`] in the box.
+    pub state: Option<&'a Path>,
 }
+
+/// Where an errand's state is, writable, outside its read-only files: `$TOFU_STATE`.
+pub const ERRAND_STATE: &str = "/state";
 
 /// An errand's home and working directory, both empty, in memory, and gone with it.
 pub const ERRAND_HOME: &str = "/home/errand";
@@ -232,7 +235,8 @@ const NOT_GIVEN: [&str; 4] = ["PWD", "OLDPWD", "SHLVL", "_"];
 /// directory: no repo, nothing of the operator's home, no Nix daemon, runtime directory,
 /// D-Bus or ssh agent.
 ///
-/// With `work`, its working directory is that, read-only, and the state in it writable.
+/// With `work`, its working directory is that, read-only, and its state is writable at
+/// [`ERRAND_STATE`].
 ///
 /// The environment isn't here, so that no value is in an argument, where every process on
 /// the computer could read it: the box passes on its own, but for [`NOT_GIVEN`].
@@ -264,8 +268,8 @@ pub fn errand_arguments(host: &Host, work: Option<&Work>) -> Vec<OsString> {
     args.add(["--perms", "0700", "--tmpfs", ERRAND_WORK]);
     if let Some(work) = work {
         args.bind(Access::Read, work.dir, ERRAND_WORK);
-        if let Some((at, kept)) = work.state {
-            args.bind(Access::Write, kept, Path::new(ERRAND_WORK).join(at));
+        if let Some(kept) = work.state {
+            args.bind(Access::Write, kept, ERRAND_STATE);
         }
     }
     args.add(["--chdir", ERRAND_WORK]);
@@ -611,10 +615,7 @@ mod tests {
 
         let work = Work {
             dir: Path::new("/tmp/ludwig-export-1"),
-            state: Some((
-                "infra/.state",
-                Path::new("/data/state/presemble/infra-plan"),
-            )),
+            state: Some(Path::new("/data/state/presemble")),
         };
         let args: Vec<String> = errand_arguments(&host, Some(&work))
             .into_iter()
@@ -628,13 +629,9 @@ mod tests {
             rest[2..],
             [
                 ("--ro-bind", "/tmp/ludwig-export-1", "/work"),
-                (
-                    "--bind",
-                    "/data/state/presemble/infra-plan",
-                    "/work/infra/.state"
-                ),
+                ("--bind", "/data/state/presemble", "/state"),
             ],
-            "the export over the empty one, and the state in it"
+            "the export over the empty one, and the state beside it"
         );
         let tmpfs = args.iter().position(|a| a == "/work").unwrap();
         let export = args

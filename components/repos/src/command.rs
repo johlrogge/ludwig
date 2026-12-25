@@ -18,7 +18,7 @@ const DEFAULT_TIMEOUT: u64 = 60;
 const MAX_TIMEOUT: u64 = 600;
 
 /// The variables that the box sets itself, or that change what a program loads or runs.
-const RESERVED: [&str; 5] = ["PATH", "HOME", "LANG", "BASH_ENV", "ENV"];
+const RESERVED: [&str; 6] = ["PATH", "HOME", "LANG", "BASH_ENV", "ENV", "TOFU_STATE"];
 
 /// What a session names a command by: lowercase letters, digits and dashes.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
@@ -64,6 +64,8 @@ pub struct EnvName(String);
 pub enum BadEnvName {
     #[error("{0:?} is no variable: write capital letters, digits and _, first a letter")]
     Shape(String),
+    #[error("{0:?} is no variable: letters, digits and _, not first a digit")]
+    KeyShape(String),
     #[error("{0} is not for a secret: Ludwig sets it, or it changes what a program runs")]
     Reserved(String),
 }
@@ -78,10 +80,7 @@ impl TryFrom<String> for EnvName {
         if !(first && rest && name.len() <= 128) {
             return Err(BadEnvName::Shape(name));
         }
-        match RESERVED.contains(&&*name) || name.starts_with("LD_") {
-            true => Err(BadEnvName::Reserved(name)),
-            false => Ok(Self(name)),
-        }
+        Self::unreserved(name)
     }
 }
 
@@ -94,6 +93,27 @@ impl FromStr for EnvName {
 }
 
 impl EnvName {
+    /// The variable that a key of a secret project names, as `bws run` takes it: lowercase
+    /// too, as in `TF_VAR_password`, and `_` first.
+    pub fn of_key(key: &str) -> Result<Self, BadEnvName> {
+        let mut chars = key.chars();
+        let first = chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        let rest = chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !(first && rest && key.len() <= 128) {
+            return Err(BadEnvName::KeyShape(key.to_owned()));
+        }
+        Self::unreserved(key.to_owned())
+    }
+
+    fn unreserved(name: String) -> Result<Self, BadEnvName> {
+        match RESERVED.contains(&&*name) || name.starts_with("LD_") {
+            true => Err(BadEnvName::Reserved(name)),
+            false => Ok(Self(name)),
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -142,11 +162,13 @@ pub enum Injected {
 }
 
 /// The paths of a branch that a command runs on, as they are committed: its working
-/// directory, read-only.
+/// directory, read-only. And whether it keeps state from one run to the next, in the
+/// repo's state directory, which `$TOFU_STATE` names in its box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Checkout {
     branch: Branch,
     paths: Vec<RepoPath>,
+    state: bool,
 }
 
 impl Checkout {
@@ -160,7 +182,24 @@ impl Checkout {
         if let Some(twice) = seen.windows(2).find(|pair| pair[0] == pair[1]) {
             return Err(format!("checkout: {} is listed twice", twice[0]));
         }
-        Ok(Self { branch, paths })
+        Ok(Self {
+            branch,
+            paths,
+            state: false,
+        })
+    }
+
+    /// The same, keeping state in the repo's state directory.
+    pub fn keeping_state(self) -> Self {
+        Self {
+            state: true,
+            ..self
+        }
+    }
+
+    /// Whether it keeps state in the repo's state directory, which its commands share.
+    pub fn keeps_state(&self) -> bool {
+        self.state
     }
 
     pub fn branch(&self) -> &Branch {
@@ -181,8 +220,6 @@ pub struct Command {
     standing: bool,
     timeout: Duration,
     checkout: Option<Checkout>,
-    /// Where in the checkout what lasts from one run to the next is.
-    state: Option<RepoPath>,
     /// The other programs that it runs, each where it is run from.
     tools: Vec<PathBuf>,
 }
@@ -205,11 +242,6 @@ impl Command {
     /// The paths of a branch that it runs on, if any.
     pub fn checkout(&self) -> Option<&Checkout> {
         self.checkout.as_ref()
-    }
-
-    /// Where in its checkout what lasts from one run to the next is, if anything does.
-    pub fn state(&self) -> Option<&RepoPath> {
-        self.state.as_ref()
     }
 
     /// The other programs that it runs, each where it is run from: their directories
@@ -245,16 +277,14 @@ impl Command {
             standing,
             timeout,
             checkout: None,
-            state: None,
             tools: Vec::new(),
         }
     }
 
-    /// The same, on these paths of a branch, with this state, for other crates' tests.
+    /// The same, on these paths of a branch, for other crates' tests.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn on_checkout(mut self, checkout: Checkout, state: Option<RepoPath>) -> Self {
+    pub fn on_checkout(mut self, checkout: Checkout) -> Self {
         self.checkout = Some(checkout);
-        self.state = state;
         self
     }
 
@@ -416,7 +446,8 @@ pub(crate) struct CommandEntry {
     standing: bool,
     timeout: Option<u64>,
     checkout: Option<CheckoutEntry>,
-    state: Option<RepoPath>,
+    #[serde(default)]
+    state: bool,
     #[serde(default)]
     tools: Vec<String>,
 }
@@ -519,18 +550,11 @@ fn command(
     let checkout = checkout
         .map(|CheckoutEntry { branch, paths }| Checkout::new(branch, paths))
         .transpose()?;
-    if let Some(state) = &state {
-        let Some(checkout) = &checkout else {
-            return Err(format!(
-                "state: {state} is a place in the checkout, so give checkout too"
-            ));
-        };
-        if let Some(path) = checkout.paths.iter().find(|path| state.holds(path)) {
-            return Err(format!(
-                "state: {state} would cover {path}, which the checkout gives"
-            ));
-        }
-    }
+    let checkout = match (checkout, state) {
+        (Some(checkout), true) => Some(checkout.keeping_state()),
+        (None, true) => return Err("state is kept for infra work, so give checkout too".into()),
+        (checkout, false) => checkout,
+    };
     let tools = tools
         .iter()
         .map(|tool| found(tool, lookup, guarded).map_err(|why| format!("tools: {why}")));
@@ -541,7 +565,6 @@ fn command(
         standing,
         timeout: Duration::from_secs(timeout),
         checkout,
-        state,
         tools: tools.collect::<Result<_, _>>()?,
     })
 }
@@ -781,9 +804,23 @@ pub(crate) mod tests {
             "ENV",
             "LD_PRELOAD",
             "LD_",
+            "TOFU_STATE",
         ] {
             let error = reserved.parse::<EnvName>().unwrap_err();
             assert_eq!(error, BadEnvName::Reserved(reserved.into()));
+            let error = EnvName::of_key(reserved).unwrap_err();
+            assert_eq!(error, BadEnvName::Reserved(reserved.into()));
+        }
+    }
+
+    #[test]
+    fn a_projects_key_may_be_lowercase_as_bws_run_takes_it() {
+        for good in ["TF_VAR_password", "_x", "os_password", "A9"] {
+            assert_eq!(EnvName::of_key(good).unwrap().as_str(), good);
+        }
+        for shape in ["", "9x", "a-b", "a b", "a=1", "ö"] {
+            let error = EnvName::of_key(shape).unwrap_err();
+            assert_eq!(error, BadEnvName::KeyShape(shape.into()));
         }
     }
 
@@ -814,7 +851,7 @@ pub(crate) mod tests {
             env: "GH_TOKEN".parse().unwrap(),
         };
         assert_eq!(runs.injected(), &one);
-        assert_eq!((runs.checkout(), runs.state()), (None, None));
+        assert_eq!(runs.checkout(), None);
         assert!(runs.tools().is_empty());
         assert_eq!(runs.bind(values(&["7"])).unwrap().args(), ["run", "7"]);
     }
@@ -909,7 +946,7 @@ pub(crate) mod tests {
         "args": ["infra-plan", {"choice": ["conductor", "alpha", "dns"]}],
         "secrets": {"project": "p-1"}, "standing": true, "timeout": 600,
         "checkout": {"branch": "develop", "paths": ["justfile", "infra"]},
-        "state": "infra/openstack/.state", "tools": ["just", "tofu", "ssh"] } }"#;
+        "state": true, "tools": ["just", "tofu", "ssh"] } }"#;
 
     fn infra() -> Twin {
         Twin::default()
@@ -927,7 +964,7 @@ pub(crate) mod tests {
         assert_eq!(checkout.branch().to_string(), "develop");
         let paths: Vec<&str> = checkout.paths().iter().map(RepoPath::as_str).collect();
         assert_eq!(paths, ["justfile", "infra"]);
-        assert_eq!(plan.state().unwrap().as_str(), "infra/openstack/.state");
+        assert!(checkout.keeps_state());
         let tools = [
             "/nix/store/x-just/bin/just",
             "/nix/store/x-tofu/bin/tofu",
@@ -957,18 +994,8 @@ pub(crate) mod tests {
                 "give secret and env, or secrets",
             ),
             (
-                format!(r#"{base}, "state": "infra/.state""#),
-                "state: infra/.state is a place in the checkout, so give checkout too",
-            ),
-            (
-                format!(r#"{base}, {checkout}, "state": "infra""#),
-                "state: infra would cover infra, which the checkout gives",
-            ),
-            (
-                format!(
-                    r#"{base}, "checkout": {{"branch": "develop", "paths": ["infra/a"]}}, "state": "infra""#
-                ),
-                "would cover infra/a",
+                format!(r#"{base}, "state": true"#),
+                "state is kept for infra work, so give checkout too",
             ),
             (
                 format!(r#"{base}, "checkout": {{"branch": "develop", "paths": []}}"#),
@@ -1003,7 +1030,7 @@ pub(crate) mod tests {
             format!(r#"{base}, "checkout": {{"branch": "develop", "paths": [".git/hooks"]}}"#),
             format!(r#"{base}, "checkout": {{"branch": "develop", "paths": ["/etc"]}}"#),
             format!(r#"{base}, "checkout": {{"branch": "develop", "paths": ["a"], "dir": "/"}}"#),
-            format!(r#"{base}, {checkout}, "state": "../.state""#),
+            format!(r#"{base}, {checkout}, "state": "infra/.state""#),
             r#""program": "just", "secrets": {"project": "p q"}"#.to_owned(),
             r#""program": "just", "secrets": {"project": "p", "key": "K"}"#.to_owned(),
         ] {

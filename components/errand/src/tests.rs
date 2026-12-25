@@ -340,22 +340,19 @@ fn a_real_box_works_on_its_files_read_only_and_keeps_its_state() {
     let files = root.path().join("export");
     fs::create_dir_all(files.join("infra")).unwrap();
     fs::write(files.join("justfile"), "plan:\n").unwrap();
-    let kept = root.path().join("state/presemble/infra-plan");
+    let kept = root.path().join("state/presemble");
     let path = std::env::var_os("PATH").unwrap_or_default();
     let tar = program::on_path("tar", &path).unwrap();
     let tar = program::unchanging(&tar).unwrap();
     let script = r#"cat justfile
         { echo edited > justfile; } 2>/dev/null && echo "wrote the files"
-        echo run >> infra/.state/log && cat infra/.state/log
+        echo run >> "$TOFU_STATE/log" && cat "$TOFU_STATE/log" && echo "$TOFU_STATE"
         echo "$PATH""#;
     let job = || Job {
         tools: vec![tar.clone()],
         work: Some(Work {
             dir: files.clone(),
-            state: Some(State {
-                at: "infra/.state".parse().unwrap(),
-                kept: kept.clone(),
-            }),
+            state: Some(kept.clone()),
         }),
         ..job(
             "/usr/bin/sh",
@@ -369,7 +366,7 @@ fn a_real_box_works_on_its_files_read_only_and_keeps_its_state() {
     let sh = program::unchanging(Path::new("/usr/bin/sh")).unwrap();
     let dirs = [sh.parent().unwrap(), tar.parent().unwrap()];
     let expected = format!(
-        "plan:\nrun\nrun\n{}\n",
+        "plan:\nrun\nrun\n/state\n{}\n",
         std::env::join_paths(dirs).unwrap().display()
     );
     assert_eq!(output, expected);

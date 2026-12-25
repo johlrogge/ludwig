@@ -26,7 +26,7 @@ use program::{CallError, Missing, Program, call};
 use repos::{Private, PrivateError, Repo};
 use secrets::Secret;
 
-pub use bubble::Work;
+pub use bubble::{ERRAND_STATE, Work};
 use bubble::{Host, Keyed, Seen};
 use names::Names;
 pub use names::Unresolved;
@@ -343,6 +343,8 @@ fn network(tools: &Tools, filter: String) -> Result<Vec<OsString>, Missing> {
 pub struct Errand {
     line: Vec<OsString>,
     path: PathBuf,
+    /// Whether it keeps state, at [`ERRAND_STATE`].
+    state: bool,
 }
 
 impl Errand {
@@ -384,12 +386,14 @@ impl Errand {
         Ok(Self {
             line,
             path: path.into(),
+            state: work.is_some_and(|work| work.state.is_some()),
         })
     }
 
     /// The program with `args`, in its box. Its environment is empty but for `PATH`, which
-    /// is the program's own directory, `HOME` and `LANG`: what else it needs goes in with
-    /// [`Command::env`], never in an argument.
+    /// is the program's own directory, `HOME`, `LANG`, and `TOFU_STATE` where its state is,
+    /// if it keeps any: what else it needs goes in with [`Command::env`], never in an
+    /// argument.
     pub fn command(&self, args: &[String]) -> Command {
         let [first, rest @ ..] = &self.line[..] else {
             unreachable!("an errand has a box");
@@ -399,6 +403,9 @@ impl Errand {
         command.env("PATH", &self.path);
         command.env("HOME", bubble::ERRAND_HOME);
         command.env("LANG", "C.UTF-8");
+        if self.state {
+            command.env("TOFU_STATE", bubble::ERRAND_STATE);
+        }
         command
     }
 }

@@ -58,7 +58,7 @@ fn infra(name: &str, standing: bool) -> Command {
     let env = "UNUSED".parse().unwrap();
     let limit = Duration::from_secs(600);
     Command::for_tests(JUST, args, secret_id(), env, standing, limit)
-        .on_checkout(checkout.unwrap(), Some("infra/.state".parse().unwrap()))
+        .on_checkout(checkout.unwrap().keeping_state())
         .with_project(project(), vec![TOFU.into()])
 }
 
@@ -800,11 +800,9 @@ fn a_standing_command_on_a_checkout_runs_freely_only_on_the_tree_he_approved() {
         ["infra/main.tf", "justfile"],
         "the listed paths alone"
     );
-    let state = work.state.as_ref().unwrap();
-    assert_eq!(state.at.as_str(), "infra/.state");
     assert_eq!(
-        state.kept,
-        std::path::Path::new("/data/ludwig/state/mdma/infra/.state")
+        work.state.as_deref(),
+        Some(std::path::Path::new("/data/ludwig/state/mdma"))
     );
 
     // On the approved tree it needs nobody, whatever else is committed.
@@ -880,18 +878,9 @@ fn a_command_that_isnt_standing_waits_each_time_with_what_changed() {
     fixture.hub.answer_run(second, true).unwrap();
     fixture.work();
     assert_eq!(fixture.result(second), done(0, b"Apply complete!"));
-    let kept = |job: &errand::Job| {
-        job.work
-            .as_ref()
-            .unwrap()
-            .state
-            .as_ref()
-            .unwrap()
-            .kept
-            .clone()
-    };
+    let kept = |job: &errand::Job| job.work.as_ref().unwrap().state.clone().unwrap();
     let asked = fixture.errands.asked();
-    let shared = std::path::Path::new("/data/ludwig/state/mdma/infra/.state");
+    let shared = std::path::Path::new("/data/ludwig/state/mdma");
     assert_eq!(kept(&asked[1]), shared, "where plan keeps it too");
     assert!(
         fixture.run("plan", &[]).is_ok() && fixture.view().runs.len() == 1,
@@ -927,6 +916,10 @@ fn a_project_secret_that_cant_be_a_variable_runs_nothing() {
             "os-password",
             "the project's secret \"os-password\" can't be a variable",
         ),
+        (
+            "TOFU_STATE",
+            "the project's secret \"TOFU_STATE\" can't be a variable: TOFU_STATE is not for",
+        ),
     ] {
         let secrets = MemorySecrets::default().with_project(
             &name("mdma"),
@@ -945,6 +938,25 @@ fn a_project_secret_that_cant_be_a_variable_runs_nothing() {
         };
         assert!(shown.contains(why), "{shown}");
     }
+}
+
+#[test]
+fn a_project_secret_may_name_a_lowercase_variable_as_bws_run_takes_it() {
+    let secrets = MemorySecrets::default().with_project(
+        &name("mdma"),
+        &project(),
+        &[("TF_VAR_password", PASSWORD)],
+    );
+    let fixture = Fixture::with(MemoryLog::default(), vec![Ok((0, vec![]))], secrets);
+    fixture.commit("justfile", "plan:\n");
+    fixture.commit("infra/main.tf", "a\n");
+    let run = fixture.run("plan", &[]).unwrap();
+    fixture.hub.answer_run(run, true).unwrap();
+    fixture.work();
+    assert_eq!(fixture.result(run), done(0, b""));
+    let asked = fixture.errands.asked();
+    let names: Vec<&str> = asked[0].env.iter().map(|(v, _)| v.as_str()).collect();
+    assert_eq!(names, ["TF_VAR_password"]);
 }
 
 #[test]
