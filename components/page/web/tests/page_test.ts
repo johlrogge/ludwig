@@ -1746,6 +1746,17 @@ Deno.test("a roadmap without sections, cut, untied, unread or absent says so or 
   assert.deepEqual(lines({ state: "bad", problem: "ROADMAP.md: x" }), [
     "Its roadmap can't be read: ROADMAP.md: x",
   ]);
+  const issuesBad: Deck["roadmap"] = {
+    state: "issuesBad",
+    sections: [{ key: "sensors", title: "Sensors" }],
+  };
+  assert.deepEqual(lines(issuesBad), [
+    "roadmap 1 section · its issues can't be read",
+  ]);
+  assert.deepEqual(lines(issuesBad, unfold), [
+    "roadmap 1 section · its issues can't be read",
+    "Sensors",
+  ], "no counts, as if nothing were tied");
   assert.deepEqual(lines({ state: "unread" }), []);
   assert.deepEqual(lines({ state: "none", why: "no roadmap" }), []);
 });

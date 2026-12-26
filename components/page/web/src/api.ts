@@ -640,6 +640,17 @@ export type Roadmap =
   | { readonly state: "unread" }
   /** The file can't be read; `problem` names it and the line. */
   | { readonly state: "bad"; readonly problem: string }
+  /**
+   * Its sections, in plan order, but nothing of its issues: they can't be read, so what is
+   * tied to what can't be told. The deck names the problem with them.
+   */
+  | {
+    readonly state: "issuesBad";
+    readonly sections: readonly {
+      readonly key: string;
+      readonly title: string;
+    }[];
+  }
   | {
     readonly state: "read";
     /** In plan order. */

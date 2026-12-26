@@ -462,12 +462,33 @@ function roadmapOf(
           `Its roadmap can't be read: ${roadmap.problem}`,
         ),
       ];
+    case "issuesBad": {
+      const { sections } = roadmap;
+      const unfolded = state.roadmapUnfolded.has(repo);
+      const summary = `${
+        sectionsOf(sections.length)
+      } · its issues can't be read`;
+      return [
+        roadmapFold(repo, unfolded, summary, () => [
+          h(
+            "ul",
+            { class: "sections" },
+            sections.map(({ key, title }) =>
+              h(
+                "li",
+                { key: `section ${key}`, class: "section" },
+                h("p", { class: "title" }, title),
+              )
+            ),
+          ),
+        ]),
+      ];
+    }
     case "read": {
       const { sections, done, total, notTied, unknown, untied, cut } = roadmap;
       const unfolded = state.roadmapUnfolded.has(repo);
-      const count = sections.length === 1 ? "section" : "sections";
       const summary = [
-        `roadmap ${sections.length} ${count}`,
+        sectionsOf(sections.length),
         `${done}/${total} done`,
         ...(notTied === 0 ? [] : [`${notTied} not tied`]),
       ].join(" · ");
@@ -497,23 +518,12 @@ function roadmapOf(
           h("ul", {}, items),
         );
       return [
-        h(
-          "details",
-          {
-            key: "roadmap",
-            class: "roadmap",
-            open: unfolded,
-            on: {
-              toggle: ({ currentTarget }) => ({
-                type: "roadmapUnfolded",
-                repo,
-                open: currentTarget.open,
-              }),
-            },
-          },
-          h("summary", {}, summary),
-          unfolded
-            ? h(
+        roadmapFold(
+          repo,
+          unfolded,
+          summary,
+          () => [
+            h(
               "ul",
               { class: "sections" },
               ...sections.map(sectionOf(issue)),
@@ -527,15 +537,48 @@ function roadmapOf(
                 "Not on the roadmap",
                 untied.map((item) => issue(item)),
               ),
-            )
-            : null,
-          unfolded && cut !== null
-            ? h("p", { class: "cut" }, `Not every open issue is listed: ${cut}`)
-            : null,
+            ),
+            cut === null ? null : h(
+              "p",
+              { class: "cut" },
+              `Not every open issue is listed: ${cut}`,
+            ),
+          ],
         ),
       ];
     }
   }
+}
+
+/** "roadmap 2 sections", plural or not. */
+function sectionsOf(count: number): string {
+  return `roadmap ${count} ${count === 1 ? "section" : "sections"}`;
+}
+
+/** A repo's roadmap behind its one line; what `shown` gives only while unfolded. */
+function roadmapFold(
+  repo: string,
+  unfolded: boolean,
+  summary: string,
+  shown: () => (View<Action> | null)[],
+): View<Action> {
+  return h(
+    "details",
+    {
+      key: "roadmap",
+      class: "roadmap",
+      open: unfolded,
+      on: {
+        toggle: ({ currentTarget }) => ({
+          type: "roadmapUnfolded",
+          repo,
+          open: currentTarget.open,
+        }),
+      },
+    },
+    h("summary", {}, summary),
+    ...(unfolded ? shown() : []),
+  );
 }
 
 /** "Decks show work · 3/5 done · 1 dropped", then its open issues. */

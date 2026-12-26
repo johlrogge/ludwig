@@ -66,7 +66,7 @@ use now::Nows;
 pub use now::{Now, RepoNow};
 use progress::Progress;
 pub use progress::{DoingError, LONGEST_DOING, OnIssueError, check_agent_id, check_doing};
-pub use roadmap_tree::{MOST_ISSUES, Misnamed, Roadmap, Section, Staged, Tied};
+pub use roadmap_tree::{Heading, MOST_ISSUES, Misnamed, Roadmap, Section, Staged, Tied};
 use run::Doers;
 pub use run::{Job, RunError, on_a_thread};
 use runs::Runs;

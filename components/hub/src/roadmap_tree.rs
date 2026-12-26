@@ -31,6 +31,9 @@ pub enum Roadmap<I = Staged> {
     Unread,
     /// Names the file.
     Bad { problem: String },
+    /// Its sections, in plan order, but nothing of its issues: they can't be read, so
+    /// what is tied to what can't be told. The deck names the problem with them.
+    IssuesBad { sections: Vec<Heading> },
     #[serde(rename_all = "camelCase")]
     Read {
         /// In plan order.
@@ -47,6 +50,14 @@ pub enum Roadmap<I = Staged> {
         /// Why not every open issue is listed, such as "more than 200 issues".
         cut: Option<String>,
     },
+}
+
+/// A section of the roadmap, without its issues.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Heading {
+    pub key: String,
+    pub title: String,
 }
 
 /// A section of the roadmap.
@@ -106,7 +117,15 @@ pub fn fold(plan: &Plan, issues: &Shelf) -> Roadmap<Tied> {
     };
     let issues = match issues {
         Shelf::Read(issues) => issues.as_slice(),
-        Shelf::NoDir | Shelf::Bad(_) => &[],
+        Shelf::NoDir => &[],
+        Shelf::Bad(_) => {
+            let sections = sections.iter().map(|section| Heading {
+                key: section.key.to_string(),
+                title: short(&section.title),
+            });
+            let sections = sections.collect();
+            return Roadmap::IssuesBad { sections };
+        }
     };
     let places: HashMap<&str, usize> = sections
         .iter()
@@ -208,6 +227,9 @@ impl Roadmap<Tied> {
             Roadmap::Unread => Roadmap::Unread,
             Roadmap::Bad { problem } => Roadmap::Bad {
                 problem: problem.clone(),
+            },
+            Roadmap::IssuesBad { sections } => Roadmap::IssuesBad {
+                sections: sections.clone(),
             },
             Roadmap::Read {
                 sections,
@@ -338,6 +360,23 @@ mod tests {
             panic!("not read");
         };
         assert_eq!(sections.len(), 2, "a roadmap without issues still shows");
+        let bad = Shelf::Bad("issues/0007-x.md: missing the title".into());
+        let heading = |key: &str, title: &str| Heading {
+            key: key.into(),
+            title: title.into(),
+        };
+        assert_eq!(
+            fold(&plan(PLAN), &bad),
+            Roadmap::IssuesBad {
+                sections: vec![
+                    heading("decks", "Decks show work"),
+                    heading("bus", "The bus")
+                ]
+            },
+            "no counts, as if nothing were tied"
+        );
+        let json = serde_json::to_value(fold(&plan(PLAN), &bad).staged(|_| None)).unwrap();
+        assert_eq!(json["state"], "issuesBad");
     }
 
     #[test]
