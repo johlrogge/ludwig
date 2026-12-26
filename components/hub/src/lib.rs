@@ -413,7 +413,7 @@ impl Hub {
             let found = issues.iter().find(|known| known.number == issue);
             let found = found.ok_or_else(unknown)?;
             if found.status != issue::Status::Open {
-                let status = found.status;
+                let status = found.status.clone();
                 let repo = repo.clone();
                 return Err(WorkError::NotOpen {
                     repo,
@@ -641,9 +641,16 @@ impl Hub {
             return Err(unknown().into());
         };
         let found = issues.iter().find(|known| known.number == issue);
-        if found.ok_or_else(unknown)?.status == issue::Status::Done {
+        let status = &found.ok_or_else(unknown)?.status;
+        if status.is_closed() {
             let repo = repo.clone();
-            return Err(OnIssueError::Done { repo, issue }.into());
+            let status = status.clone();
+            return Err(OnIssueError::Closed {
+                repo,
+                issue,
+                status,
+            }
+            .into());
         }
         if text.is_some() && !owner.progress.may_say(speaker) {
             return Err(DoingError::Proven.into());

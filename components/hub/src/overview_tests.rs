@@ -855,6 +855,31 @@ fn a_card_shows_what_it_needs_in_its_own_repo_and_in_others() {
 }
 
 #[test]
+fn a_dropped_issue_has_no_card_and_what_needs_it_waits() {
+    let overview = Overview::listing(&["ludwig"]);
+    overview.put(
+        "ludwig",
+        &[
+            ("0001-a.md", "open", "[7]", "Overview"),
+            ("0007-b.md", "dropped\nwhy: serves no section", "[1]", "Bus"),
+        ],
+    );
+    let numbers: Vec<_> = overview.cards().into_iter().map(|c| c.number).collect();
+    assert_eq!(numbers, [number("1")]);
+    let card = overview.card("ludwig", "1");
+    let dropped = need("ludwig", "7", Some("Bus"), NeedState::Dropped);
+    assert_eq!(card.needs, std::slice::from_ref(&dropped));
+    assert_eq!(dropped.state.to_string(), "dropped");
+    assert_eq!(card.stage, Stage::Waiting, "never ready");
+    assert_eq!(card.holds_up, [], "a dropped issue waits for nothing");
+    assert!(!card.cycle);
+    assert!(matches!(
+        overview.work_on("7"),
+        Err(HubError::Work(WorkError::NotOpen { .. }))
+    ));
+}
+
+#[test]
 fn an_issue_that_cant_be_found_is_unknown_and_never_done() {
     let overview = Overview::listing(&["ludwig", "utsikt", "kiosk"]);
     overview.issues.put(

@@ -28,6 +28,8 @@ pub enum NeedState {
     Open,
     Doing,
     Done,
+    /// Closed without being done: what waits for it waits until its `needs:` changes.
+    Dropped,
     /// Its repo isn't listed or read, or it has no such issue.
     Unknown,
 }
@@ -47,6 +49,7 @@ impl std::fmt::Display for NeedState {
             NeedState::Open => "open",
             NeedState::Doing => "doing",
             NeedState::Done => "done",
+            NeedState::Dropped => "dropped",
             NeedState::Unknown => "unknown",
         })
     }
@@ -99,6 +102,7 @@ impl Graph {
                     Status::Open => NeedState::Open,
                     Status::Doing => NeedState::Doing,
                     Status::Done => NeedState::Done,
+                    Status::Dropped { .. } => NeedState::Dropped,
                 }),
             };
             (need, place)
@@ -107,12 +111,12 @@ impl Graph {
             .iter()
             .map(|((repo, _), issue)| issue.needs.iter().map(|n| resolve(repo, n)).collect())
             .collect();
-        // Only an issue that isn't done waits: a done one waits for nothing.
+        // Only an issue that isn't closed waits: a done or dropped one waits for nothing.
         let waits: Vec<Vec<usize>> = all
             .iter()
             .zip(&resolved)
             .map(|((_, issue), needs)| {
-                let open = issue.status != Status::Done;
+                let open = !issue.status.is_closed();
                 needs
                     .iter()
                     .filter_map(|(_, to)| *to)

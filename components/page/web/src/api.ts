@@ -704,8 +704,11 @@ export interface Need {
   readonly number: number;
   /** Null when it is unknown. */
   readonly title: string | null;
-  /** "unknown": its repo isn't listed or its issues can't be read, or it has no such issue. */
-  readonly state: "open" | "doing" | "done" | "unknown";
+  /**
+   * "dropped": closed without being done, so what needs it waits. "unknown": its repo isn't
+   * listed or its issues can't be read, or it has no such issue.
+   */
+  readonly state: "open" | "doing" | "done" | "dropped" | "unknown";
 }
 
 /** An issue, not done, that waits for a card. */

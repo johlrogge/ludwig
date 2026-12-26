@@ -21,7 +21,7 @@ use std::process::ExitCode;
 
 use hicli::bpaf::pure;
 use hicli::{App, Arg, app, command};
-use issue::{DirFiles, Issue, Shelf, Status};
+use issue::{DirFiles, Issue, Shelf};
 use paths::Paths;
 // Globs, because each command brings a hidden companion that `app!` needs.
 use guide::*;
@@ -37,7 +37,7 @@ struct Ctx {
     paths: Paths,
 }
 
-/// Include issues that are done
+/// Include issues that are done or dropped
 #[derive(Debug, Clone, Arg)]
 #[arg(long = "all")]
 struct IncludeDone(bool);
@@ -58,7 +58,7 @@ fn issues(include_done: IncludeDone, ctx: &Ctx) -> Result<(), Box<dyn std::error
 fn render(issues: &[Issue], include_done: bool) -> String {
     issues
         .iter()
-        .filter(|issue| include_done || issue.status != Status::Done)
+        .filter(|issue| include_done || !issue.status.is_closed())
         .map(|issue| format!("{} {:5} {}\n", issue.number, issue.status, issue.title))
         .collect()
 }
@@ -87,14 +87,21 @@ mod tests {
         issue::parse_all([
             ("0001-bus.md", "---\nstatus: done\n---\n# Bus\n"),
             ("0002-hooks.md", "---\nstatus: open\n---\n# Hooks\n"),
+            (
+                "0003-old.md",
+                "---\nstatus: dropped\nwhy: stale\n---\n# Old\n",
+            ),
         ])
         .unwrap()
     }
 
     #[test]
-    fn done_issues_are_listed_only_on_request() {
+    fn done_and_dropped_issues_are_listed_only_on_request() {
         assert_eq!(render(&sample(), false), "#2 open  Hooks\n");
-        assert_eq!(render(&sample(), true), "#1 done  Bus\n#2 open  Hooks\n");
+        assert_eq!(
+            render(&sample(), true),
+            "#1 done  Bus\n#2 open  Hooks\n#3 dropped Old\n"
+        );
     }
 
     #[test]

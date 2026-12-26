@@ -224,7 +224,7 @@ impl Sources<'_> {
         let open = match self.shelves.of(&key.0) {
             Some(Some(Shelf::Read(issues))) => issues
                 .iter()
-                .any(|issue| issue.number == named.issue && issue.status != Status::Done),
+                .any(|issue| issue.number == named.issue && !issue.status.is_closed()),
             _ => true,
         };
         open && self.lives(key, named.at, named.proven)
@@ -425,7 +425,7 @@ fn ssh_hosts(sources: &Sources, repo: &RepoName) -> Vec<String> {
     hosts.map(ToString::to_string).collect()
 }
 
-/// `None` for one that is done.
+/// `None` for one that is done or dropped.
 fn card(
     repo: &RepoName,
     issue: &Issue,
@@ -439,8 +439,8 @@ fn card(
         .get(&issue.number)
         .cloned()
         .unwrap_or_default();
-    let stage = match (issue.status, thread.asked) {
-        (Status::Done, _) => return None,
+    let stage = match (&issue.status, thread.asked) {
+        (Status::Done | Status::Dropped { .. }, _) => return None,
         (Status::Doing, _) => Stage::Doing { session, stale },
         (Status::Open, Some((message, taken))) => Stage::Handed { message, taken },
         (Status::Open, None) if graph.ready(repo, issue.number) => Stage::Next,
