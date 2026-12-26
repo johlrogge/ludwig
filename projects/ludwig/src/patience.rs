@@ -1,4 +1,5 @@
-//! How a command that waits outlasts a daemon that is down: it asks again, and says so.
+//! How a command that waits outlasts a daemon that is down, or stuck for a while: it asks
+//! again, and says so.
 
 use std::thread;
 use std::time::Duration;
@@ -6,6 +7,7 @@ use std::time::Duration;
 use ipc::ClientError;
 
 pub const DOWN: &str = "Ludwig is down; waiting for it to come back";
+pub const STUCK: &str = "Ludwig didn't reply in time; asking again";
 pub const BACK: &str = "Ludwig is back";
 
 /// The pause before the first retry, which doubles up to the last.
@@ -37,13 +39,19 @@ impl<'a> Patience<'a> {
         (self.pause)(length);
     }
 
-    /// The first result of `call` from a daemon that is there, whatever it is. The call
-    /// must be one that may be made again: it may have reached a daemon that went away.
+    /// The first reply to `call` from a daemon that is there, whatever it is. The call
+    /// must be one that may be made again: it may have reached a daemon that went away, or
+    /// one that replied too late.
     pub fn call<T>(
         &mut self,
         call: impl FnMut() -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
-        self.call_while(ClientError::is_down, call)
+        let again = |error: &ClientError| match error {
+            error if error.is_down() => Some(DOWN),
+            ClientError::NoReply(_) => Some(STUCK),
+            _ => None,
+        };
+        self.call_while(again, call)
     }
 
     /// Like [`call`](Self::call), but only while no daemon is reached: a call that one may
@@ -52,33 +60,34 @@ impl<'a> Patience<'a> {
         &mut self,
         call: impl FnMut() -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
-        self.call_while(|error| matches!(error, ClientError::NotRunning), call)
+        self.call_while(
+            |error| matches!(error, ClientError::NotRunning).then_some(DOWN),
+            call,
+        )
     }
 
+    /// `again` tells why an error is followed by another call, if it is.
     fn call_while<T>(
         &mut self,
-        again: impl Fn(&ClientError) -> bool,
+        again: impl Fn(&ClientError) -> Option<&'static str>,
         mut call: impl FnMut() -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
         let mut retry = FIRST_RETRY;
-        let mut down = false;
+        let mut told = None;
         loop {
-            match call() {
-                Err(error) if again(&error) => {
-                    if !down {
-                        (self.tell)(DOWN);
-                        down = true;
-                    }
-                    self.pause(retry);
-                    retry = (retry * 2).min(LAST_RETRY);
+            let result = call();
+            let Some(why) = result.as_ref().err().and_then(&again) else {
+                if told.is_some() {
+                    (self.tell)(BACK);
                 }
-                there => {
-                    if down {
-                        (self.tell)(BACK);
-                    }
-                    return there;
-                }
+                return result;
+            };
+            if told != Some(why) {
+                (self.tell)(why);
+                told = Some(why);
             }
+            self.pause(retry);
+            retry = (retry * 2).min(LAST_RETRY);
         }
     }
 }
@@ -137,6 +146,23 @@ pub mod tests {
         let mut replies = [lost(), Ok(7)].into_iter();
         let got = seen.patience().call(|| replies.next().unwrap());
         assert_eq!(got.unwrap(), 7);
+    }
+
+    #[test]
+    fn a_daemon_that_does_not_reply_in_time_is_asked_again_but_not_reached_again() {
+        let stuck = || Err(ClientError::NoReply(nng::Error::TimedOut));
+        let down = || Err(ClientError::NotRunning);
+        let mut replies = [stuck(), stuck(), down(), stuck(), Ok(7)].into_iter();
+        let seen = Seen::default();
+        let got = seen.patience().call(|| replies.next().unwrap());
+        assert_eq!(got.unwrap(), 7);
+        let told = [STUCK, "500ms", "1s", DOWN, "2s", STUCK, "4s", BACK];
+        assert_eq!(seen.take(), told);
+
+        let mut replies = [down(), stuck(), Ok(7)].into_iter();
+        let got = seen.patience().reach(|| replies.next().unwrap());
+        assert!(matches!(got, Err(ClientError::NoReply(_))));
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
     }
 
     #[test]
