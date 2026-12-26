@@ -89,6 +89,10 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         None
     });
     problems.extend(lan.as_ref().and_then(|lan| lan.notice.clone()));
+    // Also in the log: the page may be what failed, and the probe reads only this.
+    for problem in &problems {
+        eprintln!("{problem}");
+    }
     let watch = Watch::new(ClaudeCode::find(&path), repo_in);
     // Only the directories on the operator's list are read, never one that a session names:
     // their issues, and the goals in their tests.
