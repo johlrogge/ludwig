@@ -204,6 +204,16 @@ pub fn arguments(seen: &Seen, host: &Host, home: &Path, devenv: &Path) -> Vec<Os
     // There is no session bus, and a program that asks for one would start its own, which
     // outlives it: one more each time, for as long as the session runs.
     args.set("DBUS_SESSION_BUS_ADDRESS", NO_BUS);
+    // Nobody reads the session's terminal, so git and ssh that would ask there fail at
+    // once: they never wait.
+    for (name, value) in NEVER_ASK {
+        args.set(name, value);
+    }
+    args.set("GIT_CONFIG_COUNT", NO_FETCH.len().to_string());
+    for (index, key) in NO_FETCH.iter().enumerate() {
+        args.set(&format!("GIT_CONFIG_KEY_{index}"), *key);
+        args.set(&format!("GIT_CONFIG_VALUE_{index}"), "false");
+    }
     if agent.is_some() {
         args.set("SSH_AUTH_SOCK", agent_socket);
     }
@@ -214,6 +224,29 @@ pub fn arguments(seen: &Seen, host: &Host, home: &Path, devenv: &Path) -> Vec<Os
 /// A session bus address that libdbus and GIO take as "there is none", so that neither
 /// autolaunches a `dbus-daemon`.
 pub const NO_BUS: &str = "disabled:";
+
+/// What keeps git and ssh from asking for a password, a passphrase or a host key, and
+/// ssh from waiting for long on a host that doesn't answer.
+pub const NEVER_ASK: [(&str, &str); 4] = [
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("SSH_ASKPASS", "/bin/false"),
+    ("SSH_ASKPASS_REQUIRE", "never"),
+    (
+        "GIT_SSH_COMMAND",
+        "ssh -o BatchMode=yes -o ConnectTimeout=10",
+    ),
+];
+
+/// git flow's settings for fetching from origin before it starts or finishes a branch,
+/// each set to false: a session never fetches.
+pub const NO_FETCH: [&str; 6] = [
+    "gitflow.feature.start.fetch",
+    "gitflow.feature.finish.fetch",
+    "gitflow.release.start.fetch",
+    "gitflow.release.finish.fetch",
+    "gitflow.hotfix.start.fetch",
+    "gitflow.hotfix.finish.fetch",
+];
 
 /// What an errand works on: files that Ludwig wrote for it, and the directory where what
 /// lasts from one of its runs to the next is kept, if anything does.
@@ -447,7 +480,23 @@ mod tests {
             "NIX_REMOTE",
             "LUDWIG_STARTING",
             "DBUS_SESSION_BUS_ADDRESS",
+            "GIT_TERMINAL_PROMPT",
+            "SSH_ASKPASS",
+            "SSH_ASKPASS_REQUIRE",
+            "GIT_SSH_COMMAND",
+            "GIT_CONFIG_COUNT",
         ];
+        let configs = (0..6).flat_map(|n| {
+            [
+                format!("GIT_CONFIG_KEY_{n}"),
+                format!("GIT_CONFIG_VALUE_{n}"),
+            ]
+        });
+        let expected: Vec<String> = expected
+            .into_iter()
+            .map(String::from)
+            .chain(configs)
+            .collect();
         assert_eq!(names, expected);
         let cleared = args.iter().position(|a| a == "--clearenv").unwrap();
         assert!(cleared < args.iter().position(|a| a == "--setenv").unwrap());
@@ -460,6 +509,67 @@ mod tests {
         let args = args(&seen(&[]));
         let no_bus = ["--setenv", "DBUS_SESSION_BUS_ADDRESS", "disabled:"];
         assert!(args.windows(3).any(|a| a == no_bus), "{args:?}");
+    }
+
+    /// For every session, also one with an ssh agent: only the prompts go.
+    #[test]
+    fn git_and_ssh_in_a_session_never_ask_and_never_fetch() {
+        let plain = seen(&[]);
+        let mut keyed = seen(&[]);
+        let root = tempfile::tempdir().unwrap();
+        let keys = vec![ssh::AgentKey {
+            key: key(),
+            hosts: vec!["admin@stage.local".parse().unwrap()],
+            known_hosts: "/k".into(),
+        }];
+        keyed.keyed = Some(Keyed {
+            identities: vec![],
+            known_hosts: String::new(),
+            agent: Agent::prepare(root.path(), Path::new("/usr/bin/ssh-add"), keys).unwrap(),
+        });
+        for seen in [plain, keyed] {
+            let args = args(&seen);
+            let set = |name: &str, value: &str| {
+                let set = ["--setenv", name, value];
+                assert!(
+                    args.windows(3).any(|a| a == set),
+                    "{name}={value}: {args:?}"
+                );
+            };
+            set("GIT_TERMINAL_PROMPT", "0");
+            set("SSH_ASKPASS", "/bin/false");
+            set("SSH_ASKPASS_REQUIRE", "never");
+            set(
+                "GIT_SSH_COMMAND",
+                "ssh -o BatchMode=yes -o ConnectTimeout=10",
+            );
+            set("GIT_CONFIG_COUNT", "6");
+            let mut configs = Vec::new();
+            for n in 0..6 {
+                let value = |name: String| {
+                    let at = args.iter().position(|a| *a == name).unwrap();
+                    args[at + 1].clone()
+                };
+                let pair = (
+                    value(format!("GIT_CONFIG_KEY_{n}")),
+                    value(format!("GIT_CONFIG_VALUE_{n}")),
+                );
+                configs.push(pair);
+            }
+            let mut fetches: Vec<_> = configs
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect();
+            fetches.sort();
+            let mut expected: Vec<_> = ["feature", "hotfix", "release"]
+                .iter()
+                .flat_map(|kind| {
+                    ["finish", "start"].map(|when| format!("gitflow.{kind}.{when}.fetch=false"))
+                })
+                .collect();
+            expected.sort();
+            assert_eq!(fetches, expected);
+        }
     }
 
     #[test]
@@ -531,7 +641,11 @@ mod tests {
         );
 
         let plain = self::args(&self::seen(&[]));
-        assert!(!plain.iter().any(|a| a.contains("ssh") || a.contains("SSH")));
+        assert!(
+            !plain
+                .iter()
+                .any(|a| a.contains("ssh-agent") || a.contains("SSH_AUTH_SOCK"))
+        );
         assert_eq!(self::seen(&[]).ssh_addresses(), None);
     }
 
