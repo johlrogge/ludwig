@@ -1241,8 +1241,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -1297,8 +1296,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
