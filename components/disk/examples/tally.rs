@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use disk::{Disks, OsDisks};
+use disk::{Disks, OsDisks, Stop};
 
 fn main() -> Result<(), String> {
     let dir: PathBuf = std::env::args_os()
@@ -11,7 +11,7 @@ fn main() -> Result<(), String> {
         .ok_or("usage: tally <dir>")?
         .into();
     let began = Instant::now();
-    let tally = OsDisks.size(&dir)?;
+    let tally = OsDisks.size(&dir, &Stop::default())?;
     let took = began.elapsed();
     let space = OsDisks.space(&dir)?;
     println!("{}: {}", dir.display(), tally.total);

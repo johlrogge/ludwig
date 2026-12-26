@@ -239,12 +239,33 @@ fn a_tell_that_cannot_be_recorded_is_tried_again_at_the_next_look() {
     w.disks.has("/nix", Ok(root_disk(3)));
     w.log.full.store(true, Ordering::SeqCst);
     w.hub.look_at_space();
+    w.hub.look_at_space();
     assert_eq!(w.told().len(), 0);
-    // The problem shows all the same.
-    assert_eq!(w.problems().len(), 1);
+    // The disk is low all the same, and that it wasn't told is a problem too.
+    let problems = w.problems();
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[1].starts_with("cannot tell the coordinator that / is low: "),
+        "{problems:?}"
+    );
     w.log.full.store(false, Ordering::SeqCst);
     w.hub.look_at_space();
     assert_eq!(w.told().len(), 1);
+    assert_eq!(w.problems().len(), 1);
+    w.hub.look_at_space();
+    assert_eq!(w.told().len(), 1);
+}
+
+#[test]
+fn a_look_that_misses_a_low_disk_does_not_tell_again() {
+    let w = watching();
+    w.disks.has("/nix", Ok(root_disk(3)));
+    w.hub.look_at_space();
+    assert_eq!(w.told().len(), 1);
+    w.disks.has("/nix", Err("/nix: Input/output error".into()));
+    w.hub.look_at_space();
+    assert_eq!(w.view().disks.len(), 1);
+    w.disks.has("/nix", Ok(root_disk(3)));
     w.hub.look_at_space();
     assert_eq!(w.told().len(), 1);
 }
@@ -266,9 +287,9 @@ fn the_coordinator_hears_of_the_biggest_repos_on_the_disk() {
     w.hub.look_at_space();
     let told = w.told();
     assert_eq!(told.len(), 1, "{told:?}");
-    let biggest = "mdma 146 GB: checkout 85 GB with builds 80 GB, 2 worktrees 58 GB, \
-                   home 3 GB, 12 minutes ago; ludwig 10 GB: checkout 10 GB with builds 2 GB, \
-                   home 0 MB, 12 minutes ago.";
+    let biggest = "mdma takes 146 GB: checkout 85 GB (builds 80 GB), 2 worktrees 58 GB, \
+                   home 3 GB; measured 12 minutes ago; ludwig takes 10 GB: checkout 10 GB \
+                   (builds 2 GB), home 0 MB; measured 12 minutes ago.";
     assert!(told[0].contains(biggest), "{}", told[0]);
     assert!(!told[0].contains("/nix"), "{}", told[0]);
 }
@@ -286,20 +307,15 @@ fn what_a_repo_takes_is_shown_with_it() {
     let [ludwig, mdma] = &view.managed[..] else {
         panic!("two repos")
     };
-    let shown = mdma.disk.clone().unwrap();
     assert_eq!(
-        shown,
-        RepoDiskView {
-            total: "at least 146 GB".into(),
-            checkout: "85 GB".into(),
-            builds: Some("80 GB".into()),
-            worktrees: "58 GB".into(),
-            worktree_count: 2,
-            home: "3 GB".into(),
-            at: "22 Dec 14:00".into(),
-        }
+        mdma.disk.as_deref(),
+        Some(
+            "Takes at least 146 GB: checkout 85 GB (builds 80 GB), 2 worktrees 58 GB, \
+             home 3 GB; measured 22 Dec 14:00"
+        )
     );
-    assert_eq!(ludwig.disk.as_ref().unwrap().builds, None);
+    let ludwig_takes = "Takes 0 MB: checkout 0 MB, home 0 MB; measured 22 Dec 14:00";
+    assert_eq!(ludwig.disk.as_deref(), Some(ludwig_takes));
 }
 
 #[test]
@@ -342,7 +358,7 @@ impl disk::Disks for SlowDisks {
         Err(format!("{}: not here", path.display()))
     }
 
-    fn size(&self, _: &Path) -> Result<Tally, String> {
+    fn size(&self, _: &Path, _: &disk::Stop) -> Result<Tally, String> {
         let (asked, answer) = &*self.0.lock().unwrap();
         asked.send(()).unwrap();
         answer.recv().unwrap();
@@ -380,4 +396,37 @@ fn nothing_else_waits_while_a_repo_is_measured() {
         }
     });
     assert!(w.view().managed[0].disk.is_some());
+}
+
+/// Walks until it is stopped, and says when it began.
+struct EndlessDisks(Mutex<mpsc::Sender<()>>);
+
+impl disk::Disks for EndlessDisks {
+    fn space(&self, path: &Path) -> Result<Space, String> {
+        Err(format!("{}: not here", path.display()))
+    }
+
+    fn size(&self, _: &Path, stop: &disk::Stop) -> Result<Tally, String> {
+        self.0.lock().unwrap().send(()).unwrap();
+        while !stop.is_stopped() {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Err("given up after 7 entries".into())
+    }
+}
+
+#[test]
+fn a_measuring_that_is_given_up_ends() {
+    let (began, has_begun) = mpsc::channel();
+    let w = Watching::open(EndlessDisks(Mutex::new(began)), MemoryDisks::default());
+    std::thread::scope(|scope| {
+        let measuring = scope.spawn(|| w.hub.measure_sizes());
+        has_begun.recv().unwrap();
+        w.hub.give_up_sizes();
+        measuring.join().unwrap();
+    });
+    // What the given-up walk found doesn't count.
+    let given_up = "what the repos take was never measured: the measuring takes too long";
+    assert_eq!(w.problems().last().map(String::as_str), Some(given_up));
+    assert!(w.view().managed.iter().all(|repo| repo.disk.is_none()));
 }

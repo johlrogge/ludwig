@@ -53,7 +53,7 @@ pub use checks::{ANSWER, NotResponding, RESTARTS, RestartShown, SILENT, UNTAKEN}
 use checks::{Checks, Decided, Joined, Seen, Step};
 pub use decks::{Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage};
 use decks::{Sources, presence};
-pub use disks::{DiskView, MARGIN, RepoDiskView, Watched};
+pub use disks::{DiskView, MARGIN, Watched};
 use drafts::Keeper;
 pub use drafts::{Drafts, DraftsError, LARGEST_DRAFTS};
 use errands::Errands;
@@ -221,6 +221,8 @@ struct Shared {
     /// walks at once.
     measuring_space: Mutex<()>,
     measuring_sizes: Mutex<()>,
+    /// Ends the measuring that goes on, when it is given up.
+    sizes_stop: Mutex<disk::Stop>,
     /// Tells every look that waits of a new subscriber.
     visits: Notify,
     /// What runs the commands that sessions ask for, and fetches their secrets: outside
@@ -358,6 +360,7 @@ impl Hub {
             disks: Box::new(disk::MemoryDisks::default()),
             measuring_space: Mutex::new(()),
             measuring_sizes: Mutex::new(()),
+            sizes_stop: Mutex::default(),
             visits: Notify::new(),
             doers: Doers::default(),
             keeper: Mutex::new(keeper),
@@ -500,11 +503,9 @@ impl Hub {
             let Some(text) = owner.disks.fell_text(device, now) else {
                 continue;
             };
-            match owner.tell_coordinator(text) {
-                Ok(()) => owner.disks.told(device),
-                Err(error) => {
-                    eprintln!("ludwig: cannot tell the coordinator that a disk is low: {error}");
-                }
+            let told = owner.tell_coordinator(text).map_err(|e| e.to_string());
+            if let Some(problem) = owner.disks.told(device, told) {
+                eprintln!("ludwig: {problem}");
             }
         }
         owner.publish();
@@ -523,14 +524,17 @@ impl Hub {
     pub fn measure_sizes(&self) {
         let _measuring = self.0.measuring_sizes.lock();
         let _measuring = _measuring.expect("a measuring of the repos panicked");
+        let stop = disk::Stop::default();
         let (turn, dirs) = {
             let owner = self.owner();
+            // Under the owner's lock, so that a give-up before it stops this one.
+            *self.0.sizes_stop.lock().expect("a give-up panicked") = stop.clone();
             (owner.sizes_turn, owner.disks.dirs())
         };
         for dirs in dirs {
             let began = (self.owner().now)();
-            let checkout = self.0.disks.size(&dirs.checkout);
-            let home = self.0.disks.size(&dirs.home);
+            let checkout = self.0.disks.size(&dirs.checkout, &stop);
+            let home = self.0.disks.size(&dirs.home, &stop);
             let mut owner = self.owner();
             if owner.sizes_turn != turn {
                 return;
@@ -540,9 +544,15 @@ impl Hub {
         }
     }
 
-    /// The same as [`Self::give_up_refresh`], for the measuring of the repos.
+    /// The same as [`Self::give_up_refresh`], for the measuring of the repos; the walk
+    /// that goes on ends at its next directory.
     pub fn give_up_sizes(&self) {
         let mut owner = self.owner();
+        self.0
+            .sizes_stop
+            .lock()
+            .expect("a measuring panicked")
+            .stop();
         owner.sizes_turn.give_up();
         owner.disks.give_up_sizes();
         owner.publish();

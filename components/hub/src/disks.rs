@@ -3,7 +3,7 @@
 //! Only places that the operator listed, or Ludwig's own, are looked at, never one that a
 //! session names.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Display};
 use std::path::PathBuf;
 
@@ -48,18 +48,6 @@ impl Display for Place {
     }
 }
 
-/// Whether the coordinator was told that the disk is low.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Level {
-    Enough,
-    Low,
-}
-
-struct Disk {
-    space: Space,
-    level: Level,
-}
-
 /// A repo's directories, which its sizes are measured in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dirs {
@@ -86,8 +74,13 @@ pub struct Disks {
     /// `None` while nothing is watched.
     watched: Option<Watched>,
     repos: Vec<Dirs>,
-    /// By device, from the last look that found them.
-    disks: BTreeMap<u64, Disk>,
+    /// By device, from the last look.
+    disks: BTreeMap<u64, Space>,
+    /// The disks that the coordinator was told are low, until they have enough again: also
+    /// while a look doesn't find them, so that a look that fails doesn't tell again.
+    told: BTreeSet<u64>,
+    /// Why the coordinator couldn't be told that a disk is low, until it is.
+    untold: BTreeMap<u64, String>,
     /// Which disk each place was on at the last look, in the order of [`Self::places`].
     on: Vec<(Place, u64)>,
     /// What went wrong at the last look at the space.
@@ -108,23 +101,6 @@ pub struct DiskView {
     pub size: String,
     /// Whether it has less free than the threshold.
     pub low: bool,
-}
-
-/// What a listed repo takes of the disks, as last measured.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct RepoDiskView {
-    /// Its checkout and its home together, "at least" so much if something couldn't be read.
-    pub total: String,
-    /// Its directory, without its worktrees.
-    pub checkout: String,
-    /// Of that, in directories that can be made again, such as `target`; `None` if none.
-    pub builds: Option<String>,
-    pub worktrees: String,
-    pub worktree_count: usize,
-    pub home: String,
-    /// When it was measured.
-    pub at: String,
 }
 
 impl Disks {
@@ -184,18 +160,15 @@ impl Disks {
                     .push(format!("cannot tell how much room {place} has: {why}")),
             }
         }
-        let mut disks = std::mem::take(&mut self.disks);
-        self.disks = found
-            .into_iter()
-            .map(|(device, space)| {
-                let level = disks
-                    .remove(&device)
-                    .map_or(Level::Enough, |disk| disk.level);
-                let enough = space.free.0 >= warn.0.saturating_add(MARGIN.0);
-                let level = if enough { Level::Enough } else { level };
-                (device, Disk { space, level })
-            })
-            .collect();
+        let enough = found
+            .iter()
+            .filter(|(_, space)| space.free.0 >= warn.0.saturating_add(MARGIN.0));
+        let enough: Vec<u64> = enough.map(|(device, _)| *device).collect();
+        for device in enough {
+            self.told.remove(&device);
+        }
+        self.untold.retain(|device, _| found.contains_key(device));
+        self.disks = found;
     }
 
     /// The look at the space takes too long.
@@ -209,15 +182,30 @@ impl Disks {
         let warn = self.warn();
         let disks = self.disks.iter();
         let falling =
-            disks.filter(|(_, disk)| disk.level == Level::Enough && disk.space.free < warn);
+            disks.filter(|(device, space)| space.free < warn && !self.told.contains(device));
         falling.map(|(device, _)| *device).collect()
     }
 
-    /// The coordinator was told that this disk is low.
-    pub fn told(&mut self, device: u64) {
-        if let Some(disk) = self.disks.get_mut(&device) {
-            disk.level = Level::Low;
-        }
+    /// Whether the coordinator was told that this disk is low, or why not. What is wrong
+    /// comes back the first time, for the daemon's output; it is a problem until it is told.
+    pub fn told(&mut self, device: u64, told: Result<(), String>) -> Option<String> {
+        let why = match told {
+            Ok(()) => {
+                self.told.insert(device);
+                self.untold.remove(&device);
+                return None;
+            }
+            Err(why) => why,
+        };
+        let mount = self
+            .disks
+            .get(&device)
+            .map(|space| space.mount.display().to_string());
+        let mount = mount.unwrap_or_else(|| "a disk".to_owned());
+        let problem = format!("cannot tell the coordinator that {mount} is low: {why}");
+        let new = self.untold.get(&device) != Some(&problem);
+        self.untold.insert(device, problem.clone());
+        new.then_some(problem)
     }
 
     /// Take in what a repo takes, from a measuring that began `at`.
@@ -259,11 +247,11 @@ impl Disks {
     }
 
     /// "/ (holds /nix) has 3.2 GB free of 118 GB, under 20 GB".
-    fn named(&self, device: u64, disk: &Disk) -> String {
+    fn named(&self, device: u64, space: &Space) -> String {
         let holds = self.holds_text(device);
         let Space {
             mount, free, size, ..
-        } = &disk.space;
+        } = space;
         let mount = mount.display();
         let warn = self.warn();
         format!("{mount} (holds {holds}) has {free} free of {size}, under {warn}")
@@ -275,8 +263,8 @@ impl Disks {
         Z::Offset: Display,
     {
         let warn = self.warn();
-        let low = self.disks.iter().filter(|(_, disk)| disk.space.free < warn);
-        let low = low.map(|(device, disk)| self.named(*device, disk));
+        let low = self.disks.iter().filter(|(_, space)| space.free < warn);
+        let low = low.map(|(device, space)| self.named(*device, space));
         let given_up = self.sizes_given_up.then(|| {
             let last = self.sizes.values().map(|measured| measured.at).max();
             match last {
@@ -288,7 +276,8 @@ impl Disks {
                     .to_owned(),
             }
         });
-        low.chain(self.space_problems.iter().cloned())
+        low.chain(self.untold.values().cloned())
+            .chain(self.space_problems.iter().cloned())
             .chain(self.size_problems.values().cloned())
             .chain(given_up)
             .collect()
@@ -314,7 +303,10 @@ impl Disks {
             .take(3)
             .map(|(repo, measured, _)| {
                 let minutes = (now - measured.at).num_minutes().max(0);
-                format!("{repo} {}, {minutes} minutes ago", taken(measured))
+                format!(
+                    "{repo} takes {}; measured {minutes} minutes ago",
+                    taken(measured)
+                )
             })
             .collect();
         match biggest.is_empty() {
@@ -348,38 +340,30 @@ impl Disks {
 
     pub fn view(&self) -> Vec<DiskView> {
         let warn = self.warn();
-        let disks = self.disks.iter().map(|(device, disk)| DiskView {
-            mount: disk.space.mount.display().to_string(),
+        let disks = self.disks.iter().map(|(device, space)| DiskView {
+            mount: space.mount.display().to_string(),
             holds: self.holds_text(*device),
-            free: disk.space.free.to_string(),
-            size: disk.space.size.to_string(),
-            low: disk.space.free < warn,
+            free: space.free.to_string(),
+            size: space.size.to_string(),
+            low: space.free < warn,
         });
         disks.collect()
     }
 
-    pub fn of<Z: TimeZone>(&self, repo: &RepoName, zone: &Z) -> Option<RepoDiskView>
+    /// What a listed repo takes of the disks, as last measured: "Takes 143 GB: checkout
+    /// 85 GB (builds 80 GB), 4 worktrees 58 GB, home 3 GB; measured 21 Dec 14:05".
+    pub fn of<Z: TimeZone>(&self, repo: &RepoName, zone: &Z) -> Option<String>
     where
         Z::Offset: Display,
     {
         let measured = self.sizes.get(repo)?;
-        let Measured { checkout, home, at } = measured;
-        let in_worktrees = checkout.in_worktrees();
-        let unreadable = checkout.unreadable + home.unreadable;
-        let at_least = if unreadable > 0 { "at least " } else { "" };
-        Some(RepoDiskView {
-            total: format!("{at_least}{}", measured.total()),
-            checkout: Bytes(checkout.total.0 - in_worktrees.0).to_string(),
-            builds: (checkout.builds.0 > 0).then(|| checkout.builds.to_string()),
-            worktrees: in_worktrees.to_string(),
-            worktree_count: checkout.worktrees.len(),
-            home: home.total.to_string(),
-            at: show_time(*at, zone),
-        })
+        let at = show_time(measured.at, zone);
+        Some(format!("Takes {}; measured {at}", taken(measured)))
     }
 }
 
-/// "143 GB: checkout 85 GB with builds 80 GB, 4 worktrees 58 GB, home 3 GB".
+/// "143 GB: checkout 85 GB (builds 80 GB), 4 worktrees 58 GB, home 3 GB", "at least" so
+/// much if something couldn't be read.
 fn taken(measured: &Measured) -> String {
     let Measured { checkout, home, .. } = measured;
     let in_worktrees = checkout.in_worktrees();
@@ -388,12 +372,15 @@ fn taken(measured: &Measured) -> String {
         Bytes(checkout.total.0 - in_worktrees.0)
     )];
     if checkout.builds.0 > 0 {
-        parts[0].push_str(&format!(" with builds {}", checkout.builds));
+        parts[0].push_str(&format!(" (builds {})", checkout.builds));
     }
-    if !checkout.worktrees.is_empty() {
-        let count = checkout.worktrees.len();
-        parts.push(format!("{count} worktrees {in_worktrees}"));
+    match checkout.worktrees.len() {
+        0 => {}
+        1 => parts.push(format!("1 worktree {in_worktrees}")),
+        count => parts.push(format!("{count} worktrees {in_worktrees}")),
     }
     parts.push(format!("home {}", home.total));
-    format!("{}: {}", measured.total(), parts.join(", "))
+    let unreadable = checkout.unreadable + home.unreadable;
+    let at_least = if unreadable > 0 { "at least " } else { "" };
+    format!("{at_least}{}: {}", measured.total(), parts.join(", "))
 }

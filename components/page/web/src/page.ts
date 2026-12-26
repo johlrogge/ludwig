@@ -23,7 +23,6 @@ import type {
   Now,
   OnIssue,
   Part,
-  RepoDisk,
   RoadmapIssue,
   RoadmapSection,
   Run,
@@ -1449,7 +1448,7 @@ function managedRepo(
         h("span", { class: "dir" }, dir),
       ),
       ...runState(run, limit),
-      repo.disk === null ? null : h("p", { class: "note" }, takes(repo.disk)),
+      repo.disk === null ? null : h("p", { class: "note" }, repo.disk),
       stale ? h("p", { class: "doubt" }, STALE) : null,
       listed ? null : h("p", { class: "note" }, UNLISTED),
     ),
@@ -1545,22 +1544,6 @@ function diskLine({ mount, holds, free, size, low }: Disk): View<Action> {
     { key: `disk ${mount}`, class: low ? "failed" : "note" },
     `The disk ${mount} has ${free} free of ${size}; it holds ${holds}.`,
   );
-}
-
-/** "Takes 143 GB: checkout 85 GB (builds 80 GB), 4 worktrees 58 GB, home 3 GB; measured 14:05". */
-function takes(disk: RepoDisk): string {
-  const checkout = disk.builds === null
-    ? `checkout ${disk.checkout}`
-    : `checkout ${disk.checkout} (builds ${disk.builds})`;
-  const worktrees = disk.worktreeCount === 0
-    ? []
-    : [`${worktreeCount(disk.worktreeCount)} ${disk.worktrees}`];
-  const parts = [checkout, ...worktrees, `home ${disk.home}`];
-  return `Takes ${disk.total}: ${parts.join(", ")}; measured ${disk.at}`;
-}
-
-function worktreeCount(count: number): string {
-  return count === 1 ? "1 worktree" : `${count} worktrees`;
 }
 
 function processes(count: number): string {

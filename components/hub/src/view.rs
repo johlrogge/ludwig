@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::RunCard;
 use crate::decks::{Deck, Sources, decks};
-use crate::disks::{DiskView, Disks, RepoDiskView};
+use crate::disks::{DiskView, Disks};
 use crate::runs::Known;
 use crate::sessions::Session;
 
@@ -57,9 +57,9 @@ pub struct Managed {
     /// Whether the run is the last one known, because the latest look at it failed.
     pub stale: bool,
     pub run: RunView,
-    /// What it takes of the disks, as last measured; `None` before that, and for a repo
-    /// that isn't listed.
-    pub disk: Option<RepoDiskView>,
+    /// What it takes of the disks, as last measured, ready to show; `None` before that, and
+    /// for a repo that isn't listed.
+    pub disk: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

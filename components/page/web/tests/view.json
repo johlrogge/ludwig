@@ -385,15 +385,7 @@
         "join": "ludwig join ludwig",
         "isolated": true
       },
-      "disk": {
-        "total": "62 GB",
-        "checkout": "4 GB",
-        "builds": "2 GB",
-        "worktrees": "58 GB",
-        "worktreeCount": 3,
-        "home": "0 MB",
-        "at": "21 Dec 12:03"
-      }
+      "disk": "Takes 62 GB: checkout 4 GB (builds 2 GB), 3 worktrees 58 GB, home 0 MB; measured 21 Dec 12:03"
     },
     {
       "name": "utsikt",
@@ -404,15 +396,7 @@
       "run": {
         "state": "stopped"
       },
-      "disk": {
-        "total": "0 MB",
-        "checkout": "0 MB",
-        "builds": null,
-        "worktrees": "0 MB",
-        "worktreeCount": 0,
-        "home": "0 MB",
-        "at": "21 Dec 12:03"
-      }
+      "disk": "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03"
     },
     {
       "name": "mdma",
@@ -425,15 +409,7 @@
         "at": "21 Dec 12:10",
         "why": "it used more memory than its limit"
       },
-      "disk": {
-        "total": "at least 88 GB",
-        "checkout": "85 GB",
-        "builds": "80 GB",
-        "worktrees": "0 MB",
-        "worktreeCount": 0,
-        "home": "3 GB",
-        "at": "21 Dec 12:03"
-      }
+      "disk": "Takes at least 88 GB: checkout 85 GB (builds 80 GB), home 3 GB; measured 21 Dec 12:03"
     },
     {
       "name": "beacon",
@@ -444,15 +420,7 @@
       "run": {
         "state": "unknown"
       },
-      "disk": {
-        "total": "0 MB",
-        "checkout": "0 MB",
-        "builds": null,
-        "worktrees": "0 MB",
-        "worktreeCount": 0,
-        "home": "0 MB",
-        "at": "21 Dec 12:03"
-      }
+      "disk": "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03"
     },
     {
       "name": "kiosk",
@@ -464,15 +432,7 @@
         "state": "leftBehind",
         "processes": 2
       },
-      "disk": {
-        "total": "0 MB",
-        "checkout": "0 MB",
-        "builds": null,
-        "worktrees": "0 MB",
-        "worktreeCount": 0,
-        "home": "0 MB",
-        "at": "21 Dec 12:03"
-      }
+      "disk": "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03"
     },
     {
       "name": "old",

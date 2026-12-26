@@ -1060,7 +1060,8 @@ Deno.test("a problem is shown with the repos, and so is the shared limit", () =>
 
 Deno.test("the disks are shown with the repos, and so is what each repo takes", () => {
   const [ludwig, utsikt, mdma] = sample.managed;
-  const oneTree = { ...ludwig!.disk!, worktreeCount: 1, builds: null };
+  const oneTree =
+    "Takes 62 GB: checkout 4 GB, 1 worktree 58 GB, home 0 MB; measured 21 Dec 12:03";
   const { root, dispatch } = open(arrived(sample));
   const repos = section(root, "repos");
   const notes = texts(repos.all("p")).filter((text) =>
