@@ -43,7 +43,7 @@ Issues are files in `issues/`; the format is in `issues/README.md`. An issue lis
 
 The page reads the issues of your repo's main checkout, on develop. When you start an issue, set its `status: doing` on develop, and say it with `ludwig doing --issue N`. The merge that finishes an issue sets its `status: done` in the same branch, so that develop has it done the moment the work lands. An issue that develop has as doing while no session or subagent names it shows as stale.
 
-A backlog is anxiety, not value: keep it short. Sweep your open issues now and then, between tasks, and close those that are fixed, no longer matter, or that nobody has touched for a long time and you can't argue for: if it matters, it comes back. Close one with `status: done` and a last line, "Closed without doing: <why>". One that conflicts with where the operator now takes the repo, ask him before closing it. Say what a sweep closed with `ludwig say`.
+A backlog is anxiety, not value: keep it short. Sweep your open issues now and then, between tasks, and close those that are fixed, no longer matter, or that nobody has touched for a long time and you can't argue for: if it matters, it comes back. Close one with `status: dropped` and a line `why: <one line>` in its front matter. One that conflicts with where the operator now takes the repo, ask him before closing it. Say what a sweep closed with `ludwig say`.
 
 ## Commands with a secret
 

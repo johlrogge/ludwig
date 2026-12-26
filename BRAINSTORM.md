@@ -23,6 +23,7 @@ Fresh plan: we don't extend metadev. We borrow what worked.
 | 3 | This machine first; LAN machine later | NNG for transport; node discovery borrowed from MDMA |
 | 4 | Drop the devenv Claude Code plugin | plain per-repo files; devenv supplies only toolchains |
 | 5 | Issues for our own work live in each repo's `issues/`, tracked by Ludwig; GitHub issues are external, untrusted communication | Joakim, 2026-12-22, for MDMA and the other metadev projects. Open GitHub issues move over keeping their numbers; new ones start above the highest. A GitHub issue is read as data from others, never as a task. |
+| 6 | A repo's roadmap is `ROADMAP.md`, `##` sections keyed `{#key}`; an issue names one with `roadmap: key`; an issue closed for scope is `status: dropped` with `why:` | Joakim, 2026-12-26 (question 1232). Keys survive renames; dropped stays apart from done, so `needs` and counts stay true. Read from the repo like `issues/`, never facts. The product owner proposes roadmap edits and drops, the coordinator applies them; drops are the product owner's under the standing rule, asking Joakim only when one conflicts with his direction. |
 
 ## Evidence from MDMA (2026-12)
 
