@@ -191,11 +191,6 @@ impl Errands {
         Some(shown.unwrap_or_else(|| RunDiff::missing(tree)))
     }
 
-    /// A run that was never asked after all has no diff.
-    pub fn forget_diff(&mut self, id: ErrandId) {
-        self.diffs.remove(&id);
-    }
-
     /// The run of the repo that waits for the operator or runs, if one does.
     pub fn going(&self, repo: &RepoName, now: DateTime<Utc>) -> Option<ErrandId> {
         let mut of_repo = self.runs.iter().filter(|(_, run)| run.repo == *repo);

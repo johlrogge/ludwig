@@ -121,7 +121,8 @@ fn wait(
     patience: &mut Patience,
 ) -> Result<RunResult, String> {
     loop {
-        match patience.call(|| client.run_result(sender.clone(), id)) {
+        // What it printed is handed out once, and a late reply would lose it.
+        match patience.call_while_down(|| client.run_result(sender.clone(), id)) {
             Ok(RunResult::Open) => patience.pause(POLL_INTERVAL),
             Ok(ended) => return Ok(ended),
             Err(error) => return Err(error.to_string()),
