@@ -633,7 +633,8 @@ fn status_of(error: &HubError) -> StatusCode {
             | Refusal::NotAnswered { .. }
             | Refusal::UnknownAsker(_)
             | Refusal::AlreadyTaken(_)
-            | Refusal::NotBlockedOn { .. } => StatusCode::CONFLICT,
+            | Refusal::NotBlockedOn { .. }
+            | Refusal::KeyUsed => StatusCode::CONFLICT,
         },
         HubError::Runner(error) => match error {
             RunnerError::NotManaged(_) => StatusCode::NOT_FOUND,

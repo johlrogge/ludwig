@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use attachment::File;
-use bus::{Answer, Ask, ErrandId, Incoming, MessageId, RepoName, RunResult, Sender};
+use bus::{Answer, Ask, ErrandId, Incoming, MessageId, RepoName, RunResult, SendKey, Sender};
 use issue::IssueNumber;
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
@@ -89,14 +89,28 @@ impl Client {
         to: Option<RepoName>,
         text: String,
         issue: Option<IssueNumber>,
+        key: SendKey,
     ) -> Result<Sent, ClientError> {
         let to_repo = to.is_some();
-        let request = Request::Say { to, text, issue };
+        let key = Some(key);
+        let request = Request::Say {
+            to,
+            text,
+            issue,
+            key,
+        };
         sent(to_repo, self.request(sender, request)?)
     }
 
-    /// To the operator, unless `to` names a repo.
-    pub fn ask(&self, sender: Sender, ask: Ask, files: Vec<File>) -> Result<Sent, ClientError> {
+    /// To the operator, unless `to` names a repo. Every try of one send gives the same
+    /// `key`, here and below, so that it is recorded once.
+    pub fn ask(
+        &self,
+        sender: Sender,
+        ask: Ask,
+        files: Vec<File>,
+        key: SendKey,
+    ) -> Result<Sent, ClientError> {
         let Ask {
             to,
             text,
@@ -116,6 +130,7 @@ impl Client {
             issue,
             options: options.into_vec(),
             parts: parts.into_iter().map(part).collect(),
+            key: Some(key),
         };
         sent(to_repo, self.request(sender, request)?)
     }
@@ -126,8 +141,15 @@ impl Client {
         text: String,
         files: Vec<File>,
         issue: Option<IssueNumber>,
+        key: SendKey,
     ) -> Result<MessageId, ClientError> {
-        let request = Request::Show { text, files, issue };
+        let key = Some(key);
+        let request = Request::Show {
+            text,
+            files,
+            issue,
+            key,
+        };
         match self.request(sender, request)? {
             Reply::Posted(id) => Ok(id),
             other => Err(unexpected(other)),
@@ -140,8 +162,10 @@ impl Client {
         sender: Sender,
         reason: String,
         issue: Option<IssueNumber>,
+        key: SendKey,
     ) -> Result<(), ClientError> {
-        done(self.request(sender, Request::Blocked { reason, issue })?)
+        let key = Some(key);
+        done(self.request(sender, Request::Blocked { reason, issue, key })?)
     }
 
     /// The session's repo goes on: whether it was blocked, so that the block ended.
@@ -149,8 +173,10 @@ impl Client {
         &self,
         sender: Sender,
         issue: Option<IssueNumber>,
+        key: SendKey,
     ) -> Result<bool, ClientError> {
-        match self.request(sender, Request::Unblocked { issue })? {
+        let key = Some(key);
+        match self.request(sender, Request::Unblocked { issue, key })? {
             Reply::Unblocked { ended } => Ok(ended),
             other => Err(unexpected(other)),
         }
@@ -228,8 +254,15 @@ impl Client {
     }
 
     /// Reply to a message to the sender's repo.
-    pub fn reply(&self, sender: Sender, item: MessageId, text: String) -> Result<(), ClientError> {
-        done(self.request(sender, Request::Reply { item, text })?)
+    pub fn reply(
+        &self,
+        sender: Sender,
+        item: MessageId,
+        text: String,
+        key: SendKey,
+    ) -> Result<(), ClientError> {
+        let key = Some(key);
+        done(self.request(sender, Request::Reply { item, text, key })?)
     }
 
     /// The files of a message to or from the sender's repo.

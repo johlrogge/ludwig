@@ -589,13 +589,18 @@ fn a_question_for_the_operator_is_counted_beside_what_the_repo_does() {
     utsikt.told(&a, Reported::Doing(Doing::Working));
     let to_mdma = utsikt
         .hub
-        .ask(&a, bus::Ask::new(Some(name("mdma")), "Which port?"), vec![])
+        .ask(
+            &a,
+            bus::Ask::new(Some(name("mdma")), "Which port?"),
+            vec![],
+            None,
+        )
         .unwrap();
     utsikt.hub.answer_to(&a, to_mdma).unwrap();
     assert_eq!(utsikt.questions(), 0, "a question to a repo is not");
     let question = utsikt
         .hub
-        .ask(&a, bus::Ask::new(None, "Merge it?"), vec![])
+        .ask(&a, bus::Ask::new(None, "Merge it?"), vec![], None)
         .unwrap();
     utsikt.hub.answer_to(&a, question).unwrap();
     assert_eq!(

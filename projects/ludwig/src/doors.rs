@@ -103,6 +103,7 @@ impl Drop for OpenDoor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::talk::send_key;
     use bus::{Ask, Sender, Source};
     use chrono::{DateTime, Utc};
     use fact_log::{Log, MemoryLog};
@@ -183,14 +184,18 @@ mod tests {
             assert_eq!(problem(&hub), None);
             let mode = std::fs::metadata(&door).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700);
-            let say = |repo| through(root.path(), repo).say(sender(repo), None, "Up".into(), None);
+            let say = |repo| {
+                through(root.path(), repo).say(sender(repo), None, "Up".into(), None, send_key())
+            };
             say("utsikt").unwrap();
             say("ludwig").unwrap();
             let utsikt = through(root.path(), "utsikt");
             utsikt
-                .blocked(sender("utsikt"), "Stuck".into(), None)
+                .blocked(sender("utsikt"), "Stuck".into(), None, send_key())
                 .unwrap();
-            utsikt.unblocked(sender("utsikt"), None).unwrap();
+            utsikt
+                .unblocked(sender("utsikt"), None, send_key())
+                .unwrap();
             drop(doors);
             assert!(door.is_dir(), "a sandbox may have it mounted");
             assert!(matches!(say("utsikt"), Err(ClientError::NotRunning)));
@@ -212,11 +217,16 @@ mod tests {
             name: "plan.md".into(),
             contents: b"plan".into(),
         };
-        let ask = hub.ask(&ludwig, Ask::new(Some(name("mdma")), "Which?"), vec![file]);
+        let ask = hub.ask(
+            &ludwig,
+            Ask::new(Some(name("mdma")), "Which?"),
+            vec![file],
+            None,
+        );
         let id = ask.unwrap();
-        let answered = hub.ask(&ludwig, Ask::new(Some(name("mdma")), "And?"), vec![]);
+        let answered = hub.ask(&ludwig, Ask::new(Some(name("mdma")), "And?"), vec![], None);
         let answered = answered.unwrap();
-        hub.reply_from(&mdma, answered, "80".into()).unwrap();
+        hub.reply_from(&mdma, answered, "80".into(), None).unwrap();
         let before = log.read().unwrap();
 
         let client = through(root.path(), "utsikt");
@@ -229,22 +239,26 @@ mod tests {
         let posed = posed.flat_map(|as_other| {
             let who = || as_other.clone();
             [
-                client.say(who(), None, "Hi".into(), None).map(drop),
-                client.blocked(who(), "Stuck".into(), None),
-                client.unblocked(who(), None).map(drop),
-                client.ask(who(), Ask::new(None, "?"), vec![]).map(drop),
+                client
+                    .say(who(), None, "Hi".into(), None, send_key())
+                    .map(drop),
+                client.blocked(who(), "Stuck".into(), None, send_key()),
+                client.unblocked(who(), None, send_key()).map(drop),
+                client
+                    .ask(who(), Ask::new(None, "?"), vec![], send_key())
+                    .map(drop),
                 client.arrive(who()),
                 client.next_message(who()).map(drop),
                 client.unanswered(who()).map(drop),
                 client.take(who(), id),
-                client.reply(who(), id, "Yes".into()),
+                client.reply(who(), id, "Yes".into(), send_key()),
                 client.answer_to(who(), answered).map(drop),
                 client.files(who(), id).map(drop),
             ]
         });
         let as_itself = [
             client.take(own(), id),
-            client.reply(own(), id, "Yes".into()),
+            client.reply(own(), id, "Yes".into(), send_key()),
             client.answer_to(own(), answered).map(drop),
             client.files(own(), id).map(drop),
             client.start(name("utsikt"), Conversation::New),

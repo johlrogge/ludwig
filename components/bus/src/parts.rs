@@ -181,6 +181,7 @@ impl Parts {
             Self::One(_) => Value::Reply {
                 item,
                 text: answers.map(|(_, text)| text).collect(),
+                key: None,
             },
             Self::Many(_) => Value::Answered {
                 item,

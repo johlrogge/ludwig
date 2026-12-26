@@ -5,7 +5,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use bus::{Answer, Ask, GivenPart, MessageId, OpenPart, Parts, RepoName, Sender, SessionId};
+use bus::{
+    Answer, Ask, GivenPart, KEY_BYTES, MessageId, OpenPart, Parts, RepoName, SendKey, Sender,
+    SessionId,
+};
 use hicli::bpaf::{Parser, construct, long};
 use hicli::{Arg, Success, command};
 use ipc::{Client, ClientError, Sent};
@@ -117,8 +120,9 @@ pub fn say(
     text: Text,
     ctx: &Ctx,
 ) -> Result<(), Box<dyn Error>> {
-    let sender = sender(session)?;
-    let sent = client(ctx)?.say(sender, to.0.clone(), text.0, about.0)?;
+    let (client, sender) = (client(ctx)?, sender(session)?);
+    let say = |key| client.say(sender.clone(), to.0.clone(), text.0.clone(), about.0, key);
+    let sent = send_once(say)?;
     warn_of_stranger(to.0.as_ref(), &sent);
     Ok(())
 }
@@ -191,7 +195,10 @@ pub struct Why(pub String);
 /// session of the repo ludwig, gets it as a message at once.
 #[command]
 pub fn blocked(session: Session, about: About, why: Why, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    Ok(client(ctx)?.blocked(sender(session)?, why.0, about.0)?)
+    let (client, sender) = (client(ctx)?, sender(session)?);
+    Ok(send_once(|key| {
+        client.blocked(sender.clone(), why.0.clone(), about.0, key)
+    })?)
 }
 
 /// Say that this repo goes on after `ludwig blocked`
@@ -200,7 +207,8 @@ pub fn blocked(session: Session, about: About, why: Why, ctx: &Ctx) -> Result<()
 /// blocked"; either way it is so now.
 #[command]
 pub fn unblocked(session: Session, about: About, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    let ended = client(ctx)?.unblocked(sender(session)?, about.0)?;
+    let (client, sender) = (client(ctx)?, sender(session)?);
+    let ended = send_once(|key| client.unblocked(sender.clone(), about.0, key))?;
     println!("{}", went_on(ended));
     Ok(())
 }
@@ -256,54 +264,41 @@ pub fn ask(
     let client = client(ctx)?;
     let sender = sender(session)?;
     let mut patience = Patience::real();
-    let wait = (!no_wait.0).then_some(&mut patience);
-    let (question, answer) = ask_once(&client, &sender, ask, files, wait)?;
+    let wait = !no_wait.0;
+    let (question, answer) = ask_once(&client, &sender, ask, files, &mut patience, wait)?;
     match answer {
         Some(answer) => Ok(report(question, &answer, 0)?),
         None => Ok(Success::code(0)),
     }
 }
 
-/// Post the question, once, and wait for its answer unless there is no `wait`. A daemon
-/// that is down is waited for, before the post too; one that may have got the post is
-/// never sent it again.
+/// Post the question, once however often it is tried, and wait for its answer if asked
+/// to. A daemon that is down is waited for, but only by one who waits, before the post.
 fn ask_once(
     client: &Client,
     sender: &Sender,
     ask: Ask,
     files: Vec<attachment::File>,
-    mut wait: Option<&mut Patience>,
+    patience: &mut Patience,
+    wait: bool,
 ) -> Result<(MessageId, Option<Answer>), Box<dyn Error>> {
     let to = ask.to.clone();
-    let post = || client.ask(sender.clone(), ask.clone(), files.clone());
-    let sent = post_once(wait.as_deref_mut(), post)?;
+    let key = send_key();
+    let post = || client.ask(sender.clone(), ask.clone(), files.clone(), key.clone());
+    // One who waits for the answer waits for the daemon to post it, too.
+    let sent = if wait {
+        patience.call(post)
+    } else {
+        patience.send(post)
+    }?;
     let question = sent.id;
     // Stderr is unbuffered: this is out before the wait starts.
     eprintln!("question {question}; wait for the answer with: ludwig answer {question}");
     warn_of_stranger(to.as_ref(), &sent);
     let answer = wait
-        .map(|patience| wait_for_answer(client, sender, question, 0, patience))
+        .then(|| wait_for_answer(client, sender, question, 0, patience))
         .transpose()?;
     Ok((question, answer))
-}
-
-fn post_once(
-    patience: Option<&mut Patience>,
-    mut post: impl FnMut() -> Result<Sent, ClientError>,
-) -> Result<Sent, Box<dyn Error>> {
-    let sent = match patience {
-        Some(patience) => patience.reach(post),
-        None => post(),
-    };
-    sent.map_err(|error| match error {
-        maybe @ (ClientError::Lost(_) | ClientError::NoReply(_)) => format!(
-            "the question was sent, but no reply came, so Ludwig may or may not have it; it \
-             was not sent again: look on the page, or ask the operator, before asking again. \
-             {maybe}"
-        )
-        .into(),
-        other => other.into(),
-    })
 }
 
 /// Show the operator files, without a question
@@ -320,7 +315,9 @@ pub fn show(
 ) -> Result<(), Box<dyn Error>> {
     let files = read_files(&shown.0)?;
     let note = note.0.unwrap_or_default();
-    let document = client(ctx)?.show(sender(session)?, note, files, about.0)?;
+    let (client, sender) = (client(ctx)?, sender(session)?);
+    let show = |key| client.show(sender.clone(), note.clone(), files.clone(), about.0, key);
+    let document = send_once(show)?;
     eprintln!("document {document}; wait for a reply with: ludwig answer {document}");
     Ok(())
 }
@@ -409,6 +406,29 @@ fn stranger(to: &RepoName, sent: &Sent) -> Option<String> {
     Some(format!(
         "nobody from the repo {to} has been heard from yet: {id} waits there; known repos: {known}"
     ))
+}
+
+/// A key for one send, which every try of it gives, so that it is recorded once.
+pub fn send_key() -> SendKey {
+    let mut bytes = [0; KEY_BYTES];
+    // A send whose key isn't random could pass for another's.
+    getrandom::fill(&mut bytes).expect("the operating system gives random bytes");
+    SendKey::from_bytes(bytes)
+}
+
+/// Make a send with a new key. Once a try may have reached the daemon, make it again with
+/// the same key, through the time that the daemon is down or stuck, until a daemon replies:
+/// it records the send once. A daemon that isn't there for the first try isn't waited for.
+pub fn send_once<T>(send: impl Fn(SendKey) -> Result<T, ClientError>) -> Result<T, ClientError> {
+    tried_once(&mut Patience::real(), send_key(), send)
+}
+
+pub(crate) fn tried_once<T>(
+    patience: &mut Patience,
+    key: SendKey,
+    send: impl Fn(SendKey) -> Result<T, ClientError>,
+) -> Result<T, ClientError> {
+    patience.send(|| send(key.clone()))
 }
 
 pub fn client(ctx: &Ctx) -> Result<Client, Box<dyn Error>> {
@@ -589,9 +609,10 @@ mod tests {
     use super::*;
     use crate::app;
     use crate::patience::tests::Seen;
-    use crate::patience::{BACK, DOWN};
+    use crate::patience::{BACK, DOWN, STUCK};
     use crate::test_daemon::{Counted, daemon, sender};
     use hicli::{Stop, cli};
+    use std::cell::RefCell;
     use std::sync::Arc;
 
     #[test]
@@ -671,7 +692,7 @@ mod tests {
         let client = Client::new(address);
         let ask = Ask::new(None, "?");
         let (question, answer) =
-            ask_once(&client, &sender(), ask, vec![], Some(&mut patience)).unwrap();
+            ask_once(&client, &sender(), ask, vec![], &mut patience, true).unwrap();
         drop(patience);
         assert_eq!((question, answer), ("7".parse().unwrap(), Some(closed)));
         assert_eq!(seen.take(), ["1s", DOWN, "500ms", BACK]);
@@ -704,7 +725,9 @@ mod tests {
     #[test]
     fn without_a_wait_an_absent_daemon_fails_at_once() {
         let client = Client::new("inproc://never");
-        let failed = ask_once(&client, &sender(), Ask::new(None, "?"), vec![], None);
+        let mut patience = Patience::new(|_| panic!("waited"), |line| panic!("{line}"));
+        let ask = Ask::new(None, "?");
+        let failed = ask_once(&client, &sender(), ask, vec![], &mut patience, false);
         let failed = failed.unwrap_err();
         let failed = failed.downcast_ref::<ClientError>();
         assert!(
@@ -728,7 +751,7 @@ mod tests {
         });
         let client = Client::new(address);
         let ask = Ask::new(None, "?");
-        let (_, answer) = ask_once(&client, &sender(), ask, vec![], Some(&mut patience)).unwrap();
+        let (_, answer) = ask_once(&client, &sender(), ask, vec![], &mut patience, true).unwrap();
         drop(patience);
         assert_eq!(answer, Some(closed));
         assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
@@ -736,30 +759,30 @@ mod tests {
         running.take().unwrap().stop();
     }
 
+    /// The daemon records a send with a key that it knows once: see the hub's tests.
     #[test]
-    fn a_question_that_a_daemon_may_have_got_is_never_posted_again() {
+    fn a_send_that_a_daemon_may_have_got_is_made_again_with_the_same_key() {
         let sent = || {
             Ok(Sent {
                 id: "7".parse().unwrap(),
                 known_repos: vec![],
             })
         };
-        for unanswered in [
-            ClientError::Lost(nng::Error::ConnectionReset),
-            ClientError::NoReply(nng::Error::TimedOut),
-        ] {
-            let mut posts = [Err(ClientError::NotRunning), Err(unanswered), sent()].into_iter();
-            let mut posted = 0;
-            let seen = Seen::default();
-            let failed = post_once(Some(&mut seen.patience()), || {
-                posted += 1;
-                posts.next().unwrap()
-            })
-            .unwrap_err();
-            assert_eq!(posted, 2);
-            assert!(failed.to_string().contains("not sent again"), "{failed}");
-            assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
-        }
+        let lost = || Err(ClientError::Lost(nng::Error::ConnectionReset));
+        let stuck = || Err(ClientError::NoReply(nng::Error::TimedOut));
+        let posts =
+            RefCell::new([lost(), Err(ClientError::NotRunning), stuck(), sent()].into_iter());
+        let keys = RefCell::new(Vec::new());
+        let seen = Seen::default();
+        let key = SendKey::from_bytes([1; KEY_BYTES]);
+        let got = tried_once(&mut seen.patience(), key.clone(), |key| {
+            keys.borrow_mut().push(key);
+            posts.borrow_mut().next().unwrap()
+        });
+        assert_eq!(got.unwrap().id, "7".parse().unwrap());
+        assert_eq!(keys.take(), [key.clone(), key.clone(), key.clone(), key]);
+        assert_eq!(seen.take(), [DOWN, "500ms", "1s", STUCK, "2s", BACK]);
+        assert_ne!(send_key(), send_key());
     }
 
     #[test]

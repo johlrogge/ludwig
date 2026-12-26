@@ -63,6 +63,26 @@ impl<'a> Patience<'a> {
         self.call_while(|error| error.is_down().then_some(DOWN), call)
     }
 
+    /// Like [`call`](Self::call), but a daemon that isn't there for the first try isn't
+    /// waited for. Once a try may have reached one, the call is made again until a daemon
+    /// replies: for a send whose key, the same in every try, has it recorded once.
+    pub fn send<T>(
+        &mut self,
+        call: impl FnMut() -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        let mut reached = false;
+        let again = |error: &ClientError| {
+            reached |= !matches!(error, ClientError::NotRunning);
+            match error {
+                _ if !reached => None,
+                error if error.is_down() => Some(DOWN),
+                ClientError::NoReply(_) => Some(STUCK),
+                _ => None,
+            }
+        };
+        self.call_while(again, call)
+    }
+
     /// Like [`call`](Self::call), but only while no daemon is reached: a call that one may
     /// have received, but not replied to, is not made again.
     pub fn reach<T>(
@@ -78,14 +98,14 @@ impl<'a> Patience<'a> {
     /// `again` tells why an error is followed by another call, if it is.
     fn call_while<T>(
         &mut self,
-        again: impl Fn(&ClientError) -> Option<&'static str>,
+        mut again: impl FnMut(&ClientError) -> Option<&'static str>,
         mut call: impl FnMut() -> Result<T, ClientError>,
     ) -> Result<T, ClientError> {
         let mut retry = FIRST_RETRY;
         let mut told = None;
         loop {
             let result = call();
-            let Some(why) = result.as_ref().err().and_then(&again) else {
+            let Some(why) = result.as_ref().err().and_then(&mut again) else {
                 if told.is_some() {
                     (self.tell)(BACK);
                 }
@@ -176,6 +196,30 @@ pub mod tests {
         let mut replies = [down(), stuck(), Ok(7)].into_iter();
         let got = seen.patience().call_while_down(|| replies.next().unwrap());
         assert!(matches!(got, Err(ClientError::NoReply(_))));
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+    }
+
+    #[test]
+    fn a_send_is_made_again_only_once_a_try_may_have_reached_a_daemon() {
+        let down = || Err(ClientError::NotRunning);
+        let stuck = || Err(ClientError::NoReply(nng::Error::TimedOut));
+        let lost = || Err(ClientError::Lost(nng::Error::ConnectionReset));
+        let seen = Seen::default();
+        let mut replies = [down(), Ok(7)].into_iter();
+        let got = seen.patience().send(|| replies.next().unwrap());
+        assert!(matches!(got, Err(ClientError::NotRunning)), "{got:?}");
+        assert_eq!(seen.take(), Vec::<String>::new());
+
+        let mut replies = [stuck(), down(), lost(), stuck(), Ok(7)].into_iter();
+        let got = seen.patience().send(|| replies.next().unwrap());
+        assert_eq!(got.unwrap(), 7);
+        let told = [STUCK, "500ms", DOWN, "1s", "2s", STUCK, "4s", BACK];
+        assert_eq!(seen.take(), told);
+
+        let refused = || Err(ClientError::Refused("no".into()));
+        let mut replies = [lost(), refused(), Ok(7)].into_iter();
+        let got = seen.patience().send(|| replies.next().unwrap());
+        assert_eq!(got.unwrap_err().to_string(), "no");
         assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
     }
 

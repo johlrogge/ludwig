@@ -285,7 +285,11 @@ impl Bus {
             return Err(Refusal::AlreadyClosed(item));
         }
         let taken = (!message.is_taken()).then_some(Value::Taken { message: item });
-        let values = taken.into_iter().chain([Value::Reply { item, text }]);
+        let values = taken.into_iter().chain([Value::Reply {
+            item,
+            text,
+            key: None,
+        }]);
         Ok(self.by_session(speaker, values, now))
     }
 
