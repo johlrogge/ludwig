@@ -105,6 +105,11 @@ export interface View {
   readonly problem: string | null;
   /** The most memory all sessions may use together, ready to show. */
   readonly sharedLimit: string;
+  /**
+   * The disks with the listed repos, Ludwig's data and the Nix store, as last looked at. A
+   * low one is in the problem too.
+   */
+  readonly disks: readonly Disk[];
   /** The devices that may use the page over the network, oldest first. */
   readonly devices: readonly Device[];
   /**
@@ -262,6 +267,24 @@ export interface Managed {
   /** Whether the run is the last one known, because the latest look at it failed. */
   readonly stale: boolean;
   readonly run: Run;
+  /**
+   * What it takes of the disks, as last measured, ready to show: "Takes 143 GB: checkout
+   * 85 GB (builds 80 GB), 4 worktrees 58 GB, home 3 GB; measured 21 Dec 14:05". Null before
+   * that, and when not listed.
+   */
+  readonly disk: string | null;
+}
+
+/** A disk, with amounts ready to show. */
+export interface Disk {
+  /** Where it is mounted, such as "/home". */
+  readonly mount: string;
+  /** What is on it, such as "ludwig, mdma, Ludwig's data, /nix". */
+  readonly holds: string;
+  readonly free: string;
+  readonly size: string;
+  /** Whether it has less free than the operator's threshold. */
+  readonly low: boolean;
 }
 
 /** What Ludwig runs for a repo. Sessions the operator opened are not in it. */

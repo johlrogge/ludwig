@@ -10,6 +10,7 @@ mod calls;
 mod checks;
 mod colors;
 mod decks;
+mod disks;
 mod drafts;
 mod errands;
 mod goal_tree;
@@ -52,6 +53,7 @@ pub use checks::{ANSWER, NotResponding, RESTARTS, RestartShown, SILENT, UNTAKEN}
 use checks::{Checks, Decided, Joined, Seen, Step};
 pub use decks::{Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage};
 use decks::{Sources, presence};
+pub use disks::{DiskView, MARGIN, Watched};
 use drafts::Keeper;
 pub use drafts::{Drafts, DraftsError, LARGEST_DRAFTS};
 use errands::Errands;
@@ -213,6 +215,14 @@ struct Shared {
     /// Outside the owner's lock too: a disk may take its time.
     repo_files: Files,
     looking_at_issues: Mutex<()>,
+    /// Outside the owner's lock too: a walk through a big repo takes seconds.
+    disks: Box<dyn disk::Disks>,
+    /// Held while looking at the free space, and while measuring the repos: never two
+    /// walks at once.
+    measuring_space: Mutex<()>,
+    measuring_sizes: Mutex<()>,
+    /// Ends the measuring that goes on, when it is given up.
+    sizes_stop: Mutex<disk::Stop>,
     /// Tells every look that waits of a new subscriber.
     visits: Notify,
     /// What runs the commands that sessions ask for, and fetches their secrets: outside
@@ -247,6 +257,9 @@ struct Owner {
     sessions_turn: Turn,
     shelves: Shelves,
     issues_turn: Turn,
+    disks: disks::Disks,
+    space_turn: Turn,
+    sizes_turn: Turn,
     calls: Calls,
     checks: Checks,
     progress: Progress,
@@ -316,6 +329,9 @@ impl Hub {
             sessions_turn: Turn::default(),
             shelves: Shelves::new(&runner),
             issues_turn: Turn::default(),
+            disks: disks::Disks::default(),
+            space_turn: Turn::default(),
+            sizes_turn: Turn::default(),
             calls: Calls::default(),
             checks: Checks::new(opened),
             progress: Progress::default(),
@@ -341,6 +357,10 @@ impl Hub {
             looking_at_sessions: Mutex::new(()),
             repo_files,
             looking_at_issues: Mutex::new(()),
+            disks: Box::new(disk::MemoryDisks::default()),
+            measuring_space: Mutex::new(()),
+            measuring_sizes: Mutex::new(()),
+            sizes_stop: Mutex::default(),
             visits: Notify::new(),
             doers: Doers::default(),
             keeper: Mutex::new(keeper),
@@ -435,6 +455,106 @@ impl Hub {
         owner.issues_turn.give_up();
         let now = (owner.now)();
         owner.shelves.give_up(OVERDUE, now);
+        owner.publish();
+    }
+
+    /// Watch the free space on the disks of the listed repos, of their session homes and of
+    /// `watched`, in `disks`, and measure what each repo takes there. Until this, nothing
+    /// is watched. Only before the hub is cloned.
+    pub fn with_disks(mut self, disks: impl disk::Disks + 'static, watched: Watched) -> Self {
+        let shared = Arc::get_mut(&mut self.0);
+        let shared = shared.expect("the hub is given its disks before it is shared");
+        shared.disks = Box::new(disks);
+        let owner = shared.owner.get_mut().expect("nothing panicked yet");
+        owner.disks = disks::Disks::watching(&shared.runner, watched);
+        self
+    }
+
+    /// Look at the free space on the disks, and show it if that is something new. The
+    /// coordinator hears of each disk that became low; if that can't be recorded, the next
+    /// look tries again. This waits for the disk, and nothing else waits for it.
+    pub fn look_at_space(&self) {
+        let _looking = self.0.measuring_space.lock();
+        let _looking = _looking.expect("a look at the free space panicked");
+        let (turn, places) = {
+            let owner = self.owner();
+            (owner.space_turn, owner.disks.places())
+        };
+        let looks = places.into_iter().map(|(place, path)| {
+            let space = self.0.disks.space(&path);
+            (place, space)
+        });
+        let looks = looks.collect();
+        let falling = {
+            let mut owner = self.owner();
+            if owner.space_turn != turn {
+                return;
+            }
+            owner.disks.take_space(looks);
+            owner.publish();
+            owner.disks.falling()
+        };
+        if falling.is_empty() {
+            return;
+        }
+        let mut owner = self.writing();
+        for device in owner.disks.falling() {
+            let now = (owner.now)();
+            let Some(text) = owner.disks.fell_text(device, now) else {
+                continue;
+            };
+            let told = owner.tell_coordinator(text).map_err(|e| e.to_string());
+            if let Some(problem) = owner.disks.told(device, told) {
+                eprintln!("ludwig: {problem}");
+            }
+        }
+        owner.publish();
+    }
+
+    /// The same as [`Self::give_up_refresh`], for the look at the free space.
+    pub fn give_up_space(&self) {
+        let mut owner = self.owner();
+        owner.space_turn.give_up();
+        owner.disks.give_up_space(OVERDUE);
+        owner.publish();
+    }
+
+    /// Measure what each listed repo takes, one after another, and show each as it is
+    /// measured. This waits for the disk, and nothing else waits for it.
+    pub fn measure_sizes(&self) {
+        let _measuring = self.0.measuring_sizes.lock();
+        let _measuring = _measuring.expect("a measuring of the repos panicked");
+        let stop = disk::Stop::default();
+        let (turn, dirs) = {
+            let owner = self.owner();
+            // Under the owner's lock, so that a give-up before it stops this one.
+            *self.0.sizes_stop.lock().expect("a give-up panicked") = stop.clone();
+            (owner.sizes_turn, owner.disks.dirs())
+        };
+        for dirs in dirs {
+            let began = (self.owner().now)();
+            let checkout = self.0.disks.size(&dirs.checkout, &stop);
+            let home = self.0.disks.size(&dirs.home, &stop);
+            let mut owner = self.owner();
+            if owner.sizes_turn != turn {
+                return;
+            }
+            owner.disks.take_sizes(&dirs.repo, checkout, home, began);
+            owner.publish();
+        }
+    }
+
+    /// The same as [`Self::give_up_refresh`], for the measuring of the repos; the walk
+    /// that goes on ends at its next directory.
+    pub fn give_up_sizes(&self) {
+        let mut owner = self.owner();
+        self.0
+            .sizes_stop
+            .lock()
+            .expect("a measuring panicked")
+            .stop();
+        owner.sizes_turn.give_up();
+        owner.disks.give_up_sizes();
         owner.publish();
     }
 
@@ -1350,6 +1470,7 @@ impl Owner {
             runs: &self.runs,
             activities: &self.activities,
             shelves: &self.shelves,
+            disks: &self.disks,
             calls: &self.calls,
             checks: &self.checks,
             progress: &self.progress,
@@ -2138,6 +2259,47 @@ mod tests {
             ),
             |job| job(),
         );
+        // The repos and Ludwig's data are on the home disk, and /nix on the root disk;
+        // mdma's build fills its checkout, and a file in it can't be read.
+        let disks = disk::MemoryDisks::default();
+        let space = |device, mount: &str, free, size| disk::Space {
+            device,
+            mount: mount.into(),
+            free: Bytes(free),
+            size: Bytes::gb(size),
+        };
+        let at_home =
+            ["ludwig", "utsikt", "mdma", "beacon", "kiosk"].map(|of| format!("/projects/{of}"));
+        for place in at_home.iter().map(String::as_str).chain(["/data/ludwig"]) {
+            disks.has(place, Ok(space(1, "/home", 51 << 30, 324)));
+        }
+        disks.has("/nix", Ok(space(2, "/", 36 << 30, 118)));
+        let tally = |total: u64, builds: u64, worktrees: &[u64], unreadable| disk::Tally {
+            total: Bytes::gb(total),
+            builds: Bytes::gb(builds),
+            worktrees: worktrees
+                .iter()
+                .enumerate()
+                .map(|(n, gb)| {
+                    (
+                        format!("/projects/x/.claude/worktrees/{n}").into(),
+                        Bytes::gb(*gb),
+                    )
+                })
+                .collect(),
+            unreadable,
+        };
+        disks.takes("/projects/ludwig", Ok(tally(62, 2, &[20, 20, 18], 0)));
+        disks.takes("/projects/mdma", Ok(tally(85, 80, &[], 1)));
+        disks.takes("/data/ludwig/homes/mdma", Ok(tally(3, 0, &[], 0)));
+        let data = std::path::PathBuf::from("/data/ludwig");
+        let watched = Watched {
+            instance: runner::Instance::new(&data, std::path::Path::new("/run/user/1000")),
+            data,
+            nix: Some("/nix".into()),
+            warn: Bytes::gb(20),
+        };
+        let hub = hub.with_disks(disks, watched);
         for name in [&ludwig, &mdma] {
             hub.0.runner.start(name, Conversation::New).unwrap();
         }
@@ -2167,6 +2329,8 @@ mod tests {
         hub.refresh();
         hub.refresh_sessions();
         hub.refresh_issues();
+        hub.look_at_space();
+        hub.measure_sizes();
         // A session of utsikt waits in `ludwig inbox`, and one of ludwig says what it does and
         // waits for its answer to 3.
         let of = |repo: &RepoName, id: &str| {
@@ -2899,6 +3063,8 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod disks_tests;
 #[cfg(test)]
 mod drafts_tests;
 #[cfg(test)]

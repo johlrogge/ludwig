@@ -10,6 +10,7 @@ attachment.workspace = true
 axum.workspace = true
 bus.workspace = true
 checkouts.workspace = true
+disk.workspace = true
 chrono.workspace = true
 errand.workspace = true
 fact-log.workspace = true

@@ -6,8 +6,8 @@ use serde::Deserialize;
 const MB: u64 = 1 << 20;
 const GB: u64 = 1 << 30;
 
-/// An amount of memory. It is written and shown in the units systemd uses, where 1 GB is
-/// 1024 MB.
+/// An amount of memory or disk. It is written and shown in the units systemd uses, where
+/// 1 GB is 1024 MB.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
 #[serde(try_from = "String")]
 pub struct Bytes(pub u64);

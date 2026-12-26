@@ -186,6 +186,8 @@ pub struct Sources<'a> {
     pub runs: &'a Runs,
     pub activities: &'a Activities,
     pub shelves: &'a Shelves,
+    /// The free space on the disks, and what the repos take of it.
+    pub disks: &'a crate::disks::Disks,
     pub calls: &'a Calls,
     /// Whether the sessions that Ludwig started still hear it.
     pub checks: &'a Checks,

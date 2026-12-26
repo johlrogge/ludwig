@@ -128,18 +128,29 @@ Deno.test("the sample view is shown in full, what waits first", () => {
       "ludwig /projects/ludwig",
       "Running since 21 Dec 12:01, using 1.2 GB of 8 GB, 14 processes",
       "Join it in any terminal: ludwig join ludwig",
+      "Takes 62 GB: checkout 4 GB (builds 2 GB), 3 worktrees 58 GB, home 0 MB; measured 21 Dec 12:03",
     ],
     [
       "utsikt /projects/utsikt",
       "Stopped",
+      "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03",
       "This is the last that was known: the latest look at it failed.",
     ],
     [
       "mdma /projects/mdma",
       "Failed 21 Dec 12:10: it used more memory than its limit",
+      "Takes at least 88 GB: checkout 85 GB (builds 80 GB), home 3 GB; measured 21 Dec 12:03",
     ],
-    ["beacon /projects/beacon", "Not known: this wasn't read yet."],
-    ["kiosk /projects/kiosk", "Ended, but 2 processes of it are still there"],
+    [
+      "beacon /projects/beacon",
+      "Not known: this wasn't read yet.",
+      "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03",
+    ],
+    [
+      "kiosk /projects/kiosk",
+      "Ended, but 2 processes of it are still there",
+      "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03",
+    ],
     [
       "old /projects/old",
       "Running since 21 Dec 12:01, using 320 MB of 4 GB, 5 processes",
@@ -1045,6 +1056,45 @@ Deno.test("a problem is shown with the repos, and so is the shared limit", () =>
   );
   assert.deepEqual(texts(alerts), ["Line 3 is no repo"]);
   assert.equal(repos.all("li").length, sample.managed.length);
+});
+
+Deno.test("the disks are shown with the repos, and so is what each repo takes", () => {
+  const [ludwig, utsikt, mdma] = sample.managed;
+  const oneTree =
+    "Takes 62 GB: checkout 4 GB, 1 worktree 58 GB, home 0 MB; measured 21 Dec 12:03";
+  const { root, dispatch } = open(arrived(sample));
+  const repos = section(root, "repos");
+  const notes = texts(repos.all("p")).filter((text) =>
+    text.startsWith("The disk")
+  );
+  assert.deepEqual(notes, [
+    "The disk /home has 51 GB free of 324 GB; it holds ludwig, utsikt, mdma, beacon, kiosk, Ludwig's data.",
+    "The disk / has 36 GB free of 118 GB; it holds /nix.",
+  ]);
+  const taking = (root: typeof repos) =>
+    texts(root.all("p")).filter((text) => text.startsWith("Takes"));
+  assert.deepEqual(taking(repos).slice(0, 3), [
+    "Takes 62 GB: checkout 4 GB (builds 2 GB), 3 worktrees 58 GB, home 0 MB; measured 21 Dec 12:03",
+    "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03",
+    "Takes at least 88 GB: checkout 85 GB (builds 80 GB), home 3 GB; measured 21 Dec 12:03",
+  ]);
+  const low = { ...sample.disks[1]!, low: true };
+  dispatch(arrived({
+    ...sample,
+    disks: [sample.disks[0]!, low],
+    managed: [{ ...ludwig!, disk: oneTree }, { ...utsikt!, disk: null }, mdma!],
+  }));
+  const changed = section(root, "repos");
+  const failed = changed.all("p").filter((p) =>
+    p.getAttribute("class") === "failed" && p.text.startsWith("The disk")
+  );
+  assert.deepEqual(texts(failed), [
+    "The disk / has 36 GB free of 118 GB; it holds /nix.",
+  ]);
+  assert.deepEqual(taking(changed).slice(0, 2), [
+    "Takes 62 GB: checkout 4 GB, 1 worktree 58 GB, home 0 MB; measured 21 Dec 12:03",
+    "Takes at least 88 GB: checkout 85 GB (builds 80 GB), home 3 GB; measured 21 Dec 12:03",
+  ]);
 });
 
 Deno.test("only a session that is not isolated says so", () => {

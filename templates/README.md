@@ -15,6 +15,8 @@ What a repo gets, and from where. Copied by hand for now; #4 (bootstrap a repo) 
 
 `templates/repos.json` is not for a repo but for the operator: a copy in `~/.config/ludwig/` lists the repos that Ludwig starts sessions for.
 
+Beside `repos`, `"disk": {"warn": "20G"}` says when a disk is low: every disk with a listed repo, the sessions' homes, Ludwig's data or `/nix` that has less free than `warn` (in G or M; 20G if it isn't given) is a problem on the page, and the coordinator is told once, with the repos that take most of it, until it has 5 GB more than `warn` free again. Free space is looked at each minute; what each repo takes (its directory, with its builds, the directories with a `CACHEDIR.TAG`, and the worktrees that its git lists, and its session's home) every half hour, the first time two minutes after the daemon starts. Ludwig never deletes anything; collecting `/nix` is yours. Disks are told apart by their device, so btrfs subvolumes of one disk show as disks of their own, each with the same free space.
+
 - `dir`: the repo's main checkout. The repo is called what that directory is called. Its devenv shell must have `claude` and `ludwig`.
 - `read`: other directories that its session may read, such as `["~/projects/modular-digital-music-array"]`. Nothing if it isn't given. Refused, also through a symbolic link: your home itself, anything hidden in it (keys, logins and settings are there), Ludwig's own files, and directories with sockets, such as `/run` and `/nix`.
 - `memory`: the most its session may use, in G or M; 8G if it isn't given.

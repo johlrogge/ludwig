@@ -32,6 +32,9 @@ pub use ssh::{BadHost, Ssh, SshHost};
 /// What a session may use when the list doesn't say.
 const DEFAULT_MEMORY: Bytes = Bytes::gb(8);
 
+/// A disk with less free than this is low, when the list doesn't say.
+pub const DEFAULT_WARN: Bytes = Bytes::gb(20);
+
 /// A repo that Ludwig can start a session for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Repo {
@@ -56,6 +59,27 @@ pub struct List {
     pub repos: Vec<Repo>,
     /// What is wrong with the rest.
     pub problems: Vec<BadEntry>,
+    pub disk: DiskSettings,
+}
+
+/// How Ludwig watches the disks, the same for each of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskSettings {
+    /// A disk with less free than this is low: a problem, and the coordinator is told.
+    pub warn: Bytes,
+}
+
+impl Default for DiskSettings {
+    fn default() -> Self {
+        Self { warn: DEFAULT_WARN }
+    }
+}
+
+/// `"disk": {"warn": "20G"}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiskEntry {
+    warn: Option<Bytes>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +90,9 @@ pub enum BadEntry {
     /// Anything beside the entries, such as `repo` for `repos`.
     #[error("unknown setting `{0}`")]
     Setting(String),
+    /// What the disks are watched by; what the list doesn't say is the default.
+    #[error("disk: {0}; the default is used")]
+    Disk(String),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -110,6 +137,7 @@ pub enum ReposError {
 struct File {
     #[serde(default)]
     repos: Vec<Value>,
+    disk: Option<Value>,
     #[serde(flatten)]
     unknown: BTreeMap<String, Value>,
 }
@@ -177,11 +205,23 @@ fn parse(
     lookup: &impl Lookup,
     own: &[PathBuf],
 ) -> Result<List, ReposError> {
-    let File { repos, unknown } = serde_json::from_str(text)?;
+    let File {
+        repos,
+        disk,
+        unknown,
+    } = serde_json::from_str(text)?;
     let mut list = List {
         repos: Vec::new(),
         problems: unknown.into_keys().map(BadEntry::Setting).collect(),
+        disk: DiskSettings::default(),
     };
+    match disk.map(DiskEntry::deserialize).transpose() {
+        Ok(entry) => {
+            let warn = entry.and_then(|entry| entry.warn);
+            list.disk.warn = warn.unwrap_or(DEFAULT_WARN);
+        }
+        Err(e) => list.problems.push(BadEntry::Disk(e.to_string())),
+    }
     let mut guarded = guarded(&repos, home);
     guarded.extend_from_slice(own);
     let places = Places {
@@ -733,6 +773,27 @@ mod tests {
         let list = parse_plain(r#"{ "repo": [], "repos": [{ "dir": "/a" }] }"#).unwrap();
         assert_eq!(list.repos.len(), 1);
         assert_eq!(problems(&list), ["unknown setting `repo`"]);
+    }
+
+    #[test]
+    fn the_disks_are_low_under_what_the_list_says() {
+        let list = parse_plain(r#"{ "disk": { "warn": "50G" } }"#).unwrap();
+        assert_eq!(list.disk.warn, Bytes::gb(50));
+        assert!(list.problems.is_empty());
+        for text in [r#"{}"#, r#"{ "disk": {} }"#] {
+            assert_eq!(parse_plain(text).unwrap().disk.warn, Bytes::gb(20));
+        }
+        for (text, why) in [
+            (r#"{ "disk": { "warn": "lots" } }"#, "an amount of memory"),
+            (r#"{ "disk": { "free": "5G" } }"#, "unknown field `free`"),
+            (r#"{ "disk": 5 }"#, "invalid type"),
+        ] {
+            let list = parse_plain(text).unwrap();
+            assert_eq!(list.disk.warn, Bytes::gb(20));
+            let problems = problems(&list);
+            assert!(problems[0].starts_with("disk: "), "{problems:?}");
+            assert!(problems[0].contains(why), "{problems:?}");
+        }
     }
 
     #[test]

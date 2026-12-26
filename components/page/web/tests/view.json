@@ -384,7 +384,8 @@
         "processes": 14,
         "join": "ludwig join ludwig",
         "isolated": true
-      }
+      },
+      "disk": "Takes 62 GB: checkout 4 GB (builds 2 GB), 3 worktrees 58 GB, home 0 MB; measured 21 Dec 12:03"
     },
     {
       "name": "utsikt",
@@ -394,7 +395,8 @@
       "stale": true,
       "run": {
         "state": "stopped"
-      }
+      },
+      "disk": "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03"
     },
     {
       "name": "mdma",
@@ -406,7 +408,8 @@
         "state": "failed",
         "at": "21 Dec 12:10",
         "why": "it used more memory than its limit"
-      }
+      },
+      "disk": "Takes at least 88 GB: checkout 85 GB (builds 80 GB), home 3 GB; measured 21 Dec 12:03"
     },
     {
       "name": "beacon",
@@ -416,7 +419,8 @@
       "stale": false,
       "run": {
         "state": "unknown"
-      }
+      },
+      "disk": "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03"
     },
     {
       "name": "kiosk",
@@ -427,7 +431,8 @@
       "run": {
         "state": "leftBehind",
         "processes": 2
-      }
+      },
+      "disk": "Takes 0 MB: checkout 0 MB, home 0 MB; measured 21 Dec 12:03"
     },
     {
       "name": "old",
@@ -443,11 +448,28 @@
         "processes": 5,
         "join": "ludwig join old",
         "isolated": false
-      }
+      },
+      "disk": null
     }
   ],
   "problem": "line 9: there is no directory /projects/gone\nkiosk wishes for red; beacon has it\nutsikt: no answer\nbeacon: systemctl gave MemoryMax as \"\"",
   "sharedLimit": "20 GB",
+  "disks": [
+    {
+      "mount": "/home",
+      "holds": "ludwig, utsikt, mdma, beacon, kiosk, Ludwig's data",
+      "free": "51 GB",
+      "size": "324 GB",
+      "low": false
+    },
+    {
+      "mount": "/",
+      "holds": "/nix",
+      "free": "36 GB",
+      "size": "118 GB",
+      "low": false
+    }
+  ],
   "decks": [
     {
       "repo": "ludwig",
