@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bus::{Ask, Door, MessageId, Parts, RepoName, Speaker};
 use checkouts::GitCheckouts;
@@ -55,6 +55,9 @@ const ISSUES_INTERVAL: Duration = Duration::from_secs(5);
 /// How long a look may take before the page says that nothing is known. The programs it asks
 /// have limits of their own, but a disk that doesn't answer has none.
 const OVERDUE: Duration = Duration::from_secs(12);
+
+/// A request that takes this long to be served is told in the daemon's output.
+const SLOW: Duration = Duration::from_secs(1);
 
 /// The web page's port on 127.0.0.1, 5839 unless given
 #[derive(Debug, Clone, Arg)]
@@ -388,16 +391,28 @@ fn repo_in(dir: &Path) -> Result<Option<RepoName>, String> {
     }
 }
 
-/// All calls through one door come through here, so what waits for systemd does that on a
-/// thread of its own.
+/// All calls through one door come through here. Each is served on a thread of its own, so
+/// that one that waits, for systemd, git or the disk, never holds up the next.
 pub fn respond(hub: &Hub, door: &Door, call: Call, responder: Responder) {
-    match call {
-        Call::Operator(_) => {
-            let (hub, door) = (hub.clone(), door.clone());
-            thread::spawn(move || responder.reply(&reply(&hub, &door, call)));
+    let (hub, door) = (hub.clone(), door.clone());
+    thread::spawn(move || {
+        let (kind, began) = (call.kind(), Instant::now());
+        let reply = reply(&hub, &door, call);
+        if let Some(slow) = slow(kind, &door, began.elapsed()) {
+            eprintln!("{slow}");
         }
-        Call::Session { .. } => responder.reply(&reply(hub, door, call)),
-    }
+        responder.reply(&reply);
+    });
+}
+
+/// What the daemon's output says of a request that took long enough to be served to hold up
+/// whoever waited for it. A lock that held it up says so too, just before.
+fn slow(kind: &str, door: &Door, took: Duration) -> Option<String> {
+    let through = match door {
+        Door::Shared => "the shared socket".to_owned(),
+        Door::Of(repo) => format!("the socket of {repo}"),
+    };
+    (took >= SLOW).then(|| format!("ludwig: a {kind} request through {through} took {took:.1?}"))
 }
 
 /// The door decides first who speaks, whatever is asked.
@@ -1195,5 +1210,82 @@ mod tests {
             stop.stop();
             serving.join().unwrap().unwrap();
         });
+    }
+
+    /// Stores what it is given once the test lets it, and says when it is asked.
+    struct SlowLog {
+        log: MemoryLog,
+        asked: mpsc::Sender<()>,
+        go_on: Receiver<()>,
+    }
+
+    impl fact_log::Log for SlowLog {
+        fn read(&self) -> Result<Vec<bus::Fact>, fact_log::LogError> {
+            self.log.read()
+        }
+
+        fn append(&mut self, facts: &[bus::Fact]) -> Result<(), fact_log::LogError> {
+            self.asked.send(()).unwrap();
+            self.go_on.recv().unwrap();
+            self.log.append(facts)
+        }
+    }
+
+    #[test]
+    fn a_slow_disk_holds_up_no_wait_through_the_same_door() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let ((asked, was_asked), (go_on, wait)) = (channel(), channel());
+        let slow = SlowLog {
+            log: MemoryLog::default(),
+            asked,
+            go_on: wait,
+        };
+        let hub = Hub::open(
+            slow,
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
+            MemoryFiles::default(),
+            goals::MemoryFiles::default(),
+            hub::Stores::in_memory(),
+            vec![],
+        )
+        .unwrap();
+        let [a, b] = ["a", "b"].map(|name| Sender {
+            id: format!("session-{name}").parse().unwrap(),
+            dir: format!("/projects/{name}"),
+            repo: name.parse().unwrap(),
+        });
+        let server = Server::listen("inproc://slow-disk").unwrap();
+        let stop = server.stopper();
+        let client = || Client::new("inproc://slow-disk");
+        thread::scope(|scope| {
+            // Dropped by a failure, which then ends the store, and the test.
+            let go_on = go_on;
+            let serving = scope.spawn(|| {
+                server.run(|call, responder| respond(&hub, &Door::Shared, call, responder))
+            });
+            let asking = scope.spawn(|| client().ask(a.clone(), Ask::new(None, "Merge?"), vec![]));
+            was_asked.recv().unwrap();
+            assert_eq!(client().next_message(b.clone()).unwrap(), None);
+            let refused = client().answer_to(a.clone(), "1".parse().unwrap());
+            assert!(refused.is_err(), "not stored yet");
+            assert!(!asking.is_finished());
+            go_on.send(()).unwrap();
+            assert_eq!(asking.join().unwrap().unwrap().id, "1".parse().unwrap());
+            stop.stop();
+            serving.join().unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_request_that_held_up_its_caller_is_told() {
+        let mdma = Door::Of("mdma".parse().unwrap());
+        let told = slow("next_message", &mdma, Duration::from_millis(6200));
+        let expected = "ludwig: a next_message request through the socket of mdma took 6.2s";
+        assert_eq!(told.as_deref(), Some(expected));
+        assert_eq!(slow("ask", &Door::Shared, Duration::from_millis(999)), None);
     }
 }

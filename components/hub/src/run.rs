@@ -187,7 +187,7 @@ impl Hub {
             _ => None,
         };
         let id = {
-            let mut owner = self.owner();
+            let mut owner = self.writing();
             let now = (owner.now)();
             if let Some(id) = owner.errands.going(repo, now) {
                 return Err(RunError::Going {
@@ -299,7 +299,7 @@ impl Hub {
     /// The operator's yes or no to a run that waits for it.
     pub fn answer_run(&self, id: ErrandId, run: bool) -> Result<(), HubError> {
         {
-            let mut owner = self.owner();
+            let mut owner = self.writing();
             let now = (owner.now)();
             let errand = owner.errands.get(id).ok_or(RunError::Unknown(id))?;
             let session = errand.session.clone();
@@ -423,7 +423,7 @@ impl Hub {
             let why = "Ludwig failed while running it".to_owned();
             (RunOutcome::NotRun(why), None)
         });
-        let mut owner = self.owner();
+        let mut owner = self.writing();
         let now = (owner.now)();
         let fact = owner.bus.run_ended(&session, id, outcome, now);
         match owner.record(vec![fact]) {

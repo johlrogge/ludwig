@@ -1,6 +1,6 @@
 //! Requests from the CLI to the daemon, over an NNG request/reply socket. A reply doesn't
-//! wait for anybody's answer: a client that does asks again. Only what needs systemd takes
-//! time, and it holds up nothing else.
+//! wait for anybody's answer: a client that does asks again. What takes time, for systemd,
+//! git or the disk, holds up nothing else.
 
 mod client;
 mod server;
@@ -37,6 +37,42 @@ pub enum Call {
     },
     /// From the operator, in a terminal.
     Operator(Command),
+}
+
+impl Call {
+    /// What is asked, by name, for the daemon's output: never what it carries.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Session { what, .. } => match what {
+                Request::Say { .. } => "say",
+                Request::Ask { .. } => "ask",
+                Request::Show { .. } => "show",
+                Request::Blocked { .. } => "blocked",
+                Request::Unblocked { .. } => "unblocked",
+                Request::AnswerTo(_) => "answer_to",
+                Request::Arrive => "arrive",
+                Request::NextMessage => "next_message",
+                Request::Take(_) => "take",
+                Request::Unanswered => "unanswered",
+                Request::Reply { .. } => "reply",
+                Request::Files(_) => "files",
+                Request::Guide => "guide",
+                Request::Doing(_) => "doing",
+                Request::OnIssue { .. } => "on_issue",
+                Request::Told { .. } => "told",
+                Request::Listening => "listening",
+                Request::Run { .. } => "run",
+                Request::RunResult(_) => "run_result",
+                Request::Commands => "commands",
+            },
+            Self::Operator(command) => match command {
+                Command::Start { .. } => "start",
+                Command::Stop { .. } => "stop",
+                Command::Run(_) => "run_now",
+                Command::RunAnswer { .. } => "run_answer",
+            },
+        }
+    }
 }
 
 /// What a session can ask for.

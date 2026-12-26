@@ -14,6 +14,7 @@ mod drafts;
 mod errands;
 mod goal_tree;
 mod graph;
+mod held;
 mod issues;
 mod now;
 mod progress;
@@ -25,7 +26,7 @@ mod view;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
@@ -59,6 +60,7 @@ pub use goal_tree::{
 };
 use graph::Graph;
 pub use graph::{HeldUp, Need, NeedState};
+use held::{Held, OWNER, Writing};
 use issues::{Look, Shelves};
 use now::Nows;
 pub use now::{Now, RepoNow};
@@ -156,6 +158,8 @@ pub struct Hub(Arc<Shared>);
 
 struct Shared {
     owner: Mutex<Owner>,
+    /// Held by whoever records facts, outside the owner's lock: see [`Writing`].
+    log: Mutex<Box<dyn Log>>,
     /// Outside the owner's lock: asking systemd takes a while, and nothing else has to
     /// wait for it.
     runner: Runner,
@@ -194,7 +198,6 @@ type Show = dyn Fn(&Sources) -> View + Send;
 
 struct Owner {
     bus: Bus,
-    log: Box<dyn Log>,
     files: Arc<FileStore>,
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
     show: Box<Show>,
@@ -264,7 +267,6 @@ impl Hub {
         problems.extend(problem);
         let mut owner = Owner {
             bus: Bus::replay(facts),
-            log: Box::new(log),
             files: Arc::new(files),
             now: Box::new(now),
             show: Box::new(move |sources: &Sources| View::of(sources, &zone)),
@@ -292,6 +294,7 @@ impl Hub {
         owner.views = Some(watch::Sender::new(Arc::new(first)));
         Ok(Self(Arc::new(Shared {
             owner: Mutex::new(owner),
+            log: Mutex::new(Box::new(log)),
             runner,
             looking: Mutex::new(()),
             watch,
@@ -400,7 +403,7 @@ impl Hub {
     /// the session runs by then, that is what was wanted.
     pub fn work_on(&self, repo: &RepoName, issue: IssueNumber) -> Result<(), HubError> {
         let start = {
-            let mut owner = self.owner();
+            let mut owner = self.writing();
             let unknown = || WorkError::UnknownIssue {
                 repo: repo.clone(),
                 issue,
@@ -467,7 +470,7 @@ impl Hub {
     }
 
     fn overrule(&self, repo: &RepoName) -> Result<(), HubError> {
-        let mut owner = self.owner();
+        let mut owner = self.writing();
         let facts = owner.bus.operator_runs(repo, (owner.now)());
         Ok(owner.record(facts)?)
     }
@@ -486,10 +489,10 @@ impl Hub {
             (repo.name.clone(), joined)
         });
         let joined: BTreeMap<_, _> = joined.collect();
-        let restarts = self.owner().check(&joined)?;
+        let restarts = self.writing().check(&joined)?;
         for (repo, run) in restarts {
             let outcome = self.restart(&repo, &run);
-            let mut owner = self.owner();
+            let mut owner = self.writing();
             let now = (owner.now)();
             let failed = outcome.clone().err();
             let facts = owner.bus.ludwig_restarted(repo.clone(), failed, now);
@@ -747,11 +750,13 @@ impl Hub {
         ) -> Result<(MessageId, Vec<Fact>), Refusal>,
     ) -> Result<MessageId, HubError> {
         let attachments = attachment::attach(&files)?;
-        let mut owner = self.owner();
+        let mut owner = self.writing();
         let (id, facts) = decide(&owner.bus, attachments.clone(), (owner.now)())?;
-        for (attachment, file) in attachments.iter().zip(&files) {
-            owner.files.put(&attachment.hash, &file.contents)?;
-        }
+        let store = owner.files.clone();
+        owner.unlocked(|_| {
+            let mut put = attachments.iter().zip(&files);
+            put.try_for_each(|(attachment, file)| store.put(&attachment.hash, &file.contents))
+        })?;
         owner.record(facts)?;
         Ok(id)
     }
@@ -783,7 +788,7 @@ impl Hub {
         speaker: &Speaker,
         issue: Option<IssueNumber>,
     ) -> Result<bool, HubError> {
-        let mut owner = self.owner();
+        let mut owner = self.writing();
         if owner.sources().block_of(speaker.repo()).is_none() {
             return Ok(false);
         }
@@ -901,7 +906,7 @@ impl Hub {
         &self,
         decide: impl FnOnce(&Bus, DateTime<Utc>) -> Result<Vec<Fact>, Refusal>,
     ) -> Result<(), HubError> {
-        let mut owner = self.owner();
+        let mut owner = self.writing();
         let facts = decide(&owner.bus, (owner.now)())?;
         Ok(owner.record(facts)?)
     }
@@ -952,7 +957,7 @@ impl Hub {
 
     /// Spend the pairing code and pair a device: the key it proves itself with from now on.
     pub fn pair(&self, code: &str, name: DeviceName) -> Result<Token, HubError> {
-        let mut owner = self.owner();
+        let mut owner = self.writing();
         let now = (owner.now)();
         owner.pairing.redeem(code, now)?;
         let token = Token::new(&mut *owner.random);
@@ -974,7 +979,7 @@ impl Hub {
     /// The device may no longer use the page. Its event streams end at the next view, which
     /// this change is.
     pub fn revoke(&self, device: DeviceId) -> Result<(), HubError> {
-        let mut owner = self.owner();
+        let mut owner = self.writing();
         let now = (owner.now)();
         let revoked = owner.devices.revoke(device)?;
         let fact = owner.bus.of_device(revoked, now);
@@ -1017,9 +1022,15 @@ impl Hub {
         self.owner().views = None;
     }
 
-    fn owner(&self) -> MutexGuard<'_, Owner> {
-        let owner = self.0.owner.lock();
-        owner.expect("a change to the bus panicked")
+    #[track_caller]
+    fn owner(&self) -> Held<'_, Owner> {
+        Held::lock(&self.0.owner, OWNER)
+    }
+
+    /// For what records facts.
+    #[track_caller]
+    fn writing(&self) -> Writing<'_> {
+        Writing::begin(&self.0)
     }
 }
 
@@ -1055,20 +1066,18 @@ fn work_on_text(graph: &Graph, repo: &RepoName, issue: &issue::Issue) -> String 
 }
 
 impl Owner {
-    fn record(&mut self, facts: Vec<Fact>) -> Result<(), LogError> {
-        if facts.is_empty() {
-            return Ok(());
-        }
-        self.log.append(&facts)?;
+    /// Fold in facts that are stored.
+    fn apply(&mut self, facts: Vec<Fact>) {
         for fact in facts.iter().filter_map(bus::device_fact) {
             self.devices.apply(fact);
         }
         facts.iter().for_each(|fact| self.errands.apply(fact));
         self.bus.apply(facts);
         self.publish();
-        Ok(())
     }
+}
 
+impl Writing<'_> {
     /// One step of the checks for each listed repo whose run Ludwig started and that runs,
     /// as the last look found it: the runs to restart.
     fn check(
@@ -1089,25 +1098,29 @@ impl Owner {
                 _ => None,
             })
             .collect();
-        let bus = &self.bus;
+        let owner = &mut **self;
         let running_now = |repo: &RepoName| running.iter().any(|(name, ..)| name == repo);
-        self.checks.keep(running_now, |repo| bus.last_restart(repo));
+        let bus = &owner.bus;
+        owner
+            .checks
+            .keep(running_now, |repo| bus.last_restart(repo));
         let mut restarts = self.cut_off(joined, now)?;
         for (repo, run, since) in running {
             if restarts.iter().any(|(restarting, _)| *restarting == repo) {
                 continue;
             }
+            let owner = &mut **self;
             let seen = Seen {
                 run: run.clone(),
                 since,
-                working: self.nows.working(&repo),
-                heard: self.activities.last_heard(&repo, &self.runs),
-                untaken: self.bus.untaken_since(&repo),
-                restart: self.bus.last_restart(&repo),
+                working: owner.nows.working(&repo),
+                heard: owner.activities.last_heard(&repo, &owner.runs),
+                untaken: owner.bus.untaken_since(&repo),
+                restart: owner.bus.last_restart(&repo),
                 joined: joined_of(joined, &repo),
             };
-            let bus = &self.bus;
-            let step = self.checks.step(&repo, &seen, |m| bus.is_taken(m), now);
+            let bus = &owner.bus;
+            let step = owner.checks.step(&repo, &seen, |m| bus.is_taken(m), now);
             match step {
                 None => {}
                 Some(Step::Ping) => {
@@ -1186,7 +1199,9 @@ impl Owner {
         let (_, facts) = self.bus.ludwig_writes_to(coordinator, |_| text, now)?;
         Ok(self.record(facts)?)
     }
+}
 
+impl Owner {
     /// What a session that ended said it does is gone for good, and so are the reports of
     /// a run that ended.
     fn keep_progress(&mut self) {
@@ -2156,6 +2171,52 @@ mod tests {
             answer.send(()).unwrap();
         });
         assert_eq!(view(&hub).problem.as_deref(), Some("too late"));
+    }
+
+    /// Stores what it is given once the test lets it, and says when it is asked.
+    struct SlowLog {
+        log: MemoryLog,
+        asked: mpsc::Sender<()>,
+        answer: Receiver<()>,
+    }
+
+    impl Log for SlowLog {
+        fn read(&self) -> Result<Vec<Fact>, LogError> {
+            self.log.read()
+        }
+
+        fn append(&mut self, facts: &[Fact]) -> Result<(), LogError> {
+            self.asked.send(()).unwrap();
+            self.answer.recv().unwrap();
+            self.log.append(facts)
+        }
+    }
+
+    #[test]
+    fn nothing_that_only_reads_waits_while_the_disk_stores_a_fact() {
+        let ((asked, was_asked), (answer, answered)) = (channel(), channel());
+        let log = MemoryLog::default();
+        let slow = SlowLog {
+            log: log.clone(),
+            asked,
+            answer: answered,
+        };
+        let hub = open(slow);
+        std::thread::scope(|scope| {
+            // Dropped by a failure, which then ends the store, and the test.
+            let answer = answer;
+            let asking = scope.spawn(|| hub.ask(&sender(), Ask::new(None, "Merge?"), vec![]));
+            was_asked.recv().unwrap();
+            let other = hub.admit(&Door::Shared, claim("session-b")).unwrap();
+            assert!(hub.next_message(&other).is_none());
+            let first = "1".parse().unwrap();
+            assert!(hub.answer_to(&sender(), first).is_err(), "not stored yet");
+            assert_eq!(view(&hub).bus.waiting, []);
+            answer.send(()).unwrap();
+            assert_eq!(asking.join().unwrap().unwrap(), first);
+        });
+        assert_eq!(view(&hub).bus.waiting.len(), 1);
+        assert!(!log.read().unwrap().is_empty());
     }
 
     fn listed(sessions: Vec<::sessions::Session>) -> Listed {
