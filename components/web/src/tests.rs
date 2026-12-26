@@ -346,9 +346,14 @@ async fn an_answer_is_amended_and_its_repo_told() {
         amended: true,
     };
     assert_eq!(answer_to(&hub, "2"), no);
-    let told: Vec<_> = std::iter::from_fn(|| hub.next_message(&sender()))
-        .take(3)
-        .collect();
+    // Each is taken, or the next poll hands the same one again.
+    let told: Vec<_> = std::iter::from_fn(|| {
+        let message = hub.next_message(&sender())?;
+        hub.take(&sender(), message.id).unwrap();
+        Some(message)
+    })
+    .take(3)
+    .collect();
     let told: Vec<_> = told
         .iter()
         .map(|m| (m.id.to_string(), m.from.clone()))
@@ -617,6 +622,7 @@ async fn the_operator_writes_to_a_repo() {
     let response = send(&hub, post("/messages"), r#"{"to":"utsikt","text":"Hi"}"#).await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let message = hub.next_message(&session_of("utsikt")).unwrap();
+    hub.take(&session_of("utsikt"), message.id).unwrap();
     assert_eq!((message.from, message.text.as_str()), (None, "Hi"));
 
     let own = "2 is the operator's own message: only the repo that gets it can reply";

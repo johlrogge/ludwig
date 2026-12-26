@@ -1,6 +1,7 @@
 use std::error::Error;
 use std::ffi::OsStr;
 use std::net::Ipv4Addr;
+use std::panic::{self, AssertUnwindSafe};
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -392,12 +393,16 @@ fn repo_in(dir: &Path) -> Result<Option<RepoName>, String> {
 }
 
 /// All calls through one door come through here. Each is served on a thread of its own, so
-/// that one that waits, for systemd, git or the disk, never holds up the next.
+/// that one that waits, for systemd, git or the disk, never holds up the next. One that
+/// fails is refused: a client that got no reply would ask again, for good.
 pub fn respond(hub: &Hub, door: &Door, call: Call, responder: Responder) {
     let (hub, door) = (hub.clone(), door.clone());
     thread::spawn(move || {
         let (kind, began) = (call.kind(), Instant::now());
-        let reply = reply(&hub, &door, call);
+        let served = panic::catch_unwind(AssertUnwindSafe(|| reply(&hub, &door, call)));
+        let reply = served.unwrap_or_else(|_| {
+            Reply::Refused(format!("the ludwig daemon failed while serving {kind}"))
+        });
         if let Some(slow) = slow(kind, &door, began.elapsed()) {
             eprintln!("{slow}");
         }
@@ -1275,6 +1280,59 @@ mod tests {
             assert!(!asking.is_finished());
             go_on.send(()).unwrap();
             assert_eq!(asking.join().unwrap().unwrap().id, "1".parse().unwrap());
+            stop.stop();
+            serving.join().unwrap().unwrap();
+        });
+    }
+
+    /// Fails to store anything.
+    struct BrokenLog;
+
+    impl fact_log::Log for BrokenLog {
+        fn read(&self) -> Result<Vec<bus::Fact>, fact_log::LogError> {
+            Ok(Vec::new())
+        }
+
+        fn append(&mut self, _: &[bus::Fact]) -> Result<(), fact_log::LogError> {
+            panic!("a bug in the log");
+        }
+    }
+
+    #[test]
+    fn a_request_that_fails_in_the_daemon_is_refused() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let hub = Hub::open(
+            BrokenLog,
+            FileStore::new(MemoryStorage::default()),
+            now,
+            Utc,
+            Runner::new(Vec::new(), MemoryUnits::new(now)),
+            no_sessions(),
+            MemoryFiles::default(),
+            goals::MemoryFiles::default(),
+            hub::Stores::in_memory(),
+            vec![],
+        )
+        .unwrap();
+        let sender = Sender {
+            id: "session-a".parse().unwrap(),
+            dir: "/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
+        };
+        let server = Server::listen("inproc://failing").unwrap();
+        let stop = server.stopper();
+        let client = Client::new("inproc://failing");
+        thread::scope(|scope| {
+            let serving = scope.spawn(|| {
+                server.run(|call, responder| respond(&hub, &Door::Shared, call, responder))
+            });
+            let failed = "the ludwig daemon failed while serving";
+            let said = client.say(sender.clone(), None, "Building".into(), None);
+            let said = said.unwrap_err().to_string();
+            assert_eq!(said, format!("{failed} say"));
+            // The log's lock is poisoned now, and what needs it fails the same way.
+            let asked = client.ask(sender.clone(), bus::Ask::new(None, "Merge?"), vec![]);
+            assert_eq!(asked.unwrap_err().to_string(), format!("{failed} ask"));
             stop.stop();
             serving.join().unwrap().unwrap();
         });

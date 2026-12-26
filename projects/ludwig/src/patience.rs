@@ -54,6 +54,15 @@ impl<'a> Patience<'a> {
         self.call_while(again, call)
     }
 
+    /// Like [`call`](Self::call), but only while the daemon is down: for a call that hands
+    /// something out once, which a reply that came too late would have lost.
+    pub fn call_while_down<T>(
+        &mut self,
+        call: impl FnMut() -> Result<T, ClientError>,
+    ) -> Result<T, ClientError> {
+        self.call_while(|error| error.is_down().then_some(DOWN), call)
+    }
+
     /// Like [`call`](Self::call), but only while no daemon is reached: a call that one may
     /// have received, but not replied to, is not made again.
     pub fn reach<T>(
@@ -161,6 +170,11 @@ pub mod tests {
 
         let mut replies = [down(), stuck(), Ok(7)].into_iter();
         let got = seen.patience().reach(|| replies.next().unwrap());
+        assert!(matches!(got, Err(ClientError::NoReply(_))));
+        assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
+
+        let mut replies = [down(), stuck(), Ok(7)].into_iter();
+        let got = seen.patience().call_while_down(|| replies.next().unwrap());
         assert!(matches!(got, Err(ClientError::NoReply(_))));
         assert_eq!(seen.take(), [DOWN, "500ms", BACK]);
     }

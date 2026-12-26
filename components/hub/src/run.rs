@@ -206,13 +206,11 @@ impl Hub {
                 tree: tree.as_ref().map(TreeId::to_string),
             };
             let facts = owner.bus.run_asked(speaker, asked, now);
-            // Shown with the run's card, which the recording publishes.
+            owner.record(facts)?;
+            // Shown with the run's card, once there is one.
             if let Some(diff) = diff {
                 owner.errands.show_diff(id, diff);
-            }
-            if let Err(e) = owner.record(facts) {
-                owner.errands.forget_diff(id);
-                return Err(e.into());
+                owner.publish();
             }
             id
         };
