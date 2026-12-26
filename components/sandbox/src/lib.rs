@@ -229,8 +229,9 @@ impl Sandboxes {
             }
         }
         introduce(&seen.places.home, git_identity)?;
-        if let Some(keyed) = &seen.keyed {
-            ssh::write(&seen.places.home, &keyed.identities, &keyed.known_hosts)?;
+        match &seen.keyed {
+            Some(keyed) => ssh::write(&seen.places.home, &keyed.identities, &keyed.known_hosts)?,
+            None => ssh::write_unless_there(&seen.places.home)?,
         }
 
         let agent = self.agent(&seen)?;
