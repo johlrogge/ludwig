@@ -1,5 +1,6 @@
 ---
 status: open
+roadmap: reliable
 ---
 
 # A stopped session reads as working

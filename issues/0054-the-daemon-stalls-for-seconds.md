@@ -1,5 +1,6 @@
 ---
 status: done
+roadmap: reliable
 ---
 
 # The daemon stalls, and every wait gives up at once

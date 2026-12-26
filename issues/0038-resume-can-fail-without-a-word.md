@@ -1,5 +1,6 @@
 ---
 status: open
+roadmap: reliable
 ---
 
 # Resuming a session can fail without a word

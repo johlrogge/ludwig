@@ -1,5 +1,6 @@
 ---
 status: open
+roadmap: infra-approved
 ---
 
 # Sessions' ssh to a repo's hosts has full sudo
