@@ -9,3 +9,5 @@ status: open
 So something holds up every request for more than the client's 5 s (`components/ipc/src/client.rs`, `TIMEOUT`): most likely work that blocks the loop that serves requests (systemd, git, Secrets Manager, the disk), or a lock held across it. And a wait that times out ends: a session that doesn't start its inbox again stops hearing the operator.
 
 Done when the daemon's log says what it was doing when a request waited longer than a second, the cause is found and moved off the path that replies, and a long wait (`inbox`, `ask`, `answer`) that gets no reply in time tries again by itself, as it does when the daemon is down, instead of ending.
+
+Again a few minutes later: moniker's `ludwig inbox` failed the same way (message 1168). So it is not one session's request, and not rare.
