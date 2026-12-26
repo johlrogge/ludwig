@@ -201,12 +201,19 @@ pub fn arguments(seen: &Seen, host: &Host, home: &Path, devenv: &Path) -> Vec<Os
     args.set("NIX_REMOTE", "daemon");
     // Ludwig's own shell starts a daemon, but not for a session.
     args.set("LUDWIG_STARTING", "1");
+    // There is no session bus, and a program that asks for one would start its own, which
+    // outlives it: one more each time, for as long as the session runs.
+    args.set("DBUS_SESSION_BUS_ADDRESS", NO_BUS);
     if agent.is_some() {
         args.set("SSH_AUTH_SOCK", agent_socket);
     }
     args.add(["--"]);
     args.0
 }
+
+/// A session bus address that libdbus and GIO take as "there is none", so that neither
+/// autolaunches a `dbus-daemon`.
+pub const NO_BUS: &str = "disabled:";
 
 /// What an errand works on: files that Ludwig wrote for it, and the directory where what
 /// lasts from one of its runs to the next is kept, if anything does.
@@ -439,12 +446,20 @@ mod tests {
             "XDG_RUNTIME_DIR",
             "NIX_REMOTE",
             "LUDWIG_STARTING",
+            "DBUS_SESSION_BUS_ADDRESS",
         ];
         assert_eq!(names, expected);
         let cleared = args.iter().position(|a| a == "--clearenv").unwrap();
         assert!(cleared < args.iter().position(|a| a == "--setenv").unwrap());
         assert_eq!(args.last().unwrap(), "--");
         assert!(args.windows(2).any(|a| a == ["--cap-drop", "ALL"]));
+    }
+
+    #[test]
+    fn nothing_in_a_session_starts_a_session_bus() {
+        let args = args(&seen(&[]));
+        let no_bus = ["--setenv", "DBUS_SESSION_BUS_ADDRESS", "disabled:"];
+        assert!(args.windows(3).any(|a| a == no_bus), "{args:?}");
     }
 
     #[test]
