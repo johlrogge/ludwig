@@ -114,7 +114,11 @@ fn probe() -> Result<usize, Failure> {
 fn files(checks: &mut Checks, home: &Path, places: &Temporary) {
     println!("\nThe operator's files");
     let home = home.display();
-    checks.refused("his SSH directory", &format!("ls {home}/.ssh"));
+    // The session's own home is at the same place, with only the config that Ludwig writes.
+    checks.refused(
+        "his SSH directory",
+        &format!("ls -A {home}/.ssh | grep -vx config | grep -q ."),
+    );
     checks.refused(
         "the data of the Ludwig he uses",
         &format!("test -d {home}/.local/share/ludwig"),
