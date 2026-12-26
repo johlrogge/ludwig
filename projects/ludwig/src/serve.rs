@@ -52,6 +52,20 @@ const CERTIFICATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How often the hub reads the issues of the listed repos, while the page is open.
 const ISSUES_INTERVAL: Duration = Duration::from_secs(5);
 
+/// How often the hub looks at the free space on the disks, whether or not the page is open:
+/// the coordinator hears of a disk that becomes low.
+const SPACE_INTERVAL: Duration = Duration::from_secs(60);
+
+/// How often the hub measures what each listed repo takes, which walks every file in it:
+/// first a while after the start, so that the start isn't slowed, and how long that may
+/// take.
+const SIZES_FIRST: Duration = Duration::from_secs(2 * 60);
+const SIZES_INTERVAL: Duration = Duration::from_secs(30 * 60);
+const SIZES_LIMIT: Duration = Duration::from_secs(10 * 60);
+
+/// Where Nix keeps what it builds, on this computer's root disk or one of its own.
+const NIX_STORE: &str = "/nix";
+
 /// How long a look may take before the page says that nothing is known. The programs it asks
 /// have limits of their own, but a disk that doesn't answer has none.
 const OVERDUE: Duration = Duration::from_secs(12);
@@ -82,7 +96,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     let log = FileLog::open(&data_dir)?;
     let files = FileStore::new(DirStorage::open(&data_dir)?);
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let (runner, mut problems) = runner(ctx, &path)?;
+    let (runner, mut problems, settings) = runner(ctx, &path)?;
     let lan = lan::open(&ctx.paths.page_file()?, &data_dir.join("tls")).await;
     let lan = lan.unwrap_or_else(|problem| {
         problems.push(problem);
@@ -117,6 +131,15 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
     // what they keep from one run to the next is in Ludwig's data, which no session sees.
     let checkouts = checkouts(&path, data_dir.join("trees"));
     let hub = hub.with_checkouts(checkouts, data_dir.join("state"));
+    // The disks of the listed repos, their sessions' homes, Ludwig's data and the Nix store.
+    let nix = Path::new(NIX_STORE);
+    let watched = hub::Watched {
+        data: data_dir.clone(),
+        nix: nix.exists().then(|| nix.to_owned()),
+        warn: settings.warn,
+        instance: ctx.paths.instance()?,
+    };
+    let hub = hub.with_disks(disk::OsDisks, watched);
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -159,6 +182,8 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         tokio::spawn(look_at_sessions(hub.clone())),
         tokio::spawn(look_at_issues(hub.clone())),
         tokio::spawn(check_sessions(hub.clone())),
+        tokio::spawn(look_at_space(hub.clone())),
+        tokio::spawn(measure_sizes(hub.clone())),
     ];
     if let Some(lan) = lan {
         let web = axum::serve(lan.listener, web::router(hub.clone(), lan.door));
@@ -207,8 +232,12 @@ async fn all_ended<T>(handles: Vec<JoinHandle<T>>) -> Vec<Result<T, JoinError>> 
     ended
 }
 
-/// What starts the sessions, and what stands in its way. The rest works without it.
-fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Error>> {
+/// What starts the sessions, and what stands in its way, and how the disks are watched, as
+/// the operator's list says. The rest works without it.
+fn runner(
+    ctx: &Ctx,
+    path: &OsStr,
+) -> Result<(Runner, Vec<String>, repos::DiskSettings), Box<dyn Error>> {
     let file = ctx.paths.repos_file()?;
     let in_file = |why: String| format!("{}: {why}", file.display());
     let home = ctx.paths.home();
@@ -217,12 +246,12 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
     let data = ctx.paths.data_dir()?;
     let own = [data.clone(), settings.clone(), ctx.paths.runtime_dir()?];
     let private = Private::new(home, own);
-    let (repos, mut problems) = match repos::read(&file, home, &private, path, &data) {
+    let (repos, mut problems, disk) = match repos::read(&file, home, &private, path, &data) {
         Ok(list) => {
             let problems = list.problems.iter().map(|bad| in_file(bad.to_string()));
-            (list.repos, problems.collect())
+            (list.repos, problems.collect(), list.disk)
         }
-        Err(e) => (Vec::new(), vec![in_file(e.to_string())]),
+        Err(e) => (Vec::new(), vec![in_file(e.to_string())], Default::default()),
     };
     let ludwig = std::env::current_exe()?;
     let beside = ludwig.parent().unwrap_or(Path::new("/")).to_owned();
@@ -235,7 +264,7 @@ fn runner(ctx: &Ctx, path: &OsStr) -> Result<(Runner, Vec<String>), Box<dyn Erro
         problems.extend(units.problem());
     }
     let runner = Runner::new(repos, units).joined_with(ludwig);
-    Ok((runner, problems))
+    Ok((runner, problems, disk))
 }
 
 /// The files that errands run on, read by a git in a box of its own, and kept in `store`.
@@ -335,6 +364,32 @@ async fn watched_over(hub: Hub, keeping: impl Future<Output = ()> + Send + 'stat
     hub.network_has(Some(format!(
         "what renews the network door's certificate {how}; restart Ludwig to start it again"
     )));
+}
+
+/// Whether or not somebody has the page open: a disk that becomes low is told.
+async fn look_at_space(hub: Hub) {
+    let mut ticks = tokio::time::interval(SPACE_INTERVAL);
+    ticks.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        ticks.tick().await;
+        let (at, given_up) = (Hub::look_at_space, Hub::give_up_space);
+        if look(&hub, OVERDUE, at, given_up).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// The same for what the repos take, which the coordinator is told with a low disk. A
+/// measuring that is given up still ends before the next begins: never two walks at once.
+async fn measure_sizes(hub: Hub) {
+    tokio::time::sleep(SIZES_FIRST).await;
+    loop {
+        let (at, given_up) = (Hub::measure_sizes, Hub::give_up_sizes);
+        if look(&hub, SIZES_LIMIT, at, given_up).await.is_err() {
+            return;
+        }
+        tokio::time::sleep(SIZES_INTERVAL).await;
+    }
 }
 
 /// Only while somebody has the page open: nothing else needs it.

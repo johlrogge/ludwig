@@ -105,6 +105,11 @@ export interface View {
   readonly problem: string | null;
   /** The most memory all sessions may use together, ready to show. */
   readonly sharedLimit: string;
+  /**
+   * The disks with the listed repos, Ludwig's data and the Nix store, as last looked at. A
+   * low one is in the problem too.
+   */
+  readonly disks: readonly Disk[];
   /** The devices that may use the page over the network, oldest first. */
   readonly devices: readonly Device[];
   /**
@@ -262,6 +267,36 @@ export interface Managed {
   /** Whether the run is the last one known, because the latest look at it failed. */
   readonly stale: boolean;
   readonly run: Run;
+  /** What it takes of the disks, as last measured; null before that and when not listed. */
+  readonly disk: RepoDisk | null;
+}
+
+/** A disk, with amounts ready to show. */
+export interface Disk {
+  /** Where it is mounted, such as "/home". */
+  readonly mount: string;
+  /** What is on it, such as "ludwig, mdma, Ludwig's data, /nix". */
+  readonly holds: string;
+  readonly free: string;
+  readonly size: string;
+  /** Whether it has less free than the operator's threshold. */
+  readonly low: boolean;
+}
+
+/** What a listed repo takes of the disks, with amounts ready to show. */
+export interface RepoDisk {
+  /** Its checkout and session home together; "at least …" if some of it couldn't be read. */
+  readonly total: string;
+  /** Its directory without its worktrees. */
+  readonly checkout: string;
+  /** Of the checkout, what is in directories that can be made again; null if none. */
+  readonly builds: string | null;
+  readonly worktrees: string;
+  readonly worktreeCount: number;
+  /** Its session's home. */
+  readonly home: string;
+  /** When it was measured. */
+  readonly at: string;
 }
 
 /** What Ludwig runs for a repo. Sessions the operator opened are not in it. */

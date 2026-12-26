@@ -8,6 +8,7 @@ import type {
   Color,
   Deck,
   Device,
+  Disk,
   Doing,
   FileLink,
   GoalNode,
@@ -22,6 +23,7 @@ import type {
   Now,
   OnIssue,
   Part,
+  RepoDisk,
   RoadmapIssue,
   RoadmapSection,
   Run,
@@ -1401,7 +1403,7 @@ function write(outgoing: Outgoing, { repos }: Data): View<Action> {
 
 function repos(
   state: State,
-  { managed, problem, sharedLimit }: Data,
+  { managed, problem, sharedLimit, disks }: Data,
 ): View<Action>[] {
   return managed.length === 0 && problem === null ? [] : [
     h(
@@ -1413,6 +1415,7 @@ function repos(
         { class: "note" },
         `Together the sessions may use ${sharedLimit} of memory.`,
       ),
+      ...disks.map(diskLine),
       problem === null
         ? null
         : h("p", { class: "error", role: "alert" }, problem),
@@ -1446,6 +1449,7 @@ function managedRepo(
         h("span", { class: "dir" }, dir),
       ),
       ...runState(run, limit),
+      repo.disk === null ? null : h("p", { class: "note" }, takes(repo.disk)),
       stale ? h("p", { class: "doubt" }, STALE) : null,
       listed ? null : h("p", { class: "note" }, UNLISTED),
     ),
@@ -1532,6 +1536,31 @@ function stopQuestion(name: string, run: Running): string {
   return `Stop ${name}? It ends ${
     processes(run.processes)
   } using ${run.memory}, and any work in progress.`;
+}
+
+/** A low disk is in the problem too, which says by how much. */
+function diskLine({ mount, holds, free, size, low }: Disk): View<Action> {
+  return h(
+    "p",
+    { key: `disk ${mount}`, class: low ? "failed" : "note" },
+    `The disk ${mount} has ${free} free of ${size}; it holds ${holds}.`,
+  );
+}
+
+/** "Takes 143 GB: checkout 85 GB (builds 80 GB), 4 worktrees 58 GB, home 3 GB; measured 14:05". */
+function takes(disk: RepoDisk): string {
+  const checkout = disk.builds === null
+    ? `checkout ${disk.checkout}`
+    : `checkout ${disk.checkout} (builds ${disk.builds})`;
+  const worktrees = disk.worktreeCount === 0
+    ? []
+    : [`${worktreeCount(disk.worktreeCount)} ${disk.worktrees}`];
+  const parts = [checkout, ...worktrees, `home ${disk.home}`];
+  return `Takes ${disk.total}: ${parts.join(", ")}; measured ${disk.at}`;
+}
+
+function worktreeCount(count: number): string {
+  return count === 1 ? "1 worktree" : `${count} worktrees`;
 }
 
 function processes(count: number): string {

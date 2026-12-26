@@ -110,6 +110,7 @@ export const withRuns = (
     listed: true,
     stale: false,
     run,
+    disk: null,
     ...change,
   })),
 });
