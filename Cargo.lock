@@ -1086,6 +1086,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "roadmap"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "small-files",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "runner"
 version = "0.1.0"
 dependencies = [
