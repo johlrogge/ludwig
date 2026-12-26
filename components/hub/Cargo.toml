@@ -14,6 +14,7 @@ issue.workspace = true
 palette.workspace = true
 chrono.workspace = true
 devices.workspace = true
+disk.workspace = true
 errand.workspace = true
 fact-log.workspace = true
 goals.workspace = true

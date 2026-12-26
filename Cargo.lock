@@ -612,6 +612,7 @@ dependencies = [
  "checkouts",
  "chrono",
  "devices",
+ "disk",
  "errand",
  "fact-log",
  "file-store",

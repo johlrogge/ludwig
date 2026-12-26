@@ -11,6 +11,7 @@ use serde::Serialize;
 
 use crate::RunCard;
 use crate::decks::{Deck, Sources, decks};
+use crate::disks::{DiskView, Disks, RepoDiskView};
 use crate::runs::Known;
 use crate::sessions::Session;
 
@@ -28,6 +29,8 @@ pub struct View {
     pub problem: Option<String>,
     /// The most memory all sessions may use together.
     pub shared_limit: String,
+    /// The disks with the listed repos, Ludwig's data and the Nix store, as last looked at.
+    pub disks: Vec<DiskView>,
     /// The devices that may use the page over the network, oldest first. Never their keys,
     /// nor a pairing code.
     pub devices: Vec<DeviceView>,
@@ -54,6 +57,9 @@ pub struct Managed {
     /// Whether the run is the last one known, because the latest look at it failed.
     pub stale: bool,
     pub run: RunView,
+    /// What it takes of the disks, as last measured; `None` before that, and for a repo
+    /// that isn't listed.
+    pub disk: Option<RepoDiskView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -93,6 +99,7 @@ impl View {
             network,
             now,
             drafts,
+            disks,
             ..
         } = sources;
         let network = network.map(str::to_owned);
@@ -101,6 +108,7 @@ impl View {
             .chain(network)
             .chain(activities.problems())
             .chain(activities.missed(bus, runs, zone, *now))
+            .chain(disks.problems(zone))
             .collect();
         Self {
             bus: bus
@@ -111,10 +119,11 @@ impl View {
             managed: runs
                 .known
                 .iter()
-                .map(|k| managed(k, &runs.ludwig, zone))
+                .map(|k| managed(k, &runs.ludwig, disks, zone))
                 .collect(),
             problem: (!problems.is_empty()).then(|| problems.join("\n")),
             shared_limit: TOTAL_MEMORY.to_string(),
+            disks: disks.view(),
             runs: errands.cards(&runs.colors, zone, *now),
             devices: devices
                 .list()
@@ -128,7 +137,7 @@ impl View {
     }
 }
 
-fn managed<Z: TimeZone>(known: &Known, ludwig: &str, zone: &Z) -> Managed
+fn managed<Z: TimeZone>(known: &Known, ludwig: &str, disks: &Disks, zone: &Z) -> Managed
 where
     Z::Offset: Display,
 {
@@ -148,6 +157,7 @@ where
         run: run.map_or(RunView::Unknown, |run| {
             run_view(&known.name, run, ludwig, zone)
         }),
+        disk: listed.and_then(|_| disks.of(&known.name, zone)),
     }
 }
 

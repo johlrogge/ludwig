@@ -384,6 +384,15 @@
         "processes": 14,
         "join": "ludwig join ludwig",
         "isolated": true
+      },
+      "disk": {
+        "total": "62 GB",
+        "checkout": "4 GB",
+        "builds": "2 GB",
+        "worktrees": "58 GB",
+        "worktreeCount": 3,
+        "home": "0 MB",
+        "at": "21 Dec 12:03"
       }
     },
     {
@@ -394,6 +403,15 @@
       "stale": true,
       "run": {
         "state": "stopped"
+      },
+      "disk": {
+        "total": "0 MB",
+        "checkout": "0 MB",
+        "builds": null,
+        "worktrees": "0 MB",
+        "worktreeCount": 0,
+        "home": "0 MB",
+        "at": "21 Dec 12:03"
       }
     },
     {
@@ -406,6 +424,15 @@
         "state": "failed",
         "at": "21 Dec 12:10",
         "why": "it used more memory than its limit"
+      },
+      "disk": {
+        "total": "at least 88 GB",
+        "checkout": "85 GB",
+        "builds": "80 GB",
+        "worktrees": "0 MB",
+        "worktreeCount": 0,
+        "home": "3 GB",
+        "at": "21 Dec 12:03"
       }
     },
     {
@@ -416,6 +443,15 @@
       "stale": false,
       "run": {
         "state": "unknown"
+      },
+      "disk": {
+        "total": "0 MB",
+        "checkout": "0 MB",
+        "builds": null,
+        "worktrees": "0 MB",
+        "worktreeCount": 0,
+        "home": "0 MB",
+        "at": "21 Dec 12:03"
       }
     },
     {
@@ -427,6 +463,15 @@
       "run": {
         "state": "leftBehind",
         "processes": 2
+      },
+      "disk": {
+        "total": "0 MB",
+        "checkout": "0 MB",
+        "builds": null,
+        "worktrees": "0 MB",
+        "worktreeCount": 0,
+        "home": "0 MB",
+        "at": "21 Dec 12:03"
       }
     },
     {
@@ -443,11 +488,28 @@
         "processes": 5,
         "join": "ludwig join old",
         "isolated": false
-      }
+      },
+      "disk": null
     }
   ],
   "problem": "line 9: there is no directory /projects/gone\nkiosk wishes for red; beacon has it\nutsikt: no answer\nbeacon: systemctl gave MemoryMax as \"\"",
   "sharedLimit": "20 GB",
+  "disks": [
+    {
+      "mount": "/home",
+      "holds": "ludwig, utsikt, mdma, beacon, kiosk, Ludwig's data",
+      "free": "51 GB",
+      "size": "324 GB",
+      "low": false
+    },
+    {
+      "mount": "/",
+      "holds": "/nix",
+      "free": "36 GB",
+      "size": "118 GB",
+      "low": false
+    }
+  ],
   "decks": [
     {
       "repo": "ludwig",
