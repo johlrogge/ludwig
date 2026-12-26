@@ -165,13 +165,18 @@ fn public_file(index: usize) -> String {
     format!("ludwig-key-{}.pub", index + 1)
 }
 
+/// For every host: never ask, and give up soon on one that doesn't answer. Nobody reads
+/// a session's terminal.
+const NEVER_ASK: &str = "\nHost *\n  BatchMode yes\n  ConnectTimeout 10\n";
+
 /// The session's `~/.ssh/config`: each host by its name, at the address found here, with
-/// only its own key.
+/// only its own key, and [`NEVER_ASK`] for all.
 pub fn config(identities: &[Identity]) -> String {
     let mut config = String::from(
         "# Ludwig writes this file each time a session of this repo starts.\n\
          # The keys are in the ssh agent, and the hosts are in repos.json.\n",
     );
+    config.push_str(NEVER_ASK);
     for (index, identity) in identities.iter().enumerate() {
         let file = public_file(index);
         for Reached { host, address } in &identity.hosts {
@@ -196,6 +201,26 @@ pub fn write(home: &Path, identities: &[Identity], known_hosts: &str) -> io::Res
     }
     replace(&dir, "known_hosts", known_hosts)?;
     replace(&dir, "config", &config(identities))
+}
+
+/// The `~/.ssh/config` of a home without one, a session's that has no ssh agent:
+/// [`NEVER_ASK`]. What a repo put there is its own, and stays.
+pub fn write_unless_there(home: &Path) -> io::Result<()> {
+    let dir = home.join(".ssh");
+    private_dir(&dir)?;
+    let file = dir.join("config");
+    if unless_missing(fs::symlink_metadata(&file))?.is_some() {
+        return Ok(());
+    }
+    let text =
+        format!("# Ludwig wrote this file, once: it is the session's to change.\n{NEVER_ASK}");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(file)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
 /// Write a new file beside the old and put it in its place, so that what a session left
@@ -365,6 +390,45 @@ mod tests {
             entry("stage.local", "192.168.1.5", 1) + &entry("prod.local", "192.168.1.6", 2);
         assert!(config.ends_with(&entries), "{config}");
         assert!(config.lines().take(2).all(|line| line.starts_with('#')));
+        assert!(config.contains(NEVER_ASK), "{config}");
+    }
+
+    /// The real ssh, which reads the config as a session's would, and connects nowhere.
+    #[test]
+    fn a_home_without_an_ssh_config_gets_one_that_never_asks_and_keeps_its_own() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path();
+        write_unless_there(home).unwrap();
+        let file = home.join(".ssh/config");
+        let mut ssh = Command::new("ssh");
+        ssh.arg("-F").arg(&file).args(["-G", "github.com"]);
+        let output = without_prompts(&mut ssh)
+            .env("HOME", home)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let output = String::from_utf8(output.stdout).unwrap();
+        for line in ["batchmode yes", "connecttimeout 10"] {
+            assert!(output.lines().any(|l| l == line), "{line}: {output}");
+        }
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(&home.join(".ssh")), 0o700);
+
+        fs::write(&file, "Host *\n  User own\n").unwrap();
+        write_unless_there(home).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "Host *\n  User own\n");
+
+        let outside = root.path().join("outside");
+        fs::write(&outside, "his").unwrap();
+        fs::remove_file(&file).unwrap();
+        symlink(&outside, &file).unwrap();
+        write_unless_there(home).unwrap();
+        assert_eq!(
+            fs::read_to_string(&outside).unwrap(),
+            "his",
+            "never followed"
+        );
     }
 
     /// The real ssh, which reads the config as a session's would, and connects nowhere.
