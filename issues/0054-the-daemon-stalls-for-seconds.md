@@ -1,5 +1,5 @@
 ---
-status: open
+status: doing
 ---
 
 # The daemon stalls, and every wait gives up at once
