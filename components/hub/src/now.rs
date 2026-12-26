@@ -3,12 +3,13 @@
 //! whether a session runs. Never a fact: when the daemon restarts, what is known begins
 //! again, and the processor time tells what works before any hook does.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Display;
 
-use bus::RepoName;
 use bus::view::show_time;
+use bus::{RepoName, SessionId};
 use chrono::{DateTime, TimeZone, Utc};
+use runner::RunId;
 use serde::Serialize;
 use sessions::Doing;
 
@@ -41,6 +42,9 @@ pub enum RepoNow {
         minutes: i64,
         /// How many subagents of its sessions run.
         agents: usize,
+        /// Only sessions that Ludwig neither started nor hears hooks from work, such as one
+        /// opened by hand: what `claude agents` lists is all that tells of it.
+        outside: bool,
     },
     Idle {
         /// When it became idle, ready to show.
@@ -58,17 +62,35 @@ pub enum RepoNow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Signal {
     Waiting(String),
-    Working { agents: usize },
+    Working {
+        agents: usize,
+        /// What makes it work.
+        who: BTreeSet<Who>,
+        outside: bool,
+    },
     Idle,
     NotRunning,
     Unknown,
 }
 
+/// What makes a repo work: a session's turn or subagents, or its run's processor time.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Who {
+    Session(SessionId),
+    Run(RunId),
+}
+
 impl Signal {
     /// Whether it is the same state as `other`: what it waits for and how many subagents
-    /// run may change within one.
+    /// run may change within one. Work goes on only while something that worked works on:
+    /// one session's work doesn't carry over to another's.
     fn same(&self, other: &Signal) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
+        match (self, other) {
+            (Signal::Working { who, .. }, Signal::Working { who: other, .. }) => {
+                !who.is_disjoint(other)
+            }
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
     }
 }
 
@@ -84,19 +106,36 @@ fn signal(sources: &Sources, repo: &RepoName) -> Signal {
         ..
     } = sources;
     let doings = activities.doings(repo, bus, runs);
-    let prompt = doings.iter().find_map(|doing| match doing {
+    let prompt = doings.iter().find_map(|(_, doing)| match doing {
         Doing::Waiting { what } => Some(what.clone()),
         Doing::Working | Doing::Idle => None,
     });
     if let Some(what) = prompt {
         return Signal::Waiting(what.unwrap_or_else(|| "something in its terminal".into()));
     }
-    let agents = activities.agents(repo, runs);
-    let working = doings.contains(&Doing::Working);
-    if working || agents > 0 || runs.busy(repo, *now) {
-        return Signal::Working { agents };
+    let with_agents = activities.agents(repo, runs);
+    let agents = with_agents.iter().map(|(_, agents)| agents).sum();
+    let working = doings.iter().filter(|(_, doing)| *doing == Doing::Working);
+    let sessions = working
+        .map(|(id, _)| id)
+        .chain(with_agents.iter().map(|(id, _)| id));
+    let sessions = sessions.cloned().map(Who::Session);
+    let run = runs.busy_run(repo, *now).cloned().map(Who::Run);
+    let who: BTreeSet<Who> = sessions.chain(run).collect();
+    if !who.is_empty() {
+        let outside = who.iter().all(|who| match who {
+            Who::Session(id) => {
+                !activities.reports(repo, id, runs) && bus.proven_repo(id) != Some(repo)
+            }
+            Who::Run(_) => false,
+        });
+        return Signal::Working {
+            agents,
+            who,
+            outside,
+        };
     }
-    if doings.contains(&Doing::Idle) {
+    if doings.iter().any(|(_, doing)| *doing == Doing::Idle) {
         return Signal::Idle;
     }
     match presence(sources, repo) {
@@ -139,9 +178,12 @@ impl Nows {
         let at = || shown_at(*since, zone, now);
         match signal {
             Signal::Waiting(what) => RepoNow::Waiting { what: what.clone() },
-            Signal::Working { agents } => RepoNow::Working {
+            Signal::Working {
+                agents, outside, ..
+            } => RepoNow::Working {
                 minutes: (now - *since).num_minutes().max(0),
                 agents: *agents,
+                outside: *outside,
             },
             Signal::Idle => RepoNow::Idle { since: at() },
             Signal::NotRunning => RepoNow::NotRunning,

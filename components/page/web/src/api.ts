@@ -548,6 +548,11 @@ export type RepoNow =
     readonly minutes: number;
     /** How many subagents of its sessions run. */
     readonly agents: number;
+    /**
+     * Only sessions that Ludwig neither started nor hears hooks from work, such as one
+     * opened by hand.
+     */
+    readonly outside: boolean;
   }
   | { readonly state: "idle"; readonly since: string }
   | { readonly state: "notRunning" }

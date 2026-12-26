@@ -421,19 +421,24 @@ impl Activities {
         }
     }
 
-    /// How many subagents of the repo's sessions run, as their hooks report while the run
-    /// that they came during runs.
-    pub(crate) fn agents(&self, repo: &RepoName, runs: &Runs) -> usize {
-        let told = self
-            .told
-            .iter()
-            .filter(|((of, _), told)| of == repo && counts(runs, repo, told.at));
-        told.map(|(_, told)| told.agents.len()).sum()
+    /// How many subagents each of the repo's sessions has that run, as their hooks report
+    /// while the run that they came during runs: only sessions that have some.
+    pub(crate) fn agents(&self, repo: &RepoName, runs: &Runs) -> Vec<(SessionId, usize)> {
+        let told = self.told.iter().filter(|((of, _), told)| {
+            of == repo && counts(runs, repo, told.at) && !told.agents.is_empty()
+        });
+        told.map(|((_, id), told)| (id.clone(), told.agents.len()))
+            .collect()
     }
 
     /// What each of the repo's sessions does that runs and is known to do something: those
     /// that the latest good look listed, those heard from, and those whose hooks report.
-    pub(crate) fn doings(&self, repo: &RepoName, bus: &Bus, runs: &Runs) -> Vec<Doing> {
+    pub(crate) fn doings(
+        &self,
+        repo: &RepoName,
+        bus: &Bus,
+        runs: &Runs,
+    ) -> Vec<(SessionId, Doing)> {
         let listed = self
             .running
             .iter()
@@ -445,11 +450,12 @@ impl Activities {
             .filter(|(of, _)| of == repo)
             .map(|(_, id)| id);
         let ids: BTreeSet<_> = listed.chain(bus.sessions_of(repo)).chain(told).collect();
-        let doing = ids.into_iter().map(|id| self.activity(id, bus, runs));
-        let doing = doing.filter_map(|activity| match activity {
-            Activity::Runs(doing) => Some(doing),
-            Activity::Ended | Activity::Unknown { .. } => None,
-        });
+        let doing = ids
+            .into_iter()
+            .filter_map(|id| match self.activity(id, bus, runs) {
+                Activity::Runs(doing) => Some((id.clone(), doing)),
+                Activity::Ended | Activity::Unknown { .. } => None,
+            });
         doing.collect()
     }
 

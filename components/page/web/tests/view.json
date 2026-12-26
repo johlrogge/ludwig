@@ -455,6 +455,7 @@
         "state": "working",
         "minutes": 0,
         "agents": 0,
+        "outside": false,
         "questions": 2
       },
       "color": "amber",
