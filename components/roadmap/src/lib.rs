@@ -81,21 +81,26 @@ impl FromStr for SectionKey {
 }
 
 /// The sections of a roadmap's text, in order. An error names the line, such as
-/// `line 3: …`. Lines in fenced code blocks are text, never headings.
+/// `line 3: …`. Lines in fenced code blocks are text, never headings: a fence is as
+/// CommonMark has it, [`Fence`].
 pub fn parse(text: &str) -> Result<Vec<Section>, String> {
     let mut sections: Vec<Section> = Vec::new();
-    let mut fence: Option<&str> = None;
+    let mut fence: Option<Fence> = None;
     for (n, line) in text.lines().enumerate() {
         let at = |why: String| format!("line {}: {why}", n + 1);
-        let start = line.trim_start();
-        let marker = ["```", "~~~"].into_iter().find(|m| start.starts_with(m));
-        match (fence, marker) {
-            (None, Some(marker)) => fence = Some(marker),
-            (Some(open), Some(marker)) if open == marker => fence = None,
-            _ => {}
-        }
-        if fence.is_some() || marker.is_some() {
-            continue;
+        match fence {
+            Some(open) => {
+                if open.closed_by(line) {
+                    fence = None;
+                }
+                continue;
+            }
+            None => {
+                fence = Fence::opened_by(line);
+                if fence.is_some() {
+                    continue;
+                }
+            }
         }
         if let Some(title) = heading(line, "#") {
             titled(title).map_err(at)?;
@@ -118,13 +123,53 @@ pub fn parse(text: &str) -> Result<Vec<Section>, String> {
     Ok(sections)
 }
 
-/// The text of a heading of exactly this level.
+/// A fenced code block's opening: at most 3 spaces in, then 3 or more backticks or
+/// tildes. It closes on a line of the same character, at least as many, with nothing but
+/// spaces after them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Fence {
+    mark: char,
+    length: usize,
+}
+
+impl Fence {
+    /// The fence that this line opens, if it opens one. A backtick fence's info string
+    /// may have no backtick: "```x```" is inline code, no fence.
+    fn opened_by(line: &str) -> Option<Fence> {
+        let (mark, length, info) = Self::run(line)?;
+        let inline = mark == '`' && info.contains('`');
+        (!inline).then_some(Fence { mark, length })
+    }
+
+    fn closed_by(self, line: &str) -> bool {
+        Self::run(line).is_some_and(|(mark, length, after)| {
+            mark == self.mark && length >= self.length && after.trim_matches([' ', '\t']).is_empty()
+        })
+    }
+
+    /// The fence character, how many there are, and the text after them.
+    fn run(line: &str) -> Option<(char, usize, &str)> {
+        let rest = line.trim_start_matches(' ');
+        if line.len() - rest.len() > 3 {
+            return None;
+        }
+        let mark = rest.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+        let after = rest.trim_start_matches(mark);
+        let length = rest.len() - after.len();
+        (length >= 3).then_some((mark, length, after))
+    }
+}
+
+/// The text of a heading of exactly this level, without the closing `#`s that may end it.
 fn heading<'a>(line: &'a str, level: &str) -> Option<&'a str> {
     let rest = line.strip_prefix(level)?;
-    match rest.strip_prefix(' ') {
-        Some(text) => Some(text.trim()),
-        None => rest.is_empty().then_some(""),
-    }
+    let text = match rest.strip_prefix(' ') {
+        Some(text) => text.trim(),
+        None => rest.is_empty().then_some("")?,
+    };
+    let open = text.trim_end_matches('#');
+    let closed = open.is_empty() || open.ends_with([' ', '\t']);
+    Some(if closed { open.trim_end() } else { text })
 }
 
 /// A heading's title and the key at its end.
@@ -184,6 +229,43 @@ mod tests {
     fn a_heading_in_a_fenced_block_is_text() {
         let text = "```markdown\n## Example\n```\n~~~\n## Also {#x}\n```\n~~~\n## Real {#real}\n";
         assert_eq!(parse(text), Ok(vec![section("real", "Real")]));
+    }
+
+    #[test]
+    fn a_fence_is_as_commonmark_has_it() {
+        let inline = "```x``` is inline code\n## Real {#real}\n";
+        assert_eq!(parse(inline), Ok(vec![section("real", "Real")]));
+        let longer = "````\n```\n## Not {#a}\n```\n## Still not {#b}\n````\n## Real {#real}\n";
+        assert_eq!(parse(longer), Ok(vec![section("real", "Real")]));
+        let info = "```rust\n```rust\n## Not {#a}\n``` \n## Real {#real}\n";
+        assert_eq!(
+            parse(info),
+            Ok(vec![section("real", "Real")]),
+            "an info string closes nothing"
+        );
+        let indented = "    ```\n## Real {#real}\n";
+        assert_eq!(
+            parse(indented),
+            Ok(vec![section("real", "Real")]),
+            "code, no fence"
+        );
+    }
+
+    #[test]
+    fn a_heading_may_end_in_closing_hashes() {
+        let text = "# Plan ##\n## Decks show work {#decks} ##\n## C# {#c}\n## Bus {#bus}#\n";
+        let bad = parse(text).unwrap_err();
+        assert!(
+            bad.starts_with("line 4: the section `## Bus {#bus}#` has no key"),
+            "{bad}"
+        );
+        assert_eq!(
+            parse("## Decks show work {#decks} ##  \n## C# {#c}\n"),
+            Ok(vec![
+                section("decks", "Decks show work"),
+                section("c", "C#")
+            ])
+        );
     }
 
     #[test]
