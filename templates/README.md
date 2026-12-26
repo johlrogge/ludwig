@@ -9,6 +9,7 @@ What a repo gets, and from where. Copied by hand for now; #4 (bootstrap a repo) 
 | `.claude/settings.json` | `.claude/settings.json` in this repo | add what the project needs |
 | `CLAUDE.md` | `templates/CLAUDE.md` | fill in the `<…>` parts |
 | `VISION.md` | nothing | drawn out of the operator through questions, never made up |
+| `ROADMAP.md` | nothing | kept by the product owner; its format is in that agent |
 | `KICKOFF.md` | nothing | what the repo's first session needs to know |
 | `devenv.nix`, `devenv.yaml`, `justfile`, `.gitignore` | written for the project | `just` has at least `check`, `test`, `lint` and `issues` |
 
