@@ -25,7 +25,6 @@ tokio-stream.workspace = true
 chrono.workspace = true
 errand.workspace = true
 fact-log.workspace = true
-goals.workspace = true
 file-store.workspace = true
 repos = { workspace = true, features = ["test-support"] }
 secrets.workspace = true

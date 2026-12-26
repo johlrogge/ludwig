@@ -621,6 +621,52 @@
         "state": "read",
         "total": 3,
         "cut": null
+      },
+      "roadmap": {
+        "cut": null,
+        "done": 1,
+        "notTied": 1,
+        "sections": [
+          {
+            "done": 0,
+            "dropped": 1,
+            "issues": [
+              {
+                "number": 13,
+                "stage": {
+                  "session": "runs",
+                  "stale": false,
+                  "state": "doing"
+                },
+                "title": "Overview of decks and cards"
+              }
+            ],
+            "key": "decks",
+            "title": "Decks show work",
+            "total": 1
+          },
+          {
+            "done": 1,
+            "dropped": 0,
+            "issues": [],
+            "key": "bus",
+            "title": "The bus",
+            "total": 1
+          }
+        ],
+        "state": "read",
+        "total": 2,
+        "unknown": [
+          {
+            "number": 20,
+            "section": "phones",
+            "stage": {
+              "state": "next"
+            },
+            "title": "Measure sessions opened by hand"
+          }
+        ],
+        "untied": []
       }
     },
     {
@@ -672,6 +718,10 @@
       "goals": {
         "state": "none",
         "why": "no goals file"
+      },
+      "roadmap": {
+        "state": "none",
+        "why": "no roadmap"
       }
     },
     {
@@ -704,6 +754,10 @@
       "goals": {
         "state": "none",
         "why": "no goals file"
+      },
+      "roadmap": {
+        "state": "none",
+        "why": "no roadmap"
       }
     },
     {
@@ -835,6 +889,10 @@
         "state": "read",
         "total": 1,
         "cut": null
+      },
+      "roadmap": {
+        "state": "none",
+        "why": "no roadmap"
       }
     },
     {
@@ -864,6 +922,10 @@
       },
       "goals": {
         "problem": "tests/spec.goals: line 1: not a header of mikado-test goals",
+        "state": "bad"
+      },
+      "roadmap": {
+        "problem": "ROADMAP.md: line 1: the section `## Screen` has no key: end its heading with one, such as {#decks}",
         "state": "bad"
       }
     }

@@ -61,8 +61,7 @@ impl Checked {
             Utc,
             Runner::new(vec![repo("utsikt"), repo("mdma")], units.clone()),
             watch,
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            crate::Files::memory(MemoryFiles::default()),
             crate::Stores::in_memory(),
             vec![],
         )

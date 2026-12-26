@@ -751,7 +751,9 @@ li {
   font-size: 0.8125rem;
 }
 
-/* A repo's goals: one line folded; unfolded, the open ones as a tree. */
+/* A repo's goals: one line folded; unfolded, the open ones as a tree. Its roadmap the
+   same, with its sections. */
+.deck > .roadmap > summary,
 .deck > .goals > summary,
 .deck > .stale {
   font-size: 0.8125rem;
@@ -804,6 +806,33 @@ li {
 .goals :is(.done, .cut) {
   margin: 0;
   font-size: 0.8125rem;
+}
+
+.roadmap .sections {
+  margin: 0.25rem 0;
+  padding-left: 1rem;
+  font-size: 0.8125rem;
+}
+
+.roadmap .sections ul {
+  margin: 0;
+  padding-left: 1rem;
+}
+
+.roadmap .title,
+.roadmap .issue {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.roadmap .hint > .title {
+  color: var(--bad);
+}
+
+.roadmap .cut {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--muted);
 }
 
 /* A repo that can't go on, before anything else on its deck or card. */

@@ -48,6 +48,8 @@ export interface State {
   readonly issuesUnfolded: ReadonlySet<string>;
   /** The repos whose goals are unfolded, by name; the page's own, kept across views. */
   readonly goalsUnfolded: ReadonlySet<string>;
+  /** The repos whose roadmaps are unfolded, by name; the same. */
+  readonly roadmapUnfolded: ReadonlySet<string>;
   /** Issues being handed to their repo with "work on this", by `cardKey`. */
   readonly handing: ReadonlyMap<string, Handing>;
   /** The cards opened to show their text, by `cardKey`; the page's own, kept across views. */
@@ -295,6 +297,12 @@ export type Action =
     readonly repo: string;
     readonly open: boolean;
   }
+  /** Unfolds a repo's roadmap, or folds it. */
+  | {
+    readonly type: "roadmapUnfolded";
+    readonly repo: string;
+    readonly open: boolean;
+  }
   /** Opens a card to show its text, or closes it. */
   | {
     readonly type: "opened";
@@ -406,6 +414,7 @@ export function initWith(
       unfolded: false,
       issuesUnfolded: new Set(),
       goalsUnfolded: new Set(),
+      roadmapUnfolded: new Set(),
       handing: new Map(),
       opened: new Set(),
       files: new Map(),
@@ -785,6 +794,15 @@ export function update(state: State, action: Action): Step<State, Effect> {
       return still({
         ...state,
         goalsUnfolded: toggled(state.goalsUnfolded, action.repo, action.open),
+      });
+    case "roadmapUnfolded":
+      return still({
+        ...state,
+        roadmapUnfolded: toggled(
+          state.roadmapUnfolded,
+          action.repo,
+          action.open,
+        ),
       });
     case "opened":
       return still({

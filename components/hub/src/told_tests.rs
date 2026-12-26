@@ -50,8 +50,7 @@ impl Sandboxed {
             Utc,
             Runner::new(vec![utsikt], units.clone()),
             watch,
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            crate::Files::memory(MemoryFiles::default()),
             crate::Stores::in_memory(),
             vec![],
         )
@@ -485,8 +484,7 @@ fn a_report_is_never_stored() {
         Utc,
         Runner::new(vec![], MemoryUnits::new(move || *clock.lock().unwrap())),
         Watch::new(MemorySessions::default(), |_| Ok(None)),
-        MemoryFiles::default(),
-        goals::MemoryFiles::default(),
+        crate::Files::memory(MemoryFiles::default()),
         crate::Stores::in_memory(),
         vec![],
     )

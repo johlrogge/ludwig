@@ -177,7 +177,7 @@ fn freshness(targets: &[Target]) -> Freshness {
 }
 
 /// At most [`LONGEST_TEXT`] characters of it.
-fn short(text: &str) -> String {
+pub(crate) fn short(text: &str) -> String {
     match text.char_indices().nth(LONGEST_TEXT) {
         None => text.to_owned(),
         Some((end, _)) => format!("{}…", &text[..end]),

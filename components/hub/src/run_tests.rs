@@ -199,8 +199,7 @@ impl Fixture {
             Utc,
             Runner::new(repos(), units),
             Watch::new(MemorySessions::default(), |_| Ok(None)),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            crate::Files::memory(MemoryFiles::default()),
             crate::Stores::in_memory(),
             vec![],
         )

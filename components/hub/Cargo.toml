@@ -19,6 +19,7 @@ fact-log.workspace = true
 goals.workspace = true
 file-store.workspace = true
 repos.workspace = true
+roadmap.workspace = true
 runner.workspace = true
 secrets.workspace = true
 serde.workspace = true

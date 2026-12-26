@@ -19,6 +19,7 @@ use crate::graph::{Graph, HeldUp, Need};
 use crate::issues::Shelves;
 use crate::now::{Now, Nows};
 use crate::progress::{self, Progress, UNHEARD};
+use crate::roadmap_tree::Roadmap;
 use crate::runs::{Runs, Stale};
 use crate::sessions::{Activities, Activity};
 
@@ -60,6 +61,7 @@ pub struct Deck {
     pub runs: Vec<crate::RunLine>,
     pub issues: Issues,
     pub goals: Goals,
+    pub roadmap: Roadmap,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -333,6 +335,17 @@ where
             Issues::Read { cards }
         }
     };
+    let stage_of = |number| match &issues {
+        Issues::Read { cards } => cards.iter().find(|card| card.number == number),
+        _ => None,
+    };
+    let roadmap = match sources.shelves.roadmap_of(repo) {
+        None => Roadmap::None {
+            why: "not on the list".into(),
+        },
+        Some(None) => Roadmap::Unread,
+        Some(Some(roadmap)) => roadmap.staged(|n| stage_of(n).map(|card| card.stage.clone())),
+    };
     let on_issues = on_issues(shelf, &named, stale);
     let more_on_issues = on_issues.len().saturating_sub(MOST_ON_ISSUES);
     Deck {
@@ -362,6 +375,7 @@ where
         }),
         issues,
         goals,
+        roadmap,
     }
 }
 

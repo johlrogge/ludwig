@@ -22,6 +22,8 @@ import type {
   Now,
   OnIssue,
   Part,
+  RoadmapIssue,
+  RoadmapSection,
   Run,
   RunCard,
   RunDiff,
@@ -276,6 +278,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
         : h("p", { class: "untaken" }, `Messages not taken yet: ${untaken}`),
       runs.length === 0 ? null : h("div", { class: "ran" }, runs.map(ranLine)),
     ),
+    ...roadmapOf(state, deck, id),
     ...goalsOf(state, deck),
     ...cardsOf(state, deck, id),
   );
@@ -434,6 +437,126 @@ function cardsOf(
         ? [h("p", { class: "empty" }, "No open issues.")]
         : cardLists(state, repo, issues.cards, deckId);
   }
+}
+
+/**
+ * A repo's roadmap, folded behind "roadmap 2 sections · 3/5 done · 1 not tied"; unfolded,
+ * its sections in plan order, each with its open issues linking to their cards, then the
+ * open issues that name a section it doesn't have, then those that name none. A repo
+ * without a roadmap shows nothing of it.
+ */
+function roadmapOf(
+  state: State,
+  { repo, roadmap }: Deck,
+  deckId: string,
+): (View<Action> | null)[] {
+  switch (roadmap.state) {
+    case "none":
+    case "unread":
+      return [];
+    case "bad":
+      return [
+        h(
+          "p",
+          { class: "error" },
+          `Its roadmap can't be read: ${roadmap.problem}`,
+        ),
+      ];
+    case "read": {
+      const { sections, done, total, notTied, unknown, untied, cut } = roadmap;
+      const unfolded = state.roadmapUnfolded.has(repo);
+      const count = sections.length === 1 ? "section" : "sections";
+      const summary = [
+        `roadmap ${sections.length} ${count}`,
+        `${done}/${total} done`,
+        ...(notTied === 0 ? [] : [`${notTied} not tied`]),
+      ].join(" · ");
+      const issue = (
+        { number, title, stage }: RoadmapIssue,
+        note = "",
+      ): View<Action> =>
+        h(
+          "li",
+          { key: number },
+          h(
+            "p",
+            { class: "issue" },
+            h("a", { href: `#${deckId}-${number}` }, `#${number} ${title}`),
+            ` · ${STAGES[stage.state]}${note}`,
+          ),
+        );
+      const hints = (
+        key: string,
+        title: string,
+        items: View<Action>[],
+      ): View<Action> | null =>
+        items.length === 0 ? null : h(
+          "li",
+          { key, class: "hint" },
+          h("p", { class: "title" }, title),
+          h("ul", {}, items),
+        );
+      return [
+        h(
+          "details",
+          {
+            key: "roadmap",
+            class: "roadmap",
+            open: unfolded,
+            on: {
+              toggle: ({ currentTarget }) => ({
+                type: "roadmapUnfolded",
+                repo,
+                open: currentTarget.open,
+              }),
+            },
+          },
+          h("summary", {}, summary),
+          unfolded
+            ? h(
+              "ul",
+              { class: "sections" },
+              ...sections.map(sectionOf(issue)),
+              hints(
+                "unknown",
+                "Unknown section",
+                unknown.map((item) => issue(item, ` · \`${item.section}\``)),
+              ),
+              hints(
+                "untied",
+                "Not on the roadmap",
+                untied.map((item) => issue(item)),
+              ),
+            )
+            : null,
+          unfolded && cut !== null
+            ? h("p", { class: "cut" }, `Not every open issue is listed: ${cut}`)
+            : null,
+        ),
+      ];
+    }
+  }
+}
+
+/** "Decks show work · 3/5 done · 1 dropped", then its open issues. */
+function sectionOf(
+  issue: (item: RoadmapIssue) => View<Action>,
+): (section: RoadmapSection) => View<Action> {
+  return ({ key, title, done, total, dropped, issues }) =>
+    h(
+      "li",
+      { key: `section ${key}`, class: "section" },
+      h(
+        "p",
+        { class: "title" },
+        [
+          title,
+          `${done}/${total} done`,
+          ...(dropped === 0 ? [] : [`${dropped} dropped`]),
+        ].join(" · "),
+      ),
+      issues.length === 0 ? null : h("ul", {}, issues.map((i) => issue(i))),
+    );
 }
 
 /**

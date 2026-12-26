@@ -20,8 +20,7 @@ fn open(log: MemoryLog, drafts: impl Store + 'static) -> Hub {
         Utc,
         Runner::new(Vec::new(), MemoryUnits::new(now)),
         watch,
-        MemoryFiles::default(),
-        goals::MemoryFiles::default(),
+        crate::Files::memory(MemoryFiles::default()),
         Stores {
             drafts: Box::new(drafts),
             ..Stores::in_memory()
