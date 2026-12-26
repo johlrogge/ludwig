@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Move Ludwig's own coordination into Ludwig
@@ -31,3 +31,5 @@ Three steps, each usable on its own. Step 1 was approved by Joakim on 2026-12-21
 Files as readable Markdown come after step 1, if plain text turns out to be too little.
 
 Until sessions have an inbox, the coordinator keeps an open question "What next?" on the page, so that Joakim can start something from the browser.
+
+Closed without doing (Joakim, question 1238): coordination runs in Ludwig; approvals on record stay with errands, and VISION's line says so.
