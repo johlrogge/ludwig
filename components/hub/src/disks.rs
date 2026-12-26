@@ -167,7 +167,9 @@ impl Disks {
         for device in enough {
             self.told.remove(&device);
         }
-        self.untold.retain(|device, _| found.contains_key(device));
+        // Only a disk that is still low has a tell that is still due.
+        let low = |device: &u64| found.get(device).is_some_and(|space| space.free < warn);
+        self.untold.retain(|device, _| low(device));
         self.disks = found;
     }
 

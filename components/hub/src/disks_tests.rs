@@ -257,6 +257,19 @@ fn a_tell_that_cannot_be_recorded_is_tried_again_at_the_next_look() {
 }
 
 #[test]
+fn a_tell_that_failed_is_no_problem_once_the_disk_has_enough() {
+    let w = watching();
+    w.disks.has("/nix", Ok(root_disk(3)));
+    w.log.full.store(true, Ordering::SeqCst);
+    w.hub.look_at_space();
+    assert_eq!(w.problems().len(), 2);
+    w.disks.has("/nix", Ok(root_disk(21)));
+    w.hub.look_at_space();
+    assert_eq!(w.problems(), Vec::<String>::new());
+    assert_eq!(w.told().len(), 0);
+}
+
+#[test]
 fn a_look_that_misses_a_low_disk_does_not_tell_again() {
     let w = watching();
     w.disks.has("/nix", Ok(root_disk(3)));

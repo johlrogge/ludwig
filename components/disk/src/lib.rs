@@ -3,6 +3,7 @@
 //! A directory is a repo's, which its session writes, so the walk follows no symlink, reads
 //! no file but the small ones that git keeps for its worktrees, and can be stopped.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CStr, CString, OsStr};
 use std::fs;
@@ -11,6 +12,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -28,6 +30,13 @@ const BLOCK: u64 = 512;
 /// The most directories and hard-linked files that a walk tells apart, so that what it keeps
 /// in memory is bounded.
 pub const MOST_SEEN: usize = 1 << 20;
+
+/// The deepest that a walk goes: it keeps a directory open for each level above the one
+/// it reads, so this bounds the descriptors that it holds.
+pub const MOST_DEPTH: usize = 256;
+
+/// How many entries a walk reads between looks at whether it is stopped.
+const STOP_EVERY: usize = 4096;
 
 /// The most worktrees that are read, and the most bytes of each one's `gitdir`.
 const MOST_WORKTREES: usize = 1000;
@@ -156,11 +165,50 @@ enum Bucket {
 /// A directory that was found and not walked yet: by its name in its parent, which stays
 /// open, and as it was when it was found.
 struct Found {
-    parent: Arc<OwnedFd>,
+    parent: Rc<Held>,
     name: CString,
     stat: Stat,
     path: PathBuf,
     within: Bucket,
+    /// Below the root.
+    depth: usize,
+}
+
+/// A directory that is kept open for the directories found in it.
+struct Held {
+    fd: OwnedFd,
+    open: Rc<Open>,
+}
+
+/// How many directories a walk keeps open, now and at most.
+#[derive(Default)]
+struct Open {
+    now: Cell<usize>,
+    most: Cell<usize>,
+}
+
+impl Held {
+    fn new(fd: OwnedFd, open: &Rc<Open>) -> Self {
+        let now = open.now.get() + 1;
+        open.now.set(now);
+        open.most.set(open.most.get().max(now));
+        Self {
+            fd,
+            open: open.clone(),
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.open.now.set(self.open.now.get() - 1);
+    }
+}
+
+/// Whether an error means that the daemon has no descriptors left, which every other part
+/// of it needs too: then the walk ends.
+fn exhausted(error: rustix::io::Errno) -> bool {
+    [rustix::io::Errno::MFILE, rustix::io::Errno::NFILE].contains(&error)
 }
 
 struct Walk {
@@ -170,9 +218,22 @@ struct Walk {
     /// The directories and hard-linked files counted so far.
     seen: HashSet<(u64, u64)>,
     entries: usize,
+    stop: Stop,
+    open: Rc<Open>,
 }
 
 fn walk(root: &Path, stop: &Stop) -> io::Result<Tally> {
+    walk_counting(root, stop).0
+}
+
+/// The walk, and the most directories it kept open at once.
+fn walk_counting(root: &Path, stop: &Stop) -> (io::Result<Tally>, usize) {
+    let open = Rc::new(Open::default());
+    let walked = walk_with(root, stop, &open);
+    (walked, open.most.get())
+}
+
+fn walk_with(root: &Path, stop: &Stop, open: &Rc<Open>) -> io::Result<Tally> {
     // The operator's path, which is followed; nothing under it is.
     let flags = OFlags::RDONLY | OFlags::CLOEXEC;
     let fd = match rustix::fs::open(root, flags, Mode::empty()) {
@@ -190,25 +251,24 @@ fn walk(root: &Path, stop: &Stop) -> io::Result<Tally> {
         trees,
         seen: HashSet::from([identity(&stat)]),
         entries: 0,
+        stop: stop.clone(),
+        open: open.clone(),
     };
     let mut found = Vec::new();
     match is_dir(&stat) {
-        true => walk.enter(fd, &stat, root.to_owned(), Bucket::Main, &mut found)?,
+        true => walk.enter(fd, &stat, root.to_owned(), Bucket::Main, 0, &mut found)?,
         false => walk.counted.add(&stat, Bucket::Main),
     }
     while let Some(dir) = found.pop() {
-        if stop.is_stopped() {
-            let entries = walk.entries;
-            return Err(io::Error::other(format!(
-                "given up after {entries} entries"
-            )));
-        }
-        let opened = rustix::fs::openat(&*dir.parent, &dir.name, DIRECTORY, Mode::empty());
+        walk.stopped()?;
+        let opened = rustix::fs::openat(&dir.parent.fd, &dir.name, DIRECTORY, Mode::empty());
         let opened = opened.and_then(|fd| Ok((rustix::fs::fstat(&fd)?, fd)));
         match opened {
+            Err(error) if exhausted(error) => return Err(error.into()),
             // The same directory that was found, not another put in its place.
             Ok((now, fd)) if identity(&now) == identity(&dir.stat) => {
-                walk.enter(fd, &dir.stat, dir.path, dir.within, &mut found)?;
+                let (stat, path, within) = (&dir.stat, dir.path, dir.within);
+                walk.enter(fd, stat, path, within, dir.depth, &mut found)?;
             }
             _ => {
                 walk.counted.add(&dir.stat, dir.within);
@@ -226,6 +286,16 @@ fn walk(root: &Path, stop: &Stop) -> io::Result<Tally> {
 }
 
 impl Walk {
+    fn stopped(&self) -> io::Result<()> {
+        if !self.stop.is_stopped() {
+            return Ok(());
+        }
+        let entries = self.entries;
+        Err(io::Error::other(format!(
+            "given up after {entries} entries"
+        )))
+    }
+
     /// Count an opened directory and its files, and keep its directories for later.
     fn enter(
         &mut self,
@@ -233,15 +303,20 @@ impl Walk {
         stat: &Stat,
         path: PathBuf,
         within: Bucket,
+        depth: usize,
         found: &mut Vec<Found>,
     ) -> io::Result<()> {
         let bucket = self.bucket_of(&fd, &path, within);
         self.counted.add(stat, bucket);
-        let Ok(entries) = Dir::read_from(&fd) else {
-            self.counted.unreadable += 1;
-            return Ok(());
+        let entries = match Dir::read_from(&fd) {
+            Err(error) if exhausted(error) => return Err(error.into()),
+            Err(_) => {
+                self.counted.unreadable += 1;
+                return Ok(());
+            }
+            Ok(entries) => entries,
         };
-        let fd = Arc::new(fd);
+        let fd = Rc::new(Held::new(fd, &self.open));
         for entry in entries {
             let Ok(entry) = entry else {
                 self.counted.unreadable += 1;
@@ -252,7 +327,10 @@ impl Walk {
                 continue;
             }
             self.entries += 1;
-            let Ok(stat) = rustix::fs::statat(&*fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
+            if self.entries.is_multiple_of(STOP_EVERY) {
+                self.stopped()?;
+            }
+            let Ok(stat) = rustix::fs::statat(&fd.fd, name, AtFlags::SYMLINK_NOFOLLOW) else {
                 self.counted.unreadable += 1;
                 continue;
             };
@@ -275,6 +353,10 @@ impl Walk {
                 }
                 self.seen.insert(identity(&stat));
             }
+            if dir && depth >= MOST_DEPTH {
+                let why = format!("deeper than {MOST_DEPTH} directories");
+                return Err(io::Error::other(why));
+            }
             match dir {
                 true => found.push(Found {
                     parent: fd.clone(),
@@ -282,6 +364,7 @@ impl Walk {
                     stat,
                     path: path.join(OsStr::from_bytes(name.to_bytes())),
                     within: bucket,
+                    depth: depth + 1,
                 }),
                 false => self.counted.add(&stat, bucket),
             }
@@ -555,47 +638,121 @@ mod tests {
         assert!(given_up.contains("given up after 1 entries"), "{given_up}");
     }
 
-    /// A repo whose git lists one worktree, through `gitdir`, which `put` makes.
-    fn listing(put: impl Fn(&Path)) -> tempfile::TempDir {
+    /// A repo whose git lists one worktree, through `gitdir`, which `put` makes for the
+    /// repo's directory.
+    fn listing(put: impl Fn(&Path, &Path)) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let listed = root.path().join(".git/worktrees/agent-1");
         fs::create_dir_all(&listed).unwrap();
-        put(&listed.join("gitdir"));
+        put(&listed.join("gitdir"), root.path());
         root
     }
 
+    /// `<root>/tree/.git`, which names the worktree `<root>/tree`.
+    fn in_tree(root: &Path) -> String {
+        format!("{}/tree/.git\n", root.display())
+    }
+
     #[test]
-    fn only_a_small_regular_gitdir_is_read() {
-        let regular = listing(|gitdir| {
-            let tree = gitdir.ancestors().nth(4).unwrap().join("tree/.git");
-            fs::write(gitdir, tree.to_str().unwrap()).unwrap();
-        });
+    fn a_small_regular_gitdir_is_read() {
+        let regular = listing(|gitdir, root| fs::write(gitdir, in_tree(root)).unwrap());
         assert_eq!(worktrees(regular.path()), [regular.path().join("tree")]);
-        let fifo = listing(|gitdir| {
+    }
+
+    #[test]
+    fn a_gitdir_that_is_a_fifo_is_not_read() {
+        let fifo = listing(|gitdir, _| {
             let fifo = rustix::fs::FileType::Fifo;
             rustix::fs::mknodat(CWD, gitdir, fifo, Mode::RUSR | Mode::WUSR, 0).unwrap();
         });
         assert_eq!(worktrees(fifo.path()), Vec::<PathBuf>::new());
         assert!(OsDisks.size(fifo.path(), &Stop::default()).is_ok());
-        let big = tempfile::tempdir().unwrap();
-        let big_file = big.path().join("big");
-        let line = format!("{}/tree/.git\n", big.path().display());
-        fs::write(&big_file, line.repeat(10_000)).unwrap();
-        let linked = listing(|gitdir| symlink(&big_file, gitdir).unwrap());
+    }
+
+    #[test]
+    fn a_gitdir_that_is_a_symlink_is_not_followed() {
+        let elsewhere = tempfile::tempdir().unwrap();
+        let target = elsewhere.path().join("gitdir");
+        let linked = listing(|gitdir, root| {
+            fs::write(&target, in_tree(root)).unwrap();
+            symlink(&target, gitdir).unwrap();
+        });
         assert_eq!(worktrees(linked.path()), Vec::<PathBuf>::new());
-        let too_big = listing(|gitdir| fs::copy(&big_file, gitdir).map(drop).unwrap());
-        // Cut at its first 4 KB, which is no path.
-        assert_eq!(worktrees(too_big.path()), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn only_the_start_of_a_big_gitdir_is_read() {
+        // Whole, it names a worktree in the repo; its first 4 KB name the repo itself.
+        let long = "a".repeat(2 * MOST_GITDIR as usize);
+        let big = listing(|gitdir, root| {
+            fs::write(gitdir, format!("{}/{long}/.git", root.display())).unwrap();
+        });
+        assert_eq!(worktrees(big.path()), Vec::<PathBuf>::new());
     }
 
     #[test]
     fn a_git_that_is_a_symlink_lists_no_worktrees() {
-        let elsewhere = listing(|gitdir| {
-            let tree = gitdir.ancestors().nth(4).unwrap().join("tree/.git");
-            fs::write(gitdir, tree.to_str().unwrap()).unwrap();
-        });
         let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let listed = elsewhere.path().join(".git/worktrees/agent-1");
+        fs::create_dir_all(&listed).unwrap();
+        fs::write(listed.join("gitdir"), in_tree(root.path())).unwrap();
         symlink(elsewhere.path().join(".git"), root.path().join(".git")).unwrap();
         assert_eq!(worktrees(root.path()), Vec::<PathBuf>::new());
+    }
+
+    /// `depth` directories, one in the other, each with a sibling that waits.
+    fn chain(depth: usize) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let mut at = root.path().to_owned();
+        for _ in 0..depth {
+            fs::create_dir(at.join("sibling")).unwrap();
+            at.push("d");
+            fs::create_dir(&at).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn a_walk_keeps_a_directory_open_per_level_at_most() {
+        let root = chain(MOST_DEPTH);
+        let (tally, most_open) = walk_counting(root.path(), &Stop::default());
+        assert_eq!(tally.unwrap().unreadable, 0);
+        assert!(most_open <= MOST_DEPTH + 1, "{most_open} open");
+    }
+
+    #[test]
+    fn a_walk_deeper_than_the_most_ends_with_an_error() {
+        let root = chain(MOST_DEPTH + 10);
+        let (tally, most_open) = walk_counting(root.path(), &Stop::default());
+        let error = tally.unwrap_err().to_string();
+        assert_eq!(error, format!("deeper than {MOST_DEPTH} directories"));
+        assert!(most_open <= MOST_DEPTH + 1, "{most_open} open");
+    }
+
+    #[test]
+    fn a_walk_is_stopped_inside_a_big_directory_too() {
+        let root = tempfile::tempdir().unwrap();
+        for n in 0..STOP_EVERY + 1 {
+            fs::write(root.path().join(n.to_string()), "").unwrap();
+        }
+        let stop = Stop::default();
+        stop.stop();
+        let open = Rc::new(Open::default());
+        let mut walk = Walk {
+            device: 0,
+            trees: Vec::new(),
+            counted: Counted::default(),
+            seen: HashSet::new(),
+            entries: 0,
+            stop,
+            open: open.clone(),
+        };
+        let fd = rustix::fs::open(root.path(), DIRECTORY, Mode::empty()).unwrap();
+        let stat = rustix::fs::fstat(&fd).unwrap();
+        let path = root.path().to_owned();
+        let entered = walk.enter(fd, &stat, path, Bucket::Main, 0, &mut Vec::new());
+        let error = entered.unwrap_err().to_string();
+        assert_eq!(error, format!("given up after {STOP_EVERY} entries"));
     }
 }
