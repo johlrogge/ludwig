@@ -209,6 +209,7 @@ pub fn arguments(seen: &Seen, host: &Host, home: &Path, devenv: &Path) -> Vec<Os
     for (name, value) in NEVER_ASK {
         args.set(name, value);
     }
+    args.set("GIT_SSH_COMMAND", ssh::git_ssh_command());
     args.set("GIT_CONFIG_COUNT", NO_FETCH.len().to_string());
     for (index, key) in NO_FETCH.iter().enumerate() {
         args.set(&format!("GIT_CONFIG_KEY_{index}"), *key);
@@ -225,16 +226,12 @@ pub fn arguments(seen: &Seen, host: &Host, home: &Path, devenv: &Path) -> Vec<Os
 /// autolaunches a `dbus-daemon`.
 pub const NO_BUS: &str = "disabled:";
 
-/// What keeps git and ssh from asking for a password, a passphrase or a host key, and
-/// ssh from waiting for long on a host that doesn't answer.
-pub const NEVER_ASK: [(&str, &str); 4] = [
+/// What keeps git and ssh from asking for a password, a passphrase or a host key, beside
+/// `GIT_SSH_COMMAND`, which has [`ssh::NEVER_ASK`].
+pub const NEVER_ASK: [(&str, &str); 3] = [
     ("GIT_TERMINAL_PROMPT", "0"),
     ("SSH_ASKPASS", "/bin/false"),
     ("SSH_ASKPASS_REQUIRE", "never"),
-    (
-        "GIT_SSH_COMMAND",
-        "ssh -o BatchMode=yes -o ConnectTimeout=10",
-    ),
 ];
 
 /// git flow's settings for fetching from origin before it starts or finishes a branch,
@@ -486,7 +483,7 @@ mod tests {
             "GIT_SSH_COMMAND",
             "GIT_CONFIG_COUNT",
         ];
-        let configs = (0..6).flat_map(|n| {
+        let configs = (0..NO_FETCH.len()).flat_map(|n| {
             [
                 format!("GIT_CONFIG_KEY_{n}"),
                 format!("GIT_CONFIG_VALUE_{n}"),
@@ -543,9 +540,9 @@ mod tests {
                 "GIT_SSH_COMMAND",
                 "ssh -o BatchMode=yes -o ConnectTimeout=10",
             );
-            set("GIT_CONFIG_COUNT", "6");
+            set("GIT_CONFIG_COUNT", &NO_FETCH.len().to_string());
             let mut configs = Vec::new();
-            for n in 0..6 {
+            for n in 0..NO_FETCH.len() {
                 let value = |name: String| {
                     let at = args.iter().position(|a| *a == name).unwrap();
                     args[at + 1].clone()
@@ -640,11 +637,29 @@ mod tests {
             "{told}"
         );
 
+        // Without the agent's mount and socket, the same as a session without an agent.
         let plain = self::args(&self::seen(&[]));
+        let mut without = Vec::new();
+        let mut rest = &args[..];
+        while let [first, ..] = rest {
+            let three = rest.get(..3).unwrap_or(rest);
+            if three == mount || three == socket {
+                rest = &rest[3..];
+            } else {
+                without.push(first.clone());
+                rest = &rest[1..];
+            }
+        }
+        assert_eq!(without, plain);
+        // Nothing of ssh, but the settings that keep it from asking.
+        let mut never_ask: Vec<_> = NEVER_ASK.iter().flat_map(|(n, v)| [*n, *v]).collect();
+        let command = ssh::git_ssh_command();
+        never_ask.extend(["GIT_SSH_COMMAND", &command]);
         assert!(
             !plain
                 .iter()
-                .any(|a| a.contains("ssh-agent") || a.contains("SSH_AUTH_SOCK"))
+                .filter(|a| !never_ask.contains(&a.as_str()))
+                .any(|a| a.contains("ssh") || a.contains("SSH"))
         );
         assert_eq!(self::seen(&[]).ssh_addresses(), None);
     }

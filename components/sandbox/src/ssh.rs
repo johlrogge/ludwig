@@ -166,8 +166,20 @@ fn public_file(index: usize) -> String {
 }
 
 /// For every host: never ask, and give up soon on one that doesn't answer. Nobody reads
-/// a session's terminal.
-const NEVER_ASK: &str = "\nHost *\n  BatchMode yes\n  ConnectTimeout 10\n";
+/// a session's terminal. In a session's ssh config and in the ssh that git runs.
+pub const NEVER_ASK: [(&str, &str); 2] = [("BatchMode", "yes"), ("ConnectTimeout", "10")];
+
+/// [`NEVER_ASK`] as a block of a config.
+fn never_ask() -> String {
+    let lines = NEVER_ASK.map(|(option, value)| format!("  {option} {value}\n"));
+    format!("\nHost *\n{}", lines.concat())
+}
+
+/// [`NEVER_ASK`] as the command that git runs for ssh, whatever the config says.
+pub fn git_ssh_command() -> String {
+    let options = NEVER_ASK.map(|(option, value)| format!(" -o {option}={value}"));
+    format!("ssh{}", options.concat())
+}
 
 /// The session's `~/.ssh/config`: each host by its name, at the address found here, with
 /// only its own key, and [`NEVER_ASK`] for all.
@@ -176,7 +188,7 @@ pub fn config(identities: &[Identity]) -> String {
         "# Ludwig writes this file each time a session of this repo starts.\n\
          # The keys are in the ssh agent, and the hosts are in repos.json.\n",
     );
-    config.push_str(NEVER_ASK);
+    config.push_str(&never_ask());
     for (index, identity) in identities.iter().enumerate() {
         let file = public_file(index);
         for Reached { host, address } in &identity.hosts {
@@ -212,8 +224,10 @@ pub fn write_unless_there(home: &Path) -> io::Result<()> {
     if unless_missing(fs::symlink_metadata(&file))?.is_some() {
         return Ok(());
     }
-    let text =
-        format!("# Ludwig wrote this file, once: it is the session's to change.\n{NEVER_ASK}");
+    let text = format!(
+        "# Ludwig wrote this file, once: it is the session's to change.\n{}",
+        never_ask()
+    );
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -390,7 +404,10 @@ mod tests {
             entry("stage.local", "192.168.1.5", 1) + &entry("prod.local", "192.168.1.6", 2);
         assert!(config.ends_with(&entries), "{config}");
         assert!(config.lines().take(2).all(|line| line.starts_with('#')));
-        assert!(config.contains(NEVER_ASK), "{config}");
+        assert!(
+            config.contains("\nHost *\n  BatchMode yes\n  ConnectTimeout 10\n"),
+            "{config}"
+        );
     }
 
     /// The real ssh, which reads the config as a session's would, and connects nowhere.
