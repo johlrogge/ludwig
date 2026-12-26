@@ -14,6 +14,7 @@ chrono.workspace = true
 errand.workspace = true
 fact-log.workspace = true
 file-store.workspace = true
+getrandom.workspace = true
 hicli.workspace = true
 hub.workspace = true
 ipc.workspace = true

@@ -7,7 +7,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-use crate::{Options, Part, PartAnswer, PartNo, RepoName};
+use crate::{Options, Part, PartAnswer, PartNo, RepoName, SendKey};
 
 /// One line of the log.
 pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
@@ -41,6 +41,9 @@ pub enum Value {
         /// An issue of the repo that the fact is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueNumber>,
+        /// The key of the session's send, if it gave one: none in lines from before keys.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     Question {
         id: MessageId,
@@ -59,6 +62,9 @@ pub enum Value {
         /// Its parts, if it has several; read with `options` by [`Parts::read`](crate::Parts::read).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         parts: Vec<Part>,
+        /// The key of the session's send, if it gave one: none in lines from before keys.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     Document {
         id: MessageId,
@@ -68,6 +74,9 @@ pub enum Value {
         /// An issue of the repo that the fact is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueNumber>,
+        /// The key of the session's send, if it gave one: none in lines from before keys.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     /// From the operator to the repo that the fact is about.
     Message {
@@ -84,17 +93,29 @@ pub enum Value {
         /// An issue of the repo that the fact is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueNumber>,
+        /// The key of the session's send, if it gave one: none in lines from before keys.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     /// The session goes on. With an issue, only a block about that issue ends.
     Unblocked {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueNumber>,
+        /// The key of the session's send, if it gave one: none in lines from before keys.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     /// The session has got a message to its repo.
     Taken { message: MessageId },
     /// From the operator, or from the session that the fact is about. Closes a question
     /// or a document; of a question in several parts, it answers the first.
-    Reply { item: MessageId, text: String },
+    Reply {
+        item: MessageId,
+        text: String,
+        /// The key of the session's send, if it gave one: none in lines from before keys.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
+    },
     /// From the operator: answers to some parts of a question in several. The question
     /// closes when every part is answered.
     Answered {

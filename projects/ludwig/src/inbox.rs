@@ -17,7 +17,9 @@ use crate::guide;
 use crate::patience::Patience;
 use crate::quote::{author, quote};
 use crate::seen::{GuideSeen, Kept, SeenFiles};
-use crate::talk::{Item, NoWait, POLL_INTERVAL, STILL_OPEN, Session, Text, client, sender};
+use crate::talk::{
+    Item, NoWait, POLL_INTERVAL, STILL_OPEN, Session, Text, client, send_once, sender,
+};
 
 /// List what this repo took but has not answered, and return at once: questions, and
 /// messages from the operator
@@ -228,7 +230,8 @@ enum Next {
 /// Answer a question to this repo, or reply to a message from the operator
 #[command]
 pub fn reply(session: Session, item: Item, text: Text, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
-    client(ctx)?.reply(sender(session)?, item.0, text.0)?;
+    let (client, sender) = (client(ctx)?, sender(session)?);
+    send_once(|key| client.reply(sender.clone(), item.0, text.0.clone(), key))?;
     Ok(())
 }
 

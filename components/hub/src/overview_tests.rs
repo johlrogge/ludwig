@@ -301,7 +301,7 @@ fn work_on_an_issue_writes_to_its_repo_and_starts_its_session_once() {
     assert_eq!(overview.stage("10"), taken);
     let reply = overview
         .hub
-        .reply_from(&session, messages[0].id, "On it".into());
+        .reply_from(&session, messages[0].id, "On it".into(), None);
     reply.unwrap();
     assert_eq!(
         overview.stage("10"),
@@ -731,10 +731,14 @@ fn a_repo_listens_while_a_session_of_it_waits_for_its_next_message() {
 fn a_repo_asks_while_a_session_of_it_waits_for_the_answer() {
     let overview = Overview::new();
     let session = overview.door("a");
-    let question = overview.hub.ask(&session, Ask::new(None, "?"), vec![]);
+    let question = overview
+        .hub
+        .ask(&session, Ask::new(None, "?"), vec![], None);
     let question = question.unwrap();
     let to_repo = Some(name("utsikt"));
-    let other = overview.hub.ask(&session, Ask::new(to_repo, "?"), vec![]);
+    let other = overview
+        .hub
+        .ask(&session, Ask::new(to_repo, "?"), vec![], None);
     let other = other.unwrap();
     assert_eq!(overview.deck().asking, []);
     for item in [question, other] {
@@ -769,7 +773,7 @@ fn a_block_shows_on_the_deck_and_on_the_card_of_its_issue_until_it_ends() {
     let ludwig = overview.door("session-a");
     let reason = "Can't push: the auto mode check denies it";
     let hub = &overview.hub;
-    hub.blocked(&ludwig, reason.into(), Some(number("11")))
+    hub.blocked(&ludwig, reason.into(), Some(number("11")), None)
         .unwrap();
     let shown = Some(Blocked {
         reason: reason.into(),
@@ -782,17 +786,19 @@ fn a_block_shows_on_the_deck_and_on_the_card_of_its_issue_until_it_ends() {
     assert_eq!(overview.blocked_cards(), cards);
     assert_eq!(hub.next_message(&ludwig), None, "the coordinator's own");
 
-    assert!(hub.unblocked(&ludwig, None).unwrap());
+    assert!(hub.unblocked(&ludwig, None, None).unwrap());
     assert_eq!(overview.deck().blocked, None);
     assert_eq!(overview.blocked_cards()[0], (number("11"), None));
 
     overview.tick(60);
     hub.refresh_issues();
-    hub.blocked(&ludwig, "No network".into(), None).unwrap();
+    hub.blocked(&ludwig, "No network".into(), None, None)
+        .unwrap();
     let blocked = overview.deck().blocked.unwrap();
     assert_eq!((blocked.at.as_str(), blocked.issue), ("21 Dec 11:04", None));
     assert!(overview.blocked_cards().iter().all(|(_, b)| b.is_none()));
-    hub.say(&ludwig, None, "Going on".into(), None).unwrap();
+    hub.say(&ludwig, None, "Going on".into(), None, None)
+        .unwrap();
     assert_eq!(overview.deck().blocked, None, "a status ends it");
 }
 
@@ -806,7 +812,7 @@ fn the_coordinator_hears_of_a_block_at_once() {
     };
     let mdma = overview.hub.admit(&Door::Shared, claim).unwrap();
     let hub = &overview.hub;
-    hub.blocked(&mdma, "Stuck on a prompt".into(), Some(number("4")))
+    hub.blocked(&mdma, "Stuck on a prompt".into(), Some(number("4")), None)
         .unwrap();
     let view = hub.subscribe().unwrap().borrow().clone();
     let deck = view.decks.iter().find(|deck| deck.repo == name("mdma"));
@@ -830,7 +836,7 @@ fn a_block_ends_with_the_run_of_the_session_that_said_it() {
     };
     hub.start(&ludwig, Conversation::New).unwrap();
     overview.tick(60);
-    hub.blocked(&overview.door("a"), "Stuck".into(), None)
+    hub.blocked(&overview.door("a"), "Stuck".into(), None, None)
         .unwrap();
     hub.refresh();
     assert!(overview.deck().blocked.is_some());
@@ -841,7 +847,7 @@ fn a_block_ends_with_the_run_of_the_session_that_said_it() {
     overview.tick(60);
     hub.start(&ludwig, Conversation::New).unwrap();
     overview.tick(60);
-    hub.blocked(&overview.door("b"), "Stuck".into(), None)
+    hub.blocked(&overview.door("b"), "Stuck".into(), None, None)
         .unwrap();
     let failed = Run::Failed {
         at: None,
@@ -854,7 +860,7 @@ fn a_block_ends_with_the_run_of_the_session_that_said_it() {
 
     // A session that Ludwig didn't start, after the run ended.
     overview.tick(60);
-    hub.blocked(&overview.door("c"), "Stuck".into(), None)
+    hub.blocked(&overview.door("c"), "Stuck".into(), None, None)
         .unwrap();
     hub.refresh();
     assert!(overview.deck().blocked.is_some(), "opened by hand");
@@ -869,29 +875,34 @@ fn going_on_says_whether_a_block_ended() {
     let hub = &overview.hub;
     let a = overview.door("a");
     let wrong = Some(number("12"));
-    assert!(!hub.unblocked(&a, wrong).unwrap(), "nothing to refuse");
+    assert!(
+        !hub.unblocked(&a, wrong, None).unwrap(),
+        "nothing to refuse"
+    );
     assert_eq!(overview.log.read().unwrap(), [], "nothing to record");
 
-    hub.blocked(&a, "Stuck".into(), Some(number("11"))).unwrap();
-    let refused = hub.unblocked(&a, wrong).unwrap_err();
+    hub.blocked(&a, "Stuck".into(), Some(number("11")), None)
+        .unwrap();
+    let refused = hub.unblocked(&a, wrong, None).unwrap_err();
     assert!(matches!(
         refused,
         HubError::Refused(Refusal::NotBlockedOn { .. })
     ));
-    assert!(hub.unblocked(&a, Some(number("11"))).unwrap());
-    assert!(!hub.unblocked(&a, None).unwrap());
+    assert!(hub.unblocked(&a, Some(number("11")), None).unwrap());
+    assert!(!hub.unblocked(&a, None, None).unwrap());
 
     // A block whose run ended is none.
     let ludwig = name("ludwig");
     hub.start(&ludwig, Conversation::New).unwrap();
     overview.tick(60);
-    hub.blocked(&a, "Stuck".into(), Some(number("11"))).unwrap();
+    hub.blocked(&a, "Stuck".into(), Some(number("11")), None)
+        .unwrap();
     overview.tick(1);
     let Run::Running { id, .. } = hub.run_of(&ludwig).unwrap() else {
         panic!("it doesn't run");
     };
     hub.stop(&ludwig, &id).unwrap();
-    assert!(!hub.unblocked(&a, wrong).unwrap(), "its run ended");
+    assert!(!hub.unblocked(&a, wrong, None).unwrap(), "its run ended");
 }
 
 // What issues wait for (#31).

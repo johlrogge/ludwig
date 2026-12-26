@@ -52,12 +52,12 @@ fn asked(log: MemoryLog, store: impl Store + 'static) -> Hub {
             parts: bus::Parts::new(vec![], parts.into()).unwrap(),
             ..Ask::new(None, "Vision")
         };
-        hub.ask(&speaker(), ask, vec![]).unwrap();
+        hub.ask(&speaker(), ask, vec![], None).unwrap();
         let shown = File {
             name: "NOTES.md".into(),
             contents: b"notes".to_vec(),
         };
-        hub.show(&speaker(), String::new(), vec![shown], None)
+        hub.show(&speaker(), String::new(), vec![shown], None, None)
             .unwrap();
     }
     hub
@@ -137,7 +137,7 @@ fn the_drafts_of_a_closed_question_go_at_the_next_save() {
         parts: bus::Parts::new(vec![], parts).unwrap(),
         ..Ask::new(None, "Next")
     };
-    let next = hub.ask(&speaker(), ask, vec![]).unwrap();
+    let next = hub.ask(&speaker(), ask, vec![], None).unwrap();
     hub.save_drafts(next, vec![(part(2), "B".into())]).unwrap();
     let kept = String::from_utf8(store.read().unwrap().unwrap()).unwrap();
     assert_eq!(kept, format!(r#"{{"{next}":{{"2":"B"}}}}"#));
@@ -299,7 +299,7 @@ fn drafts_and_answers_are_bounded() {
             parts: bus::Parts::new(vec![], parts.clone()).unwrap(),
             ..Ask::new(None, "More")
         };
-        let id = hub.ask(&speaker(), ask, vec![]).unwrap();
+        let id = hub.ask(&speaker(), ask, vec![], None).unwrap();
         let all = (1..=8).map(|n| (part(n), longest.clone())).collect();
         hub.save_drafts(id, all).err()
     });

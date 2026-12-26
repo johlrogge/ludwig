@@ -6,7 +6,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bus::{Ask, Door, MessageId, Parts, RepoName, Speaker};
+use bus::{Ask, Door, MessageId, Parts, Refusal, RepoName, SendKey, Speaker};
 use checkouts::GitCheckouts;
 use chrono::{Local, Utc};
 use errand::BoxedErrands;
@@ -433,10 +433,18 @@ fn reply(hub: &Hub, door: &Door, call: Call) -> Reply {
 }
 
 fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubError> {
+    // The log takes any key, as it was written; a new one has the shape that sessions make.
+    let key = request.key().map(SendKey::check).transpose();
+    key.map_err(Refusal::from)?;
     Ok(match request {
-        Request::Say { to, text, issue } => {
+        Request::Say {
+            to,
+            text,
+            issue,
+            key,
+        } => {
             let to_repo = to.is_some();
-            sent(hub, to_repo, hub.say(speaker, to, text, issue)?)
+            sent(hub, to_repo, hub.say(speaker, to, text, issue, key)?)
         }
         Request::Ask {
             to,
@@ -445,6 +453,7 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
             issue,
             options,
             parts,
+            key,
         } => {
             let to_repo = to.is_some();
             let parts = parts.into_iter().map(|part| (part.text, part.options));
@@ -456,21 +465,24 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
                 parts,
             };
             ask.check()?;
-            sent(hub, to_repo, hub.ask(speaker, ask, files)?)
+            sent(hub, to_repo, hub.ask(speaker, ask, files, key)?)
         }
-        Request::Show { text, files, issue } => {
-            Reply::Posted(hub.show(speaker, text, files, issue)?)
-        }
-        Request::Blocked { reason, issue } => done(hub.blocked(speaker, reason, issue)?),
-        Request::Unblocked { issue } => Reply::Unblocked {
-            ended: hub.unblocked(speaker, issue)?,
+        Request::Show {
+            text,
+            files,
+            issue,
+            key,
+        } => Reply::Posted(hub.show(speaker, text, files, issue, key)?),
+        Request::Blocked { reason, issue, key } => done(hub.blocked(speaker, reason, issue, key)?),
+        Request::Unblocked { issue, key } => Reply::Unblocked {
+            ended: hub.unblocked(speaker, issue, key)?,
         },
         Request::AnswerTo(item) => Reply::Answer(hub.answer_to(speaker, item)?),
         Request::Arrive => done(hub.arrive(speaker)?),
         Request::NextMessage => Reply::Inbox(hub.next_message(speaker).into_iter().collect()),
         Request::Take(message) => done(hub.take(speaker, message)?),
         Request::Unanswered => Reply::Inbox(hub.unanswered(speaker)),
-        Request::Reply { item, text } => done(hub.reply_from(speaker, item, text)?),
+        Request::Reply { item, text, key } => done(hub.reply_from(speaker, item, text, key)?),
         Request::Files(item) => Reply::Files(hub.files(speaker, item)?),
         Request::Guide => Reply::Guide(guide::served()),
         Request::Doing(text) => done(hub.doing(speaker, text)?),
@@ -557,8 +569,12 @@ fn refused(why: impl ToString) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::patience::tests::Seen;
+    use crate::patience::{BACK, STUCK};
+    use crate::talk::{send_key, tried_once};
     use attachment::{File, LIMIT};
     use bus::{Answer, Sender};
+    use fact_log::Log;
     use fact_log::MemoryLog;
     use file_store::MemoryStorage;
     use ipc::Client;
@@ -602,6 +618,7 @@ mod tests {
             to: None,
             text: text.into(),
             issue: None,
+            key: None,
         };
         let ask = Request::Ask {
             to: None,
@@ -610,6 +627,7 @@ mod tests {
             issue: Some("13".parse().unwrap()),
             options: vec!["Yes".into()],
             parts: vec![],
+            key: None,
         };
         let show = |contents: Vec<u8>| Request::Show {
             text: String::new(),
@@ -618,10 +636,19 @@ mod tests {
                 contents,
             }],
             issue: None,
+            key: None,
         };
         let send = |request| reply(&hub, &Door::Shared, call(&sender, request));
         let [first, second, third] = ["1", "2", "3"].map(|id| id.parse().unwrap());
 
+        let odd = Request::Say {
+            to: None,
+            text: "Building".into(),
+            issue: None,
+            key: Some(serde_json::from_str(r#""x""#).unwrap()),
+        };
+        let why = r#"a send key is 32 lowercase hex digits, not "x""#;
+        assert_eq!(send(odd), refused(why));
         assert_eq!(send(say("Building")), Reply::Posted(first));
         assert_eq!(send(say("")), refused("the text is empty"));
         assert_eq!(send(ask), Reply::Posted(second));
@@ -654,6 +681,7 @@ mod tests {
             issue: None,
             options: options.iter().map(|&o| o.to_owned()).collect(),
             parts: vec![],
+            key: None,
         };
         assert_eq!(
             send(offering(&["Yes", "No\nor yes"])),
@@ -670,6 +698,7 @@ mod tests {
             issue: None,
             options: vec!["8080".into()],
             parts: vec![],
+            key: None,
         };
         assert_eq!(
             send(to_a_repo),
@@ -686,6 +715,7 @@ mod tests {
             issue: None,
             options: options.iter().map(|&o| o.to_owned()).collect(),
             parts,
+            key: None,
         };
         let in_parts = |to, options| {
             let parts = vec![part("Who?", &[]), part("Port?", &["8080"])];
@@ -707,9 +737,11 @@ mod tests {
         let blocked = |reason: &str| Request::Blocked {
             reason: reason.into(),
             issue: Some("13".parse().unwrap()),
+            key: None,
         };
         let unblocked = |issue: &str| Request::Unblocked {
             issue: Some(issue.parse().unwrap()),
+            key: None,
         };
         assert_eq!(send(blocked(" ")), refused("the text is empty"));
         assert_eq!(send(blocked("No network")), Reply::Done);
@@ -881,6 +913,7 @@ mod tests {
             issue: None,
             options: vec![],
             parts: vec![],
+            key: None,
         };
         let known_repos = vec![a.repo.clone()];
         assert_eq!(
@@ -895,6 +928,7 @@ mod tests {
             to: Some(b.repo.clone()),
             text: "Hi".into(),
             issue: None,
+            key: None,
         };
         let known_repos = vec![a.repo.clone(), b.repo.clone()];
         assert_eq!(
@@ -910,7 +944,14 @@ mod tests {
         assert_eq!(inbox(Request::Unanswered), [one]);
         let answer = |sender: &Sender| {
             let text = "5839".into();
-            send(sender, Request::Reply { item: one, text })
+            send(
+                sender,
+                Request::Reply {
+                    item: one,
+                    text,
+                    key: None,
+                },
+            )
         };
         assert_eq!(answer(&a), refused("1 is not for a"));
         assert_eq!(answer(&b), Reply::Done);
@@ -1192,7 +1233,7 @@ mod tests {
             });
             let start = || client().start(sender.repo.clone(), Conversation::New);
             let (one, two) = (scope.spawn(start), scope.spawn(start));
-            let ask = client().ask(sender.clone(), Ask::new(None, "Merge?"), vec![]);
+            let ask = client().ask(sender.clone(), Ask::new(None, "Merge?"), vec![], send_key());
             let question = ask.unwrap().id;
             let open = Answer::Open { later: false };
             assert_eq!(client().answer_to(sender.clone(), question).unwrap(), open);
@@ -1260,7 +1301,8 @@ mod tests {
             let serving = scope.spawn(|| {
                 server.run(|call, responder| respond(&hub, &Door::Shared, call, responder))
             });
-            let asking = scope.spawn(|| client().ask(a.clone(), Ask::new(None, "Merge?"), vec![]));
+            let asking = scope
+                .spawn(|| client().ask(a.clone(), Ask::new(None, "Merge?"), vec![], send_key()));
             was_asked.recv().unwrap();
             assert_eq!(client().next_message(b.clone()).unwrap(), None);
             let refused = client().answer_to(a.clone(), "1".parse().unwrap());
@@ -1314,15 +1356,96 @@ mod tests {
                 server.run(|call, responder| respond(&hub, &Door::Shared, call, responder))
             });
             let failed = "the ludwig daemon failed while serving";
-            let said = client.say(sender.clone(), None, "Building".into(), None);
+            let said = client.say(sender.clone(), None, "Building".into(), None, send_key());
             let said = said.unwrap_err().to_string();
             assert_eq!(said, format!("{failed} say"));
             // The log's lock is poisoned now, and what needs it fails the same way.
-            let asked = client.ask(sender.clone(), bus::Ask::new(None, "Merge?"), vec![]);
+            let asked = client.ask(
+                sender.clone(),
+                bus::Ask::new(None, "Merge?"),
+                vec![],
+                send_key(),
+            );
             assert_eq!(asked.unwrap_err().to_string(), format!("{failed} ask"));
             stop.stop();
             serving.join().unwrap().unwrap();
         });
+    }
+
+    /// The first daemon records the question, and stops before it replies; the next one,
+    /// from the same log, gets the try again.
+    #[test]
+    fn a_send_whose_reply_was_lost_is_recorded_once_also_by_a_restarted_daemon() {
+        let now = || "2026-12-21T11:03:00Z".parse().unwrap();
+        let log = MemoryLog::default();
+        let open = || {
+            Hub::open(
+                log.clone(),
+                FileStore::new(MemoryStorage::default()),
+                now,
+                Utc,
+                Runner::new(Vec::new(), MemoryUnits::new(now)),
+                no_sessions(),
+                hub::Files::memory(MemoryFiles::default()),
+                hub::Stores::in_memory(),
+                vec![],
+            )
+            .unwrap()
+        };
+        let address = "inproc://lost-reply";
+        let serve = |hub: Hub, lose: bool| {
+            let server = Server::listen(address).unwrap();
+            let stop = server.stopper();
+            let serving = thread::spawn(move || {
+                server.run(|call, responder| match lose {
+                    true => drop(reply(&hub, &Door::Shared, call)),
+                    false => respond(&hub, &Door::Shared, call, responder),
+                })
+            });
+            (stop, serving)
+        };
+        let stop = |(stop, serving): (
+            ipc::Stopper,
+            thread::JoinHandle<Result<(), ipc::ServerError>>,
+        )| {
+            stop.stop();
+            serving.join().unwrap().unwrap();
+        };
+        let mut first = Some(serve(open(), true));
+        let mut next = None;
+        let seen = Seen::default();
+        let mut patience = seen.patience_and(|| {
+            if let Some(first) = first.take() {
+                stop(first);
+                next = Some(serve(open(), false));
+            }
+        });
+        let sender = Sender {
+            id: "session-a".parse().unwrap(),
+            dir: "/projects/ludwig".into(),
+            repo: "ludwig".parse().unwrap(),
+        };
+        let client = Client::new(address).within(Duration::from_millis(200));
+        let ask = |key| client.ask(sender.clone(), bus::Ask::new(None, "Merge?"), vec![], key);
+        let sent = tried_once(&mut patience, send_key(), ask).unwrap();
+        drop(patience);
+        assert_eq!(sent.id, "1".parse().unwrap());
+        assert_eq!(seen.take(), [STUCK, "500ms", BACK]);
+        let questions = log
+            .read()
+            .unwrap()
+            .into_iter()
+            .filter(|fact| matches!(fact.value(), bus::Value::Question { .. }));
+        assert_eq!(questions.count(), 1);
+
+        let again = client.ask(
+            sender.clone(),
+            bus::Ask::new(None, "Merge?"),
+            vec![],
+            send_key(),
+        );
+        assert_eq!(again.unwrap().id, "2".parse().unwrap(), "a new send is new");
+        stop(next.take().unwrap());
     }
 
     #[test]

@@ -620,7 +620,8 @@ fn status_of(error: &HubError) -> StatusCode {
             | Refusal::NotFrom { .. }
             | Refusal::SameAnswer { .. }
             | Refusal::AmendsNoDocument(_)
-            | Refusal::AmendsOnlyOwn(_) => StatusCode::BAD_REQUEST,
+            | Refusal::AmendsOnlyOwn(_)
+            | Refusal::BadKey(_) => StatusCode::BAD_REQUEST,
             Refusal::AnotherRepo { .. }
             | Refusal::AnothersSession { .. }
             | Refusal::OperatorOnly(_)
@@ -633,7 +634,8 @@ fn status_of(error: &HubError) -> StatusCode {
             | Refusal::NotAnswered { .. }
             | Refusal::UnknownAsker(_)
             | Refusal::AlreadyTaken(_)
-            | Refusal::NotBlockedOn { .. } => StatusCode::CONFLICT,
+            | Refusal::NotBlockedOn { .. }
+            | Refusal::KeyUsed => StatusCode::CONFLICT,
         },
         HubError::Runner(error) => match error {
             RunnerError::NotManaged(_) => StatusCode::NOT_FOUND,

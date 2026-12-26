@@ -8,6 +8,7 @@ mod blocks;
 mod door;
 mod errands;
 mod fact;
+mod once;
 mod options;
 mod parts;
 mod repo;
@@ -32,6 +33,7 @@ pub use fact::{
     EmptySessionId, ErrandId, Fact, Files, MessageId, NoFiles, RunOutcome, Sender, SessionId,
     Source, Subject, Value, device_fact,
 };
+pub use once::{BadSendKey, KEY_BYTES, Once, Recorded, SendKey};
 pub use options::{BadOptions, LONGEST_OPTION, MOST_OPTIONS, Options};
 use parts::Answers;
 pub use parts::{
@@ -112,6 +114,10 @@ pub enum Refusal {
     AmendsOnlyOwn(MessageId),
     #[error("it isn't known which repo asked {0}, so no amendment can reach it")]
     UnknownAsker(MessageId),
+    #[error("this send's key was already used for another kind of send, so nothing was done")]
+    KeyUsed,
+    #[error(transparent)]
+    BadKey(#[from] BadSendKey),
 }
 
 /// Where an item stands, for the session that sent it. Closed is the operator's doing.
@@ -162,6 +168,8 @@ pub struct Bus {
     history: Vec<MessageId>,
     /// The repos that can't go on.
     blocks: BTreeMap<RepoName, Block>,
+    /// What each session's sends with a key recorded.
+    sent: BTreeMap<(SessionId, SendKey), Recorded>,
     latest: Option<DateTime<Utc>>,
 }
 
@@ -348,6 +356,7 @@ impl Bus {
         let repo = match source {
             Source::Operator | Source::Ludwig => None,
             Source::Session | Source::Started => {
+                self.fold_sent(&session, &value);
                 self.heard_from(&session, place_of(&value), proven, at)
             }
         };
@@ -369,6 +378,7 @@ impl Bus {
                 text,
                 to: None,
                 issue,
+                key: _,
             } => {
                 let message = message(session, repo, text, Kind::Status, issue);
                 self.messages.insert(id, message);
@@ -382,6 +392,7 @@ impl Bus {
                 issue,
                 options,
                 parts,
+                key: _,
             } => {
                 let asked = Answers::new(Parts::read(options, parts));
                 let kind = Kind::Question { files, asked };
@@ -393,6 +404,7 @@ impl Bus {
                 text,
                 to: Some(to),
                 issue,
+                key: _,
             } => {
                 if let Some(from) = author(session, repo, proven, false) {
                     let message = RepoMessage::new(from, to, at, text, issue);
@@ -408,6 +420,7 @@ impl Bus {
                 // `Bus::ask` refuses them; the log is read as written.
                 options: _,
                 parts: _,
+                key: _,
             } => {
                 if let Some(from) = author(session, repo, proven, true) {
                     let message = RepoMessage::new(from, to, at, text, issue);
@@ -420,6 +433,7 @@ impl Bus {
                 text,
                 files,
                 issue,
+                key: _,
             } => {
                 let state = State::NEW;
                 let kind = Kind::Document { files, state };
@@ -431,7 +445,7 @@ impl Bus {
                     message.taken_by.get_or_insert(session);
                 }
             }
-            Value::Reply { item, text } if self.repo_messages.contains_key(&item) => {
+            Value::Reply { item, text, .. } if self.repo_messages.contains_key(&item) => {
                 // A session without a repo can't have replied, and must not pass for the
                 // operator.
                 let from = match (source, repo) {
@@ -446,7 +460,7 @@ impl Bus {
                     message.reply.get_or_insert(reply);
                 }
             }
-            Value::Reply { item, text } => self.close(item, |kind| match kind {
+            Value::Reply { item, text, .. } => self.close(item, |kind| match kind {
                 Kind::Status => false,
                 Kind::Question { asked, .. } => asked.give([(PartNo::FIRST, text)], at),
                 Kind::Document { state, .. } => state.close(at, Some(text)),
@@ -551,6 +565,7 @@ impl Bus {
             text,
             to,
             issue,
+            key: None,
         }))
     }
 
@@ -579,6 +594,7 @@ impl Bus {
             issue,
             options,
             parts,
+            key: None,
         }))
     }
 
@@ -597,6 +613,7 @@ impl Bus {
             text,
             files,
             issue,
+            key: None,
         }))
     }
 
@@ -678,7 +695,11 @@ impl Bus {
         };
         Ok(vec![self.by_operator(
             session,
-            Value::Reply { item, text },
+            Value::Reply {
+                item,
+                text,
+                key: None,
+            },
             now,
         )])
     }

@@ -788,6 +788,7 @@ dependencies = [
  "errand",
  "fact-log",
  "file-store",
+ "getrandom 0.4.4",
  "hicli",
  "hub",
  "ipc",

@@ -46,8 +46,13 @@ impl Bus {
             },
             to: Some(coordinator.clone()),
             issue,
+            key: None,
         });
-        let block = Value::Blocked { reason, issue };
+        let block = Value::Blocked {
+            reason,
+            issue,
+            key: None,
+        };
         Ok(self.by_session(speaker, [block].into_iter().chain(told), now))
     }
 
@@ -67,7 +72,7 @@ impl Bus {
             let repo = repo.clone();
             return Err(Refusal::NotBlockedOn { repo, issue });
         }
-        Ok(self.by_session(speaker, [Value::Unblocked { issue }], now))
+        Ok(self.by_session(speaker, [Value::Unblocked { issue, key: None }], now))
     }
 
     /// The repo's block, if it has one.
@@ -86,7 +91,7 @@ impl Bus {
     ) {
         let Some(repo) = repo else { return };
         match value {
-            Value::Blocked { reason, issue } => {
+            Value::Blocked { reason, issue, .. } => {
                 let reason = reason.clone();
                 let issue = *issue;
                 let block = Block {
@@ -97,7 +102,7 @@ impl Bus {
                 };
                 self.blocks.insert(repo.clone(), block);
             }
-            Value::Unblocked { issue } => {
+            Value::Unblocked { issue, .. } => {
                 if self.blocks.get(repo).is_some_and(|b| b.ended_by(*issue)) {
                     self.blocks.remove(repo);
                 }

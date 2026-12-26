@@ -6,7 +6,7 @@ mod client;
 mod server;
 
 use attachment::{File, LIMIT};
-use bus::{Answer, ErrandId, Incoming, MessageId, RepoName, RunResult, Sender};
+use bus::{Answer, ErrandId, Incoming, MessageId, RepoName, RunResult, SendKey, Sender};
 use issue::IssueNumber;
 use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
@@ -87,6 +87,11 @@ pub enum Request {
         /// sends none.
         #[serde(default)]
         issue: Option<IssueNumber>,
+        /// The send's key, here and below, the same in every try of it, so that a try
+        /// after one whose reply was lost records nothing again. A command from before
+        /// keys sends none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     Ask {
         /// The operator unless it names a repo.
@@ -103,21 +108,29 @@ pub enum Request {
         /// `options`. A command from before parts sends none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         parts: Vec<PartRequest>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     Show {
         text: String,
         files: Vec<File>,
         #[serde(default)]
         issue: Option<IssueNumber>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     /// The session's repo can't go on, and why.
     Blocked {
         reason: String,
         issue: Option<IssueNumber>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     /// The session's repo goes on; with an issue, only a block about that issue ends.
     Unblocked {
         issue: Option<IssueNumber>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     /// Where a question or a document of the session's repo stands.
     AnswerTo(MessageId),
@@ -132,6 +145,8 @@ pub enum Request {
     Reply {
         item: MessageId,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key: Option<SendKey>,
     },
     /// The files of a message to or from the session's repo.
     Files(MessageId),
@@ -174,6 +189,22 @@ pub enum Request {
     /// The commands that the operator's list gives the session's repo. Only a repo's own
     /// door takes it.
     Commands,
+}
+
+impl Request {
+    /// The key of a send, if it gave one. Nothing checks its shape but the daemon that
+    /// takes the request.
+    pub fn key(&self) -> Option<&SendKey> {
+        match self {
+            Self::Say { key, .. }
+            | Self::Ask { key, .. }
+            | Self::Show { key, .. }
+            | Self::Blocked { key, .. }
+            | Self::Unblocked { key, .. }
+            | Self::Reply { key, .. } => key.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -316,6 +347,10 @@ mod tests {
         }
     }
 
+    fn key() -> SendKey {
+        SendKey::from_bytes([7; bus::KEY_BYTES])
+    }
+
     fn running() -> RunNow {
         RunNow::Running {
             run: RunId("run-1".into()),
@@ -384,10 +419,12 @@ mod tests {
                 (Reported::Started, 1, None) => Reply::Done,
                 other => Reply::Refused(format!("no: {other:?}")),
             },
-            Request::Unblocked { issue } => Reply::Unblocked {
+            Request::Unblocked { issue, .. } => Reply::Unblocked {
                 ended: issue.is_some(),
             },
-            Request::Blocked { reason, issue } => Reply::Refused(format!("no: {reason} {issue:?}")),
+            Request::Blocked { reason, issue, key } => {
+                Reply::Refused(format!("no: {reason} {issue:?} {key:?}"))
+            }
             Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
             Request::Run { .. } => Reply::RunStarted("1".parse().unwrap()),
             Request::RunResult(_) => Reply::RunResult(RunResult::Open),
@@ -427,7 +464,7 @@ mod tests {
         with_server("inproc://typed", |client| {
             assert_eq!(
                 client
-                    .ask(sender(), Ask::new(None, "?"), vec![])
+                    .ask(sender(), Ask::new(None, "?"), vec![], key())
                     .unwrap()
                     .id,
                 id("7")
@@ -441,12 +478,12 @@ mod tests {
             );
             let issue = Some("13".parse().unwrap());
             let refused = client
-                .say(sender(), None, "hello".into(), issue)
+                .say(sender(), None, "hello".into(), issue, key())
                 .unwrap_err();
             assert_eq!(refused.to_string(), "no: hello Some(IssueNumber(13))");
 
             let repo = || sender().repo;
-            let sent = client.ask(sender(), Ask::new(Some(repo()), "?"), vec![]);
+            let sent = client.ask(sender(), Ask::new(Some(repo()), "?"), vec![], key());
             let known_repos = vec![repo()];
             assert_eq!(
                 sent.unwrap(),
@@ -460,14 +497,14 @@ mod tests {
                 parts: bus::Parts::new(options, vec![]).unwrap(),
                 ..Ask::new(None, "?")
             };
-            let refused = client.ask(sender(), ask, vec![]).unwrap_err();
+            let refused = client.ask(sender(), ask, vec![], key()).unwrap_err();
             assert_eq!(refused.to_string(), r#"no: ["Yes", "No"]"#);
             let parts = vec![("Who?".into(), vec![]), ("Port?".into(), vec!["80".into()])];
             let ask = Ask {
                 parts: bus::Parts::new(vec![], parts).unwrap(),
                 ..Ask::new(None, "?")
             };
-            let refused = client.ask(sender(), ask, vec![]).unwrap_err();
+            let refused = client.ask(sender(), ask, vec![], key()).unwrap_err();
             assert_eq!(
                 refused.to_string(),
                 r#"no: [("Who?", []), ("Port?", ["80"])]"#
@@ -495,16 +532,21 @@ mod tests {
                     .starts_with("no: (Ended, 4, Some(Missed")
             );
             let refused = client
-                .blocked(sender(), "No network".into(), issue)
+                .blocked(sender(), "No network".into(), issue, key())
                 .unwrap_err();
-            assert_eq!(refused.to_string(), "no: No network Some(IssueNumber(13))");
-            assert!(!client.unblocked(sender(), None).unwrap());
-            assert!(client.unblocked(sender(), issue).unwrap());
+            assert_eq!(
+                refused.to_string(),
+                format!("no: No network Some(IssueNumber(13)) Some({:?})", key())
+            );
+            assert!(!client.unblocked(sender(), None, key()).unwrap());
+            assert!(client.unblocked(sender(), issue, key()).unwrap());
             client.take(sender(), id("7")).unwrap();
             assert_eq!(client.next_message(sender()).unwrap(), None);
             assert_eq!(client.unanswered(sender()).unwrap(), []);
             assert_eq!(client.files(sender(), id("7")).unwrap(), [file(3)]);
-            let refused = client.reply(sender(), id("7"), "80".into()).unwrap_err();
+            let refused = client
+                .reply(sender(), id("7"), "80".into(), key())
+                .unwrap_err();
             assert_eq!(refused.to_string(), "no: 80");
 
             client.start(repo(), Conversation::New).unwrap();
@@ -549,12 +591,28 @@ mod tests {
     }
 
     #[test]
+    fn a_send_carries_its_key() {
+        let say = Request::Say {
+            to: None,
+            text: "Hi".into(),
+            issue: None,
+            key: Some(key()),
+        };
+        let wire = serde_json::to_string(&say).unwrap();
+        let key = "07".repeat(bus::KEY_BYTES);
+        let expected = format!(r#"{{"say":{{"to":null,"text":"Hi","issue":null,"key":"{key}"}}}}"#);
+        assert_eq!(wire, expected);
+        assert_eq!(serde_json::from_str::<Request>(&wire).unwrap(), say);
+    }
+
+    #[test]
     fn files_up_to_the_limit_fit_in_a_message() {
         let dir = tempfile::tempdir().unwrap();
         let socket_file = format!("ipc://{}/ludwig.sock", dir.path().display());
         for address in ["inproc://large", &socket_file] {
             with_server(address, |client| {
-                let show = |size| client.show(sender(), String::new(), vec![file(size)], None);
+                let show =
+                    |size| client.show(sender(), String::new(), vec![file(size)], None, key());
                 let refused = show(LIMIT).unwrap_err();
                 assert_eq!(refused.to_string(), "no: big.png of 5000000 bytes");
                 assert!(matches!(show(MAX_MESSAGE), Err(ClientError::TooLarge)));
@@ -569,7 +627,11 @@ mod tests {
                 .exchange(Duration::from_secs(5), b"nonsense")
                 .unwrap();
             assert!(matches!(reply, Reply::Refused(_)), "{reply:?}");
-            assert!(client.ask(sender(), Ask::new(None, "?"), vec![]).is_ok());
+            assert!(
+                client
+                    .ask(sender(), Ask::new(None, "?"), vec![], key())
+                    .is_ok()
+            );
         });
     }
 
@@ -611,6 +673,7 @@ mod tests {
                     to: None,
                     text: "Hi".into(),
                     issue: None,
+                    key: None,
                 },
             ),
             (
@@ -622,6 +685,7 @@ mod tests {
                     issue: None,
                     options: vec![],
                     parts: vec![],
+                    key: None,
                 },
             ),
             (
@@ -630,6 +694,7 @@ mod tests {
                     text: String::new(),
                     files: vec![],
                     issue: None,
+                    key: None,
                 },
             ),
         ] {
@@ -694,7 +759,7 @@ mod tests {
             server.run(|_, responder| responder.reply(&open))
         });
         let client = Client::new("inproc://wrong-kind");
-        let result = client.ask(sender(), Ask::new(None, "?"), vec![]);
+        let result = client.ask(sender(), Ask::new(None, "?"), vec![], key());
         assert!(matches!(result, Err(ClientError::Unexpected(_))));
         stop.stop();
         serving.join().unwrap().unwrap();
@@ -709,7 +774,7 @@ mod tests {
             server.run(|_, responder| responder.reply(&posted))
         });
         let to = Some(sender().repo);
-        let result = Client::new("inproc://no-repos").say(sender(), to, "Hi".into(), None);
+        let result = Client::new("inproc://no-repos").say(sender(), to, "Hi".into(), None, key());
         assert!(matches!(result, Err(ClientError::Unexpected(_))));
         stop.stop();
         serving.join().unwrap().unwrap();
@@ -741,7 +806,11 @@ mod tests {
             with_server(address, |client| {
                 let second = Server::listen(address);
                 assert!(matches!(second, Err(ServerError::InUse(_))));
-                assert!(client.ask(sender(), Ask::new(None, "?"), vec![]).is_ok());
+                assert!(
+                    client
+                        .ask(sender(), Ask::new(None, "?"), vec![], key())
+                        .is_ok()
+                );
             });
         }
     }
@@ -754,7 +823,11 @@ mod tests {
         assert!(path.exists());
 
         with_server(&format!("ipc://{}", path.display()), |client| {
-            assert!(client.ask(sender(), Ask::new(None, "?"), vec![]).is_ok());
+            assert!(
+                client
+                    .ask(sender(), Ask::new(None, "?"), vec![], key())
+                    .is_ok()
+            );
         });
         assert!(!path.exists());
     }

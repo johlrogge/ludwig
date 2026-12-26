@@ -32,8 +32,8 @@ use std::sync::{Arc, Mutex};
 use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{
-    Answer, Ask, Bus, Door, Fact, Filled, Incoming, MessageId, PartNo, Refusal, RepoName, Sender,
-    SessionId, Speaker,
+    Answer, Ask, Bus, Door, Fact, Filled, Incoming, MessageId, Once, PartNo, Refusal, RepoName,
+    SendKey, Sender, SessionId, Speaker,
 };
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use devices::{
@@ -628,16 +628,19 @@ impl Hub {
         owner.publish();
     }
 
-    /// `issue` is one of the speaker's repo, here and below.
+    /// `issue` is one of the speaker's repo, here and below. A send with a `key` that the
+    /// speaker sent before, here and below, records nothing again: it comes to what was
+    /// recorded then.
     pub fn say(
         &self,
         speaker: &Speaker,
         to: Option<RepoName>,
         text: String,
         issue: Option<IssueNumber>,
+        key: Option<SendKey>,
     ) -> Result<MessageId, HubError> {
         let status = to.is_none();
-        let id = self.send(Vec::new(), |bus, _, now| {
+        let id = self.send_once(speaker, key, Vec::new(), |bus, _, now| {
             bus.say(speaker, to, text, issue, now)
         })?;
         if status {
@@ -770,8 +773,11 @@ impl Hub {
         speaker: &Speaker,
         ask: Ask,
         files: Vec<File>,
+        key: Option<SendKey>,
     ) -> Result<MessageId, HubError> {
-        self.send(files, |bus, files, now| bus.ask(speaker, ask, files, now))
+        self.send_once(speaker, key, files, |bus, files, now| {
+            bus.ask(speaker, ask, files, now)
+        })
     }
 
     pub fn show(
@@ -780,16 +786,18 @@ impl Hub {
         text: String,
         files: Vec<File>,
         issue: Option<IssueNumber>,
+        key: Option<SendKey>,
     ) -> Result<MessageId, HubError> {
-        self.send(files, |bus, files, now| {
+        self.send_once(speaker, key, files, |bus, files, now| {
             bus.show(speaker, text, files, issue, now)
         })
     }
 
-    /// The files are stored before the fact that refers to them. If that fact can't be
-    /// stored, they stay behind, unused and harmless.
-    fn send(
+    /// A message of the speaker's, once for its key.
+    fn send_once(
         &self,
+        speaker: &Speaker,
+        key: Option<SendKey>,
         files: Vec<File>,
         decide: impl FnOnce(
             &Bus,
@@ -797,9 +805,25 @@ impl Hub {
             DateTime<Utc>,
         ) -> Result<(MessageId, Vec<Fact>), Refusal>,
     ) -> Result<MessageId, HubError> {
+        self.send(files, |bus, files, now| {
+            bus.once(speaker, key.as_ref(), || decide(bus, files, now))
+        })
+    }
+
+    /// The files are stored before the fact that refers to them. If that fact can't be
+    /// stored, they stay behind, unused and harmless. A send that was recorded before
+    /// stores nothing.
+    fn send(
+        &self,
+        files: Vec<File>,
+        decide: impl FnOnce(&Bus, Vec<Attachment>, DateTime<Utc>) -> Result<Once<MessageId>, Refusal>,
+    ) -> Result<MessageId, HubError> {
         let attachments = attachment::attach(&files)?;
         let mut owner = self.writing();
-        let (id, facts) = decide(&owner.bus, attachments.clone(), (owner.now)())?;
+        let (id, facts) = match decide(&owner.bus, attachments.clone(), (owner.now)())? {
+            Once::New(id, facts) => (id, facts),
+            Once::Before(recorded) => return Ok(recorded.message()?),
+        };
         let store = owner.files.clone();
         owner.unlocked(|_| {
             let mut put = attachments.iter().zip(&files);
@@ -812,7 +836,8 @@ impl Hub {
     /// A message from the operator to a repo.
     pub fn write_to(&self, repo: RepoName, text: String) -> Result<MessageId, HubError> {
         self.send(Vec::new(), |bus, _, now| {
-            bus.write_to(repo, text, None, now)
+            let (id, facts) = bus.write_to(repo, text, None, now)?;
+            Ok(Once::New(id, facts))
         })
     }
 
@@ -822,32 +847,49 @@ impl Hub {
         speaker: &Speaker,
         reason: String,
         issue: Option<IssueNumber>,
+        key: Option<SendKey>,
     ) -> Result<(), HubError> {
         let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
-        self.settle(|bus, now| bus.blocked(speaker, reason.clone(), issue, &coordinator, now))?;
+        self.settle_once(speaker, key, |bus, now| {
+            bus.blocked(speaker, reason.clone(), issue, &coordinator, now)
+        })?;
         self.done_doing(speaker);
         Ok(())
     }
 
     /// The speaker's repo goes on; with an issue, only a block about that issue ends.
     /// Whether it was blocked, so that the block ended: a block whose run ended is none.
+    /// A try after one that ended the block says that it ended.
     pub fn unblocked(
         &self,
         speaker: &Speaker,
         issue: Option<IssueNumber>,
+        key: Option<SendKey>,
     ) -> Result<bool, HubError> {
+        let decide = |owner: &Owner| {
+            owner.bus.once(speaker, key.as_ref(), || {
+                // A block whose run ended is none.
+                if owner.sources().block_of(speaker.repo()).is_none() {
+                    return Ok((false, Vec::new()));
+                }
+                let facts = owner.bus.unblocked(speaker, issue, (owner.now)())?;
+                Ok((!facts.is_empty(), facts))
+            })
+        };
         // What changes nothing waits for no store.
-        if self.owner().sources().block_of(speaker.repo()).is_none() {
-            return Ok(false);
+        match decide(&self.owner())? {
+            Once::New(true, _) => {}
+            Once::New(false, _) => return Ok(false),
+            Once::Before(recorded) => return Ok(recorded.done().map(|()| true)?),
         }
         let mut owner = self.writing();
-        if owner.sources().block_of(speaker.repo()).is_none() {
-            return Ok(false);
+        match decide(&owner)? {
+            Once::New(ended, facts) => {
+                owner.record(facts)?;
+                Ok(ended)
+            }
+            Once::Before(recorded) => Ok(recorded.done().map(|()| true)?),
         }
-        let facts = owner.bus.unblocked(speaker, issue, (owner.now)())?;
-        let ended = !facts.is_empty();
-        owner.record(facts)?;
-        Ok(ended)
     }
 
     /// A session is there, though it has nothing to say yet.
@@ -896,8 +938,11 @@ impl Hub {
         speaker: &Speaker,
         item: MessageId,
         text: String,
+        key: Option<SendKey>,
     ) -> Result<(), HubError> {
-        self.settle(|bus, now| bus.reply_from(speaker, item, text.clone(), now))
+        self.settle_once(speaker, key, |bus, now| {
+            bus.reply_from(speaker, item, text.clone(), now)
+        })
     }
 
     /// The repos that were ever heard from, most recent first.
@@ -974,6 +1019,22 @@ impl Hub {
         let mut owner = self.writing();
         let facts = decide(&owner.bus, (owner.now)())?;
         Ok(owner.record(facts)?)
+    }
+
+    /// What a send of the speaker's that is no message decides, once for its key.
+    fn settle_once(
+        &self,
+        speaker: &Speaker,
+        key: Option<SendKey>,
+        decide: impl Fn(&Bus, DateTime<Utc>) -> Result<Vec<Fact>, Refusal>,
+    ) -> Result<(), HubError> {
+        self.settle(|bus, now| {
+            let once = bus.once(speaker, key.as_ref(), || Ok(((), decide(bus, now)?)))?;
+            match once {
+                Once::New((), facts) => Ok(facts),
+                Once::Before(recorded) => recorded.done().map(|()| Vec::new()),
+            }
+        })
     }
 
     /// Where an item stands. For a while, the repo is shown as asking it.
@@ -1447,12 +1508,17 @@ mod tests {
     fn everything_survives_a_restart() {
         let (log, files) = (MemoryLog::default(), MemoryStorage::default());
         let hub = open_with(log.clone(), files.clone());
-        let ask = |text: &str| hub.ask(&sender(), Ask::new(None, text), vec![]).unwrap();
+        let ask = |text: &str| {
+            hub.ask(&sender(), Ask::new(None, text), vec![], None)
+                .unwrap()
+        };
         let (answered, put_off) = (ask("Which port?"), ask("Merge?"));
         hub.reply(answered, "5839".into()).unwrap();
         hub.later(put_off, true).unwrap();
         let sent = vec![file("one"), file("two")];
-        let document = hub.show(&sender(), String::new(), sent, None).unwrap();
+        let document = hub
+            .show(&sender(), String::new(), sent, None, None)
+            .unwrap();
         hub.read(document).unwrap();
         let before = hub.subscribe().unwrap().borrow().clone();
         drop(hub);
@@ -1481,8 +1547,81 @@ mod tests {
             hub.file(document, 1).unwrap(),
             (FileKind::Text, b"two".to_vec())
         );
-        let next = hub.say(&sender(), None, "Back".into(), None).unwrap();
+        let next = hub.say(&sender(), None, "Back".into(), None, None).unwrap();
         assert!(next > document, "ids continue: {next}");
+    }
+
+    fn key(n: u8) -> SendKey {
+        SendKey::from_bytes([n; bus::KEY_BYTES])
+    }
+
+    /// The facts in the log that say this, by the tag that the log gives them.
+    fn logged(log: &MemoryLog, tag: &str) -> usize {
+        let facts = log.read().unwrap();
+        let line = |fact: &Fact| fact.to_line().unwrap();
+        let tag = format!(r#"{{"t":"{tag}""#);
+        facts
+            .iter()
+            .filter(|fact| line(fact).contains(&tag))
+            .count()
+    }
+
+    #[test]
+    fn a_send_tried_again_with_its_key_is_recorded_once_also_after_a_restart() {
+        let (log, files) = (MemoryLog::default(), MemoryStorage::default());
+        let hub = open_with(log.clone(), files.clone());
+        let ask = |hub: &Hub, n| {
+            let ask = Ask::new(None, "Merge?");
+            hub.ask(&sender(), ask, vec![file("one")], Some(key(n)))
+                .unwrap()
+        };
+        let question = ask(&hub, 1);
+        assert_eq!(ask(&hub, 1), question);
+        drop(hub);
+
+        let hub = open_with(log.clone(), files);
+        assert_eq!(ask(&hub, 1), question, "the key is in the log");
+        assert_eq!(logged(&log, "Question"), 1);
+        assert_ne!(ask(&hub, 2), question, "another key is another send");
+        assert_eq!(logged(&log, "Question"), 2);
+
+        let say = || hub.say(&sender(), None, "Up".into(), None, Some(key(3)));
+        let said = say().unwrap();
+        assert_eq!(say().unwrap(), said);
+        let show = || {
+            hub.show(
+                &sender(),
+                String::new(),
+                vec![file("a")],
+                None,
+                Some(key(4)),
+            )
+        };
+        let shown = show().unwrap();
+        assert_eq!(show().unwrap(), shown);
+        assert_eq!((logged(&log, "Status"), logged(&log, "Document")), (1, 1));
+
+        let message = hub
+            .write_to(sender().repo().clone(), "Merge".into())
+            .unwrap();
+        for _ in 0..2 {
+            let reply = hub.reply_from(&sender(), message, "Merged".into(), Some(key(5)));
+            reply.unwrap();
+            hub.blocked(&sender(), "Stuck".into(), None, Some(key(6)))
+                .unwrap();
+        }
+        assert_eq!((logged(&log, "Reply"), logged(&log, "Blocked")), (1, 1));
+        let unblocked = || hub.unblocked(&sender(), None, Some(key(7))).unwrap();
+        assert!(unblocked());
+        assert!(unblocked(), "a try again says that the block ended");
+        assert!(!hub.unblocked(&sender(), None, Some(key(8))).unwrap());
+        assert_eq!(logged(&log, "Unblocked"), 1);
+
+        let used = hub.say(&sender(), None, "Again".into(), None, Some(key(6)));
+        assert!(
+            matches!(used, Err(HubError::Refused(Refusal::KeyUsed))),
+            "{used:?}"
+        );
     }
 
     fn device(name: &str) -> DeviceName {
@@ -1560,10 +1699,11 @@ mod tests {
             changed
         };
         assert!(!changed());
-        hub.say(&sender(), None, "Building".into(), None).unwrap();
+        hub.say(&sender(), None, "Building".into(), None, None)
+            .unwrap();
         assert!(changed());
         let question = hub
-            .ask(&sender(), Ask::new(None, "Merge?"), vec![])
+            .ask(&sender(), Ask::new(None, "Merge?"), vec![], None)
             .unwrap();
         assert!(changed());
         hub.later(question, true).unwrap();
@@ -1639,7 +1779,7 @@ mod tests {
         let (hub, [a, b], _) = two_sessions(log.clone());
         let ask = |text: &str| {
             let to = Some(a.repo().clone());
-            hub.ask(&b, Ask::new(to, text), vec![]).unwrap()
+            hub.ask(&b, Ask::new(to, text), vec![], None).unwrap()
         };
         let (taken, handed_out) = (ask("One?"), ask("Two?"));
         hub.next_message(&a).unwrap();
@@ -1651,7 +1791,7 @@ mod tests {
         assert_eq!(hub.unanswered(&a)[0].id, taken);
         assert_eq!(hub.next_message(&a).unwrap().id, handed_out);
         hub.take(&a, handed_out).unwrap();
-        hub.reply_from(&a, taken, "Yes".into()).unwrap();
+        hub.reply_from(&a, taken, "Yes".into(), None).unwrap();
         assert_eq!(
             hub.answer_to(&sender(), taken),
             Ok(Answer::Answered {
@@ -1670,6 +1810,7 @@ mod tests {
             &sender(),
             Ask::new(Some(name("utsikt")), "?"),
             files.clone(),
+            None,
         );
         let id = ask.unwrap();
         assert_eq!(hub.files(&sender(), id).unwrap(), files);
@@ -1712,7 +1853,7 @@ mod tests {
         let log = MemoryLog::default();
         let no_room_for_facts = open(FullLog);
         let no_room_for_files = open_with(log.clone(), FullStorage);
-        let ask = |hub: &Hub| hub.ask(&sender(), Ask::new(None, "Merge?"), vec![file("one")]);
+        let ask = |hub: &Hub| hub.ask(&sender(), Ask::new(None, "Merge?"), vec![file("one")], None);
         assert!(matches!(
             ask(&no_room_for_facts),
             Err(HubError::Log(LogError::Broken))
@@ -1732,7 +1873,7 @@ mod tests {
     fn a_refused_message_stores_no_files() {
         let files = MemoryStorage::default();
         let hub = open_with(MemoryLog::default(), files.clone());
-        let refused = hub.ask(&sender(), Ask::new(None, " "), vec![file("one")]);
+        let refused = hub.ask(&sender(), Ask::new(None, " "), vec![file("one")], None);
         assert!(matches!(
             refused,
             Err(HubError::Refused(Refusal::EmptyText))
@@ -1743,7 +1884,13 @@ mod tests {
             name: "tool".into(),
             contents: vec![0xff],
         };
-        let refused = hub.show(&sender(), String::new(), vec![file("one"), binary], None);
+        let refused = hub.show(
+            &sender(),
+            String::new(),
+            vec![file("one"), binary],
+            None,
+            None,
+        );
         assert!(matches!(
             refused,
             Err(HubError::Unfit(Unfit::UnknownKind(name))) if name == "tool"
@@ -2076,6 +2223,7 @@ mod tests {
                 issue: None,
                 options,
                 parts,
+                key,
             } if ["3", "7"].contains(&&*id.to_string()) => {
                 let offered = ["Yes", "Not yet"].map(str::to_owned).into();
                 let offered = bus::Options::new(offered).unwrap();
@@ -2087,6 +2235,7 @@ mod tests {
                     options: if to.is_none() { offered } else { options },
                     to,
                     parts,
+                    key,
                 }
             }
             value => value,
@@ -2241,7 +2390,7 @@ mod tests {
             scope.spawn(|| hub.refresh());
             was_asked.recv().unwrap();
             let question = hub
-                .ask(&sender(), Ask::new(None, "Merge?"), vec![])
+                .ask(&sender(), Ask::new(None, "Merge?"), vec![], None)
                 .unwrap();
             hub.reply(question, "Yes".into()).unwrap();
             assert!(hub.next_message(&sender()).is_none());
@@ -2288,11 +2437,11 @@ mod tests {
             answer.send(()).unwrap();
             arriving.join().unwrap().unwrap();
 
-            let asking = scope.spawn(|| hub.ask(&sender(), Ask::new(None, "Merge?"), vec![]));
+            let asking = scope.spawn(|| hub.ask(&sender(), Ask::new(None, "Merge?"), vec![], None));
             was_asked.recv().unwrap();
             hub.arrive(&sender()).unwrap();
-            assert!(!hub.unblocked(&sender(), None).unwrap());
-            let saying = scope.spawn(|| hub.say(&other, None, "Building".into(), None));
+            assert!(!hub.unblocked(&sender(), None, None).unwrap());
+            let saying = scope.spawn(|| hub.say(&other, None, "Building".into(), None, None));
             answer.send(()).unwrap();
             assert_eq!(asking.join().unwrap().unwrap(), "1".parse().unwrap());
             was_asked.recv().unwrap();
@@ -2315,7 +2464,7 @@ mod tests {
         std::thread::scope(|scope| {
             // Dropped by a failure, which then ends the store, and the test.
             let answer = answer;
-            let asking = scope.spawn(|| hub.ask(&sender(), Ask::new(None, "Merge?"), vec![]));
+            let asking = scope.spawn(|| hub.ask(&sender(), Ask::new(None, "Merge?"), vec![], None));
             was_asked.recv().unwrap();
             let other = hub.admit(&Door::Shared, claim("session-b")).unwrap();
             assert!(hub.next_message(&other).is_none());
@@ -2428,7 +2577,7 @@ mod tests {
         tick(second);
         hub.doing(&a, "Polling".into()).unwrap();
         hub.doing(&b, "Asking".into()).unwrap();
-        let question = hub.ask(&b, Ask::new(None, "?"), vec![]).unwrap();
+        let question = hub.ask(&b, Ask::new(None, "?"), vec![], None).unwrap();
         let ludwig = |hub: &Hub| doing_of(hub, "ludwig").map(|(text, _)| text);
         tick(UNHEARD - second);
         hub.refresh();
@@ -2446,7 +2595,7 @@ mod tests {
         tick(UNHEARD);
         hub.refresh();
         assert_eq!(ludwig(&hub), Some("Asking".into()), "both polled");
-        hub.say(&b, None, "Asked".into(), None).unwrap();
+        hub.say(&b, None, "Asked".into(), None, None).unwrap();
         assert_eq!(ludwig(&hub), Some("Polling".into()), "a is still there");
         tick(second);
         hub.refresh();
@@ -2467,12 +2616,13 @@ mod tests {
         let claimed = sender();
         let refused = hub.doing(&claimed, "Nothing".into());
         assert!(matches!(refused, Err(HubError::Doing(DoingError::Proven))));
-        hub.say(&claimed, None, "Done".into(), None).unwrap();
-        hub.blocked(&claimed, "No network".into(), None).unwrap();
+        hub.say(&claimed, None, "Done".into(), None, None).unwrap();
+        hub.blocked(&claimed, "No network".into(), None, None)
+            .unwrap();
         assert_eq!(doing_of(&hub, "ludwig"), Some(("Writing".into(), true)));
         hub.doing(&proven, "Testing".into()).unwrap();
         assert_eq!(doing_of(&hub, "ludwig"), Some(("Testing".into(), true)));
-        hub.say(&proven, None, "Tested".into(), None).unwrap();
+        hub.say(&proven, None, "Tested".into(), None, None).unwrap();
         assert_eq!(doing_of(&hub, "ludwig"), None);
     }
 
@@ -2528,12 +2678,12 @@ mod tests {
         assert_eq!(doing(&hub), said("Writing the guide", 3));
         hub.doing(&b, "Testing".into()).unwrap();
         assert_eq!(doing(&hub), said("Testing", 0), "the latest");
-        hub.say(&b, Some(name("utsikt")), "Hi".into(), None)
+        hub.say(&b, Some(name("utsikt")), "Hi".into(), None, None)
             .unwrap();
         assert_eq!(doing(&hub), said("Testing", 0), "not a status");
-        hub.say(&b, None, "Tested".into(), None).unwrap();
+        hub.say(&b, None, "Tested".into(), None, None).unwrap();
         assert_eq!(doing(&hub), said("Writing the guide", 3));
-        hub.blocked(&a, "No network".into(), None).unwrap();
+        hub.blocked(&a, "No network".into(), None, None).unwrap();
         assert_eq!(doing(&hub), None);
 
         hub.doing(&a, "Waiting for the network".into()).unwrap();
@@ -2627,7 +2777,7 @@ mod tests {
         hub.refresh_sessions();
         let ended = ["c", "b", "a"].map(|id| (id, Activity::Ended));
         assert_eq!(activities(&hub), shown(ended));
-        hub.say(&a, None, "Back".into(), None).unwrap();
+        hub.say(&a, None, "Back".into(), None, None).unwrap();
         let expected = [
             ("a", Activity::Unknown { ran: false }),
             ("c", Activity::Ended),
@@ -2739,7 +2889,7 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(|| hub.refresh_sessions());
             was_asked.recv().unwrap();
-            hub.say(&a, None, "Building".into(), None).unwrap();
+            hub.say(&a, None, "Building".into(), None, None).unwrap();
             hub.refresh();
             assert_eq!(view(&hub).bus.history.len(), 1);
             answer.send(()).unwrap();

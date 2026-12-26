@@ -53,7 +53,7 @@ GitHub is read the same way, if the list gives your repo `gh-issues`, `gh-issue 
 
 ## When Ludwig is down
 
-Agents never start, stop or restart Ludwig. `ludwig guide`, `ludwig inbox`, `ludwig answer` and `ludwig ask` wait by themselves until it is back, and say so on stderr: don't give up, and don't start it yourself. A command that only sends, or one with `--no-wait`, fails at once: run it again later.
+Agents never start, stop or restart Ludwig. `ludwig guide`, `ludwig inbox`, `ludwig answer` and `ludwig ask` wait by themselves until it is back, and say so on stderr: don't give up, and don't start it yourself. A command that only sends, or one with `--no-wait`, fails at once if Ludwig isn't there: run it again later. Once a send may have reached Ludwig, a lost or late reply doesn't end it: it is sent again by itself, and recorded once, for up to 2 minutes; then it fails, and running it again may record it twice: tell the operator instead.
 
 ## The sandbox
 
