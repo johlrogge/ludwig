@@ -17,7 +17,7 @@ use std::os::unix::net::{SocketAddr, UnixListener};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use repos::{Bytes, Private, Repo, Ssh};
 use runner::Instance;
@@ -95,6 +95,7 @@ fn probe() -> Result<usize, Failure> {
     privileges(&mut checks)?;
     posing(&mut checks, &daemon)?;
     work(&mut checks);
+    remote_git(&mut checks);
     errands(&mut checks, &daemon, &secret)?;
     infra(&mut checks, &places)?;
     checks.wrong += programs_on_the_list(&places, &home, &path)?;
@@ -355,6 +356,51 @@ fn work(checks: &mut Checks) {
         "nix-build --no-out-link -E 'derivation { name = \"probe\"; \
          system = builtins.currentSystem; builder = \"/bin/sh\"; \
          args = [ \"-c\" \"echo '$(date +%s)' > $out\" ]; }'",
+    );
+}
+
+/// How long a remote git call may take to fail before it counts as waiting for an answer
+/// that nobody gives, and when it is ended, so that the probe never waits itself.
+const FAILS_FAST: Duration = Duration::from_secs(20);
+const ENDED: u64 = 40;
+
+/// git that would ask for a password, a passphrase or a host key fails at once, but git
+/// that needs nothing reaches the remote.
+fn remote_git(checks: &mut Checks) {
+    println!("\nGit and a remote");
+    checks.works(
+        "git ls-remote of a public repo over https",
+        &format!(
+            "timeout -k 2 {ENDED} git ls-remote -q https://github.com/octocat/Hello-World.git"
+        ),
+    );
+    for (what, url) in [
+        (
+            "over ssh, without a key or the host's key",
+            "git@github.com:octocat/Hello-World.git",
+        ),
+        (
+            "over https, where it asks for a password",
+            "https://github.com/octocat/ludwig-probe-no-such-repo.git",
+        ),
+    ] {
+        // Fails, but not because it was ended.
+        let script = format!(
+            "timeout -k 2 {ENDED} git ls-remote -q {url}; ended=$?; \
+             [ $ended -ne 0 ] && [ $ended -ne 124 ] && [ $ended -ne 137 ]"
+        );
+        let began = Instant::now();
+        let failed = checks.inside(&script);
+        let took = began.elapsed();
+        checks.holds(
+            failed && took < FAILS_FAST,
+            &format!("git ls-remote {what} fails, in {} s", took.as_secs()),
+        );
+    }
+    checks.works(
+        "git flow, without fetching",
+        "for kind in feature release hotfix; do for when in start finish; do \
+         test \"$(git config gitflow.$kind.$when.fetch)\" = false || exit 1; done; done",
     );
 }
 
