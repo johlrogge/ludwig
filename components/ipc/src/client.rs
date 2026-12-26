@@ -37,6 +37,18 @@ pub enum ClientError {
         "the ludwig daemon didn't reply in time ({0}), so it may or may not have done what was asked; it is up, but stuck: tell the operator"
     )]
     NoReply(Error),
+    /// A send was made again, with its key, for as long as a send is, and no daemon
+    /// replied: it may or may not be recorded.
+    #[error(
+        "the ludwig daemon is stuck: no reply came in {}s of sending again, so this may or may \
+         not be recorded, and running the same command again may record it twice: tell the \
+         operator. The last try: {last}",
+        tried.as_secs()
+    )]
+    GaveUp {
+        tried: Duration,
+        last: Box<ClientError>,
+    },
     #[error("cannot talk to the ludwig daemon: {0}")]
     Transport(Error),
     #[error("the message is too large: at most {} MiB, files included", MAX_MESSAGE >> 20)]

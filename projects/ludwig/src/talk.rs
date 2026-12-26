@@ -781,7 +781,7 @@ mod tests {
         });
         assert_eq!(got.unwrap().id, "7".parse().unwrap());
         assert_eq!(keys.take(), [key.clone(), key.clone(), key.clone(), key]);
-        assert_eq!(seen.take(), [DOWN, "500ms", "1s", STUCK, "2s", BACK]);
+        assert_eq!(seen.take(), [DOWN, "500ms", DOWN, "1s", STUCK, "2s", BACK]);
         assert_ne!(send_key(), send_key());
     }
 

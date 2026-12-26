@@ -6,7 +6,7 @@ use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use bus::{Ask, Door, MessageId, Parts, RepoName, Speaker};
+use bus::{Ask, Door, MessageId, Parts, Refusal, RepoName, SendKey, Speaker};
 use checkouts::GitCheckouts;
 use chrono::{Local, Utc};
 use errand::BoxedErrands;
@@ -433,6 +433,9 @@ fn reply(hub: &Hub, door: &Door, call: Call) -> Reply {
 }
 
 fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubError> {
+    // The log takes any key, as it was written; a new one has the shape that sessions make.
+    let key = request.key().map(SendKey::check).transpose();
+    key.map_err(Refusal::from)?;
     Ok(match request {
         Request::Say {
             to,
@@ -638,6 +641,14 @@ mod tests {
         let send = |request| reply(&hub, &Door::Shared, call(&sender, request));
         let [first, second, third] = ["1", "2", "3"].map(|id| id.parse().unwrap());
 
+        let odd = Request::Say {
+            to: None,
+            text: "Building".into(),
+            issue: None,
+            key: Some(serde_json::from_str(r#""x""#).unwrap()),
+        };
+        let why = r#"a send key is 32 lowercase hex digits, not "x""#;
+        assert_eq!(send(odd), refused(why));
         assert_eq!(send(say("Building")), Reply::Posted(first));
         assert_eq!(send(say("")), refused("the text is empty"));
         assert_eq!(send(ask), Reply::Posted(second));

@@ -116,6 +116,8 @@ pub enum Refusal {
     UnknownAsker(MessageId),
     #[error("this send's key was already used for another kind of send, so nothing was done")]
     KeyUsed,
+    #[error(transparent)]
+    BadKey(#[from] BadSendKey),
 }
 
 /// Where an item stands, for the session that sent it. Closed is the operator's doing.

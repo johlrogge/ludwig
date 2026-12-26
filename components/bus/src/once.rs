@@ -13,9 +13,10 @@ use crate::{Bus, Fact, MessageId, Refusal, SessionId, Speaker, Value};
 pub const KEY_BYTES: usize = 16;
 
 /// What a session gives one send, and every try of it: [`KEY_BYTES`] random bytes, in
-/// lowercase hex.
+/// lowercase hex. A request is [checked](Self::check) for that; the log is read as it is
+/// written, so that no line is refused for its key.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[serde(transparent)]
 pub struct SendKey(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -26,17 +27,14 @@ impl SendKey {
     pub fn from_bytes(bytes: [u8; KEY_BYTES]) -> Self {
         Self(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }
-}
 
-impl TryFrom<String> for SendKey {
-    type Error = BadSendKey;
-
-    fn try_from(key: String) -> Result<Self, BadSendKey> {
+    /// Whether it has the shape of a key that a session made.
+    pub fn check(&self) -> Result<(), BadSendKey> {
         let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
-        if key.len() != KEY_BYTES * 2 || !key.chars().all(hex) {
-            return Err(BadSendKey(key));
+        if self.0.len() != KEY_BYTES * 2 || !self.0.chars().all(hex) {
+            return Err(BadSendKey(self.0.clone()));
         }
-        Ok(Self(key))
+        Ok(())
     }
 }
 
@@ -44,7 +42,9 @@ impl FromStr for SendKey {
     type Err = BadSendKey;
 
     fn from_str(key: &str) -> Result<Self, BadSendKey> {
-        key.to_owned().try_into()
+        let key = Self(key.to_owned());
+        key.check()?;
+        Ok(key)
     }
 }
 
@@ -336,8 +336,15 @@ mod tests {
             let fact = Fact::from_line(&line).unwrap();
             assert_eq!(fact.to_line().unwrap(), line);
         }
-        let bad = r#"["s",{"t":"Status","v":{"id":1,"text":"Up","key":"x"}},"2026-12-26T11:00:00Z","session","Assert"]"#;
-        assert!(Fact::from_line(bad).is_err());
+        let odd = r#"["s",{"t":"Status","v":{"id":1,"text":"Up","key":"x"}},"2026-12-26T11:00:00Z","session","Assert"]"#;
+        let fact = Fact::from_line(odd).unwrap();
+        assert_eq!(
+            fact.to_line().unwrap(),
+            odd,
+            "a key of any shape still loads"
+        );
+        let (recorded, _) = Bus::replay([fact]).sent.into_iter().next().unwrap();
+        assert_eq!(recorded.1.to_string(), "x");
         let old = include_str!("../tests/old.jsonl");
         let facts = old.lines().map(|line| Fact::from_line(line).unwrap());
         assert!(Bus::replay(facts).sent.is_empty());

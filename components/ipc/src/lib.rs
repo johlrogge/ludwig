@@ -191,6 +191,22 @@ pub enum Request {
     Commands,
 }
 
+impl Request {
+    /// The key of a send, if it gave one. Nothing checks its shape but the daemon that
+    /// takes the request.
+    pub fn key(&self) -> Option<&SendKey> {
+        match self {
+            Self::Say { key, .. }
+            | Self::Ask { key, .. }
+            | Self::Show { key, .. }
+            | Self::Blocked { key, .. }
+            | Self::Unblocked { key, .. }
+            | Self::Reply { key, .. } => key.as_ref(),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Command {

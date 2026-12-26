@@ -620,7 +620,8 @@ fn status_of(error: &HubError) -> StatusCode {
             | Refusal::NotFrom { .. }
             | Refusal::SameAnswer { .. }
             | Refusal::AmendsNoDocument(_)
-            | Refusal::AmendsOnlyOwn(_) => StatusCode::BAD_REQUEST,
+            | Refusal::AmendsOnlyOwn(_)
+            | Refusal::BadKey(_) => StatusCode::BAD_REQUEST,
             Refusal::AnotherRepo { .. }
             | Refusal::AnothersSession { .. }
             | Refusal::OperatorOnly(_)
