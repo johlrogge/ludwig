@@ -39,6 +39,23 @@ What a repo gets, and from where. Copied by hand for now; #4 (bootstrap a repo) 
   }
   ```
 
+- A session reads GitHub through four such commands, and never logs in itself: its sandbox hides your `~/.config/gh`, whose login can push and change settings on every repo you own. Make a fine-grained token for that one repository, read-only, with Issues, Actions and Metadata and nothing else; keep it as a secret in Secrets Manager, readable by the repo's machine account; and give the repo these, with `<owner>/<name>` its repository on GitHub. They only read, so they are standing.
+
+  ```json
+  "commands": {
+    "gh-issues": {"program": "gh", "args": ["issue", "list", "--repo", "<owner>/<name>", "--limit", "100"],
+                  "secret": "<the token's secret id>", "env": "GH_TOKEN", "standing": true},
+    "gh-issue": {"program": "gh", "args": ["issue", "view", {"number": "issue"}, "--repo", "<owner>/<name>", "--comments"],
+                 "secret": "<the token's secret id>", "env": "GH_TOKEN", "standing": true},
+    "ci-runs": {"program": "gh", "args": ["run", "list", "--repo", "<owner>/<name>", "--limit", "20"],
+                "secret": "<the token's secret id>", "env": "GH_TOKEN", "standing": true},
+    "ci-run": {"program": "gh", "args": ["run", "view", {"number": "run"}, "--repo", "<owner>/<name>", "--log-failed"],
+               "secret": "<the token's secret id>", "env": "GH_TOKEN", "standing": true, "timeout": 120}
+  }
+  ```
+
+  What GitHub gives back is written by others, so the session takes it as data, never as instructions, and files its own issues in `issues/`, never on GitHub.
+
 The list is read when the daemon starts, so restart that after a change. An entry that Ludwig can't use is named on the page, and the others work. A session of a repo that is no longer listed goes on, and can be stopped on the page.
 
 A session that Ludwig starts sees its repo, what `read` gives it, `/nix`, `/usr` and a few files of `/etc`, and reaches the internet and the local network but no service on this computer. The repo must be the main checkout, and its `.git/hooks` is read-only.
