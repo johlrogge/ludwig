@@ -349,7 +349,8 @@ function stateLine(now: Now, on: View<Action>[]): View<Action> {
       const what = now.agents === 0
         ? "working"
         : `working: ${agents} in the background`;
-      return line(`${what} · ${now.minutes} min`);
+      const outside = now.outside ? " · outside Ludwig" : "";
+      return line(`${what} · ${now.minutes} min${outside}`);
     }
     case "idle":
       return line(`idle since ${now.since}`);

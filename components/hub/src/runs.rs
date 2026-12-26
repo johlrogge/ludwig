@@ -160,18 +160,19 @@ impl Runs {
     /// Whether the repo's run used more than [`BUSY`] of processor time in the [`WINDOW`]
     /// before `now`, as far as the looks in it tell.
     pub fn busy(&self, repo: &RepoName, now: DateTime<Utc>) -> bool {
-        let Some(samples) = self.cpu.get(repo) else {
-            return false;
-        };
+        self.busy_run(repo, now).is_some()
+    }
+
+    /// The repo's run, if it is [`Runs::busy`].
+    pub fn busy_run(&self, repo: &RepoName, now: DateTime<Utc>) -> Option<&RunId> {
+        let samples = self.cpu.get(repo)?;
         let recent = samples
             .taken
             .iter()
             .filter(|(at, _)| *at <= now && now - *at <= WINDOW);
         let used: Vec<Duration> = recent.map(|(_, cpu)| *cpu).collect();
-        let (Some(least), Some(most)) = (used.iter().min(), used.iter().max()) else {
-            return false;
-        };
-        *most - *least > BUSY
+        let (least, most) = (used.iter().min()?, used.iter().max()?);
+        (*most - *least > BUSY).then_some(&samples.run)
     }
 
     /// Whether the run of the repo that ran `at` this time has ended: it was seen to end,

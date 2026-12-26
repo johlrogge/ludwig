@@ -2013,16 +2013,20 @@ Deno.test("a deck says first what its repo does now, and since when", () => {
     return texts(linesIn(deck))[1];
   };
   assert.equal(
-    line({ state: "working", minutes: 12, agents: 0 }),
+    line({ state: "working", minutes: 12, agents: 0, outside: false }),
     "working · 12 min",
   );
   assert.equal(
-    line({ state: "working", minutes: 3, agents: 2 }),
+    line({ state: "working", minutes: 3, agents: 2, outside: false }),
     "working: 2 agents in the background · 3 min",
   );
   assert.equal(
-    line({ state: "working", minutes: 0, agents: 1 }),
+    line({ state: "working", minutes: 0, agents: 1, outside: false }),
     "working: 1 agent in the background · 0 min",
+  );
+  assert.equal(
+    line({ state: "working", minutes: 111, agents: 0, outside: true }),
+    "working · 111 min · outside Ludwig",
   );
   assert.equal(
     line({ state: "waiting", for: "Allow <b>Bash</b>?" }),
@@ -2030,7 +2034,7 @@ Deno.test("a deck says first what its repo does now, and since when", () => {
   );
   assert.equal(line({ state: "idle", since: "19:04" }), "idle since 19:04");
   assert.equal(
-    line({ state: "working", minutes: 12, agents: 0 }, 1),
+    line({ state: "working", minutes: 12, agents: 0, outside: false }, 1),
     "working · 12 min · 1 question for you",
   );
   assert.equal(
