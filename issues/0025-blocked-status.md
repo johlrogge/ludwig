@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # A blocked status, and the coordinator helps unblock
@@ -13,3 +13,5 @@ Done when:
 - Every repo's CLAUDE.md says to use it instead of waiting silently or asking in the terminal.
 
 Later, with #3 (hooks): a session that waits on its own terminal, such as a permission prompt, counts as blocked without saying so.
+
+Done (sweep 2026-12-26): built; `ludwig blocked`/`unblocked`, BLOCKED on decks and cards, in the guide.

@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Answer from a phone on the same network
@@ -22,3 +22,5 @@ Done when Joakim can use the page from his phone, and nothing else on the networ
 - By hand: `systemctl enable --now avahi-daemon`; if a firewall runs, allow tcp 5840 and udp 5353 from the LAN only; install the CA on each phone.
 
 Slices: S1 the phone works at `https://<hostname>.local:5840/` (TLS, the door, pairing, cookie, devices, revoke). S2 ludwig.local published. S3 `ludwig pair` with a QR in the terminal, device names, last seen. Left out: away from home (Tailscale), which device answered, port 443.
+
+Done (sweep 2026-12-26): S1 built (TLS, network door, pairing, devices, revoke). Publishing ludwig.local and `ludwig pair` come back if missed.

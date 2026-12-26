@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Start sessions from Ludwig
@@ -31,3 +31,5 @@ Joakim added on 2026-12-21: Ludwig should also start the devenv shells, and the 
 Slice 1 (start, see, join and stop) was approved by Joakim on 2026-12-21, and is done. Its loose ends are in #18.
 
 In `docs/start-sessions.md`, in three slices: start, see, join and stop; then isolation (#14); then messages that start sessions.
+
+Closed without doing (sweep 2026-12-26): start, join, stop, sandbox and restarts are built; starting a devenv from the page was never asked for again.

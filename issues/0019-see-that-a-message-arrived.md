@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # See that a message arrived
@@ -15,3 +15,5 @@ It had arrived, and had a reply. But after sending, the text box only empties. T
 - A message to a repo without a running session says that it waits, with a way to start one.
 
 A repo's deck in #13 (overview of ongoing work) may become the natural place. This shouldn't wait for it.
+
+Closed without doing (sweep 2026-12-26): the page shows not taken / taken, no reply yet. Refile what is still missing.

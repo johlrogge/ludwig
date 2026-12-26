@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Issues are a graph: what each waits for
@@ -15,3 +15,5 @@ Plan, to be approved:
 - `issues/README.md` and the template tell sessions to write `needs`, and to file a prerequisite as an issue of its own, in the repo that owns it, when they find one (the Mikado way: try, find what's missing, note it, undo).
 
 Later, with mikado-test: an issue may name a goal (`goal: spec::roadmap::X`); its card then shows the goal's state from the repo's committed `tests/<target>.findings` (passing, failing, todo, blocked), and an issue whose goal passes reads as done.
+
+Done (sweep 2026-12-26): built; cards show needs, what they hold up, cycles and readiness.

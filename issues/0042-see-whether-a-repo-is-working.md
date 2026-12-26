@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # See at a glance whether a repo is working
@@ -15,3 +15,5 @@ What's wrong today:
 Done when each card has one line at the top saying what the repo does now, and since when: working (its own turn, or N agents in the background), waiting for Joakim (a permission prompt or a question, which the card already marks), idle since HH:MM, or not running. It stays right across a Ludwig restart.
 
 Signals, all progress in memory, none a fact: the hooks Ludwig sets (add SubagentStart and SubagentStop to count running agents), and the session unit's CPU use from systemd (`CPUUsageNSec`), which also sees builds and tests, and is there right after a restart. Model time uses no CPU, so CPU alone can't say idle.
+
+Done (sweep 2026-12-26): built; each deck says first what its repo does now.

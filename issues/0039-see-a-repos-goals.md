@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # See a repo's goals, and which is being worked on
@@ -25,3 +25,5 @@ Joakim approved this plan (question 520).
 - The files are the repo's, so what the deck shows is bounded by itself, not by them: a goal is shown in full once and a subgoal named twice once; the tree stops at 16 levels, 300 goals or 64 KiB of text and says so; long texts and failing lists are cut short. A record of another target than its file's name, or of none, counts as no record: its goals are not fresh, and say why (mikado-test's ADR-026). And a `tests/` or `issues/` directory with too many files is refused.
 - Considered and rejected: a session pushes the goals lines to Ludwig (progress, lost on a restart); Ludwig runs `cargo test` for them (runs a session's code outside its sandbox); Ludwig reimplements mikado-test's source fingerprint (a second definition that drifts).
 - Deferred: `ludwig doing --goal`, checking freshness against the code on disk, the members of a workspace (`<crate>/tests/`), and linking goals to issue cards.
+
+Done (sweep 2026-12-26): the approved design is built; what it deferred stays deferred.

@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Show changes in a readable way
@@ -19,3 +19,5 @@ From Joakim on 2026-12-21, about a patch attached to a question: "reading patche
 - How it joins approvals, step 2 of #2 (move coordination into Ludwig): approving a merge is where a diff is needed most.
 
 Until then, sessions describe a change in plain words in the question, and don't attach patches.
+
+Closed without doing (sweep 2026-12-26): errands show their diff for approval; nobody asked again.

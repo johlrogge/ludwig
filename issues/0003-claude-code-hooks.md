@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Report sessions through Claude Code hooks
@@ -24,3 +24,5 @@ What holds today: sessions opened by hand show running/idle through `claude agen
 - Reports are memory, not facts, and are accepted only through a repo's own door (never the shared socket). The hub takes whichever is newer, a look or a report.
 
 Slices: S1 sandboxed sessions show working, idle, waiting and ended, and `doing` clears on idle there; missed reports show as problems. S2 SessionStart points at the guide. S3 is #22 (the deck shows busy vs listening). Left out: hooks in sessions opened by hand (looks cover them), answering permission prompts from the page.
+
+Done (sweep 2026-12-26): built; `ludwig hook` on every session Ludwig starts, missed reports shown as problems. Its third slice was #22.

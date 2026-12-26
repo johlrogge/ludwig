@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 needs: [21, 41]
 ---
 
@@ -14,3 +14,5 @@ To be scoped against `VISION.md` (product-owner) before a plan. What it builds o
 - #25 (blocked) and the decks: a node going down becomes an event on a repo's deck, and a session can be asked to act.
 
 Open questions: where environments are described (per repo, like `repos.json`'s `ssh`?); what "down" means per environment (a probe Ludwig runs, or the repo's own `just` recipe); which actions are approved once and which each time; pen testing only against our own hosts, with Joakim's yes.
+
+Closed without doing (sweep 2026-12-26): replaced by errands (#51) and #52.
