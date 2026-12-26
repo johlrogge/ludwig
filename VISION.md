@@ -30,7 +30,8 @@ metadev gave every project the same agents and tools, and its roles and routines
 - She says what she wants done in a repo, and Ludwig starts the session that does it.
 - A new or existing repo is ready for agents in minutes, and stays plain files she can read and edit.
 - An approval to run infra work is on record, bound to what was approved, so it never rests on prose.
-- Environments that aren't in use cost no memory.
+- Disk and memory are in sight, and idle environments cost little.
+- Nannette sees whether her environments are up.
 
 ## Values
 

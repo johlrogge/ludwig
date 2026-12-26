@@ -1,5 +1,6 @@
 ---
 status: open
+roadmap: reliable
 ---
 
 # A test that fails now and then
