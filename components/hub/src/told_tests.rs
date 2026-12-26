@@ -684,18 +684,72 @@ fn work_goes_on_while_a_session_that_worked_works_on() {
 fn work_is_outside_ludwig_only_where_no_hook_and_no_start_of_ludwig_s_tells_of_it() {
     let utsikt = Sandboxed::new();
     utsikt.listed(&[("c", Doing::Working)]);
-    assert_eq!(utsikt.now(), works_outside(0), "claude agents alone");
+    utsikt.tick(30 * 60);
+    utsikt.listed(&[("c", Doing::Working)]);
+    assert_eq!(utsikt.now(), works_outside(30), "claude agents alone");
     let a = utsikt.proven("a");
     utsikt.hub.arrive(&a).unwrap();
     utsikt.told(&a, Reported::Doing(Doing::Working));
-    assert_eq!(utsikt.now(), works(0, 0), "and a session with hooks");
+    assert_eq!(utsikt.now(), works(30, 0), "and a session with hooks");
     utsikt.told(&a, Reported::Doing(Doing::Idle));
     utsikt.listed(&[]);
-    utsikt.tick(2);
+    assert_eq!(utsikt.now(), idle("14:30"));
+    utsikt.tick(20 * 60);
     utsikt.used(2_000);
     utsikt.tick(2);
     utsikt.used(4_000);
     assert_eq!(utsikt.now(), works(0, 0), "what Ludwig's run runs");
+}
+
+#[test]
+fn an_idle_session_with_subagents_works_inside_ludwig() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, agent("x", true));
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    assert_eq!(utsikt.now(), works(0, 1));
+}
+
+#[test]
+fn a_stopped_session_s_work_does_not_carry_over_to_one_opened_by_hand() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    utsikt.tick(111 * 60);
+    utsikt.hub.refresh();
+    assert_eq!(utsikt.now(), works(111, 0));
+    let run = utsikt.hub.run_of(&name("utsikt")).unwrap();
+    let Run::Running { id, .. } = run else {
+        panic!("{run:?}");
+    };
+    utsikt.hub.stop(&name("utsikt"), &id).unwrap();
+    utsikt.listed(&[("c", Doing::Working)]);
+    assert_eq!(utsikt.activity("a"), Activity::Ended);
+    assert_eq!(utsikt.now(), works_outside(0));
+}
+
+#[test]
+fn a_turn_that_ends_or_begins_while_its_run_works_keeps_the_since() {
+    let utsikt = Sandboxed::new();
+    let a = utsikt.proven("a");
+    utsikt.hub.arrive(&a).unwrap();
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    utsikt.tick(5 * 60);
+    utsikt.used(0);
+    utsikt.tick(2);
+    utsikt.used(2_000);
+    utsikt.told(&a, Reported::Doing(Doing::Idle));
+    assert_eq!(
+        utsikt.now(),
+        works(5, 0),
+        "the turn ended, the run works on"
+    );
+    utsikt.tick(60);
+    utsikt.told(&a, Reported::Doing(Doing::Working));
+    utsikt.hub.refresh();
+    assert_eq!(utsikt.now(), works(6, 0), "a new turn, the processor quiet");
 }
 
 #[test]

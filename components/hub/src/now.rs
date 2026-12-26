@@ -9,7 +9,7 @@ use std::fmt::Display;
 use bus::view::show_time;
 use bus::{RepoName, SessionId};
 use chrono::{DateTime, TimeZone, Utc};
-use runner::RunId;
+use runner::{Run, RunId};
 use serde::Serialize;
 use sessions::Doing;
 
@@ -73,7 +73,8 @@ enum Signal {
     Unknown,
 }
 
-/// What makes a repo work: a session's turn or subagents, or its run's processor time.
+/// What makes a repo work: Ludwig's run of it, through its processor time or the hooks of
+/// its sessions, or a session that no hook tells of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Who {
     Session(SessionId),
@@ -119,14 +120,12 @@ fn signal(sources: &Sources, repo: &RepoName) -> Signal {
     let sessions = working
         .map(|(id, _)| id)
         .chain(with_agents.iter().map(|(id, _)| id));
-    let sessions = sessions.cloned().map(Who::Session);
+    let sessions = sessions.map(|id| who_of(sources, repo, id));
     let run = runs.busy_run(repo, *now).cloned().map(Who::Run);
     let who: BTreeSet<Who> = sessions.chain(run).collect();
     if !who.is_empty() {
         let outside = who.iter().all(|who| match who {
-            Who::Session(id) => {
-                !activities.reports(repo, id, runs) && bus.proven_repo(id) != Some(repo)
-            }
+            Who::Session(id) => bus.proven_repo(id) != Some(repo),
             Who::Run(_) => false,
         });
         return Signal::Working {
@@ -141,6 +140,20 @@ fn signal(sources: &Sources, repo: &RepoName) -> Signal {
     match presence(sources, repo) {
         Presence::None => Signal::NotRunning,
         Presence::Runs | Presence::Unknown => Signal::Unknown,
+    }
+}
+
+/// A session whose hooks report during Ludwig's run of the repo works as that run: its
+/// turns and what the run uses are one work, which no turn's end or start breaks.
+fn who_of(sources: &Sources, repo: &RepoName, id: &SessionId) -> Who {
+    let Sources {
+        runs, activities, ..
+    } = sources;
+    match runs.run_of(repo) {
+        Ok(Some(Run::Running { id: run, .. })) if activities.reports(repo, id, runs) => {
+            Who::Run(run.clone())
+        }
+        _ => Who::Session(id.clone()),
     }
 }
 
