@@ -299,7 +299,7 @@ impl Disks {
     pub fn fell_text(&self, device: u64, now: DateTime<Utc>) -> Option<String> {
         let disk = self.disks.get(&device)?;
         let mut text = format!(
-            "The disk {} that the operator set as disk.warn in repos.json.",
+            "The disk {}, the operator's disk.warn in repos.json.",
             self.named(device, disk)
         );
         let mut biggest: Vec<_> = self

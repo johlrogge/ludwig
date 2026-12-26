@@ -203,6 +203,8 @@ fn a_disk_that_falls_under_the_threshold_is_a_problem_and_told_once() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].contains(low), "{}", told[0]);
     assert!(told[0].contains("/nix is on it too"), "{}", told[0]);
+    let warned = "under 20 GB, the operator's disk.warn in repos.json.";
+    assert!(told[0].contains(warned), "{}", told[0]);
     // Still low: no second message.
     w.disks.has("/nix", Ok(root_disk(2)));
     w.hub.look_at_space();
