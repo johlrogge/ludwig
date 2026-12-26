@@ -16,6 +16,7 @@ bus = { path = "components/bus" }
 checkouts = { path = "components/checkouts" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 devices = { path = "components/devices" }
+disk = { path = "components/disk" }
 errand = { path = "components/errand" }
 fact-log = { path = "components/fact_log" }
 file-store = { path = "components/file_store" }

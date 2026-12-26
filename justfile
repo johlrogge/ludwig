@@ -51,6 +51,10 @@ probe-sandbox:
     cargo build --quiet -p ludwig --bins --examples
     cargo run --quiet -p ludwig --example probe
 
+# What a directory takes of its disk, as Ludwig measures a repo, and how long that took
+disk dir:
+    @cargo run --quiet --release -p disk --example tally -- {{quote(dir)}}
+
 # List local issues; `just issues --all` includes done and dropped ones
 issues *args:
     @cargo run --quiet -p ludwig -- issues {{args}}
