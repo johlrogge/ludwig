@@ -14,3 +14,5 @@ A second one fails the same way, now and then: `doors::tests::every_listed_repo_
 A third, 2026-12-26, at load average 19: `runner systemd::tests::a_real_socket_with_a_client_is_joined` (1 vs 0), once in five runs of `just test`; the nng abort came in three of the other four.
 
 2026-12-26, #49's probe runs: `just probe-sandbox` stopped twice of four at "the daemon has no door on the network to try" (probe.rs `network`), before any check; the other two ran through. The daemon prints why its network door failed at start since 6ab8d94; nothing was printed, so the door likely opened and the probe's connect to it failed or came too soon.
+
+2026-12-26, during #40: `secrets bws::tests::output_that_isnt_a_secret_is_refused` failed once with "Text file busy" (ETXTBSY: a script written and run at once while another test's fork held it open); passed on re-run.
