@@ -368,6 +368,25 @@ const ENDED: u64 = 40;
 /// that needs nothing reaches the remote.
 fn remote_git(checks: &mut Checks) {
     println!("\nGit and a remote");
+    // Without a terminal the timed calls below fail fast either way; these hold with one.
+    checks.works(
+        "git never asks on the terminal",
+        "test \"$GIT_TERMINAL_PROMPT\" = 0",
+    );
+    let never_ask = |ssh: &str| {
+        format!(
+            "{ssh} -G github.com | grep -qx 'batchmode yes' \
+             && {ssh} -G github.com | grep -qx 'connecttimeout 10'"
+        )
+    };
+    checks.works(
+        "the ssh that git runs never asks, and gives up soon",
+        &never_ask("$GIT_SSH_COMMAND"),
+    );
+    checks.works(
+        "ssh, by its config, never asks, and gives up soon",
+        &never_ask("ssh"),
+    );
     checks.works(
         "git ls-remote of a public repo over https",
         &format!(
@@ -398,7 +417,7 @@ fn remote_git(checks: &mut Checks) {
         );
     }
     checks.works(
-        "git flow, without fetching",
+        "git flow's fetch settings reach git, all false",
         "for kind in feature release hotfix; do for when in start finish; do \
          test \"$(git config gitflow.$kind.$when.fetch)\" = false || exit 1; done; done",
     );
