@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Files don't load when six tabs have the page open
@@ -9,3 +9,5 @@ Each tab holds an event stream, and browsers normally allow six HTTP/1.1 connect
 ## Done when
 
 - The number of open tabs doesn't matter: for example, one stream shared by all tabs.
+
+Closed without doing (sweep 2026-12-26): nobody has hit it since #6.

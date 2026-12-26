@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # NNG listener can stop accepting clients
@@ -10,3 +10,5 @@ If a client connects and dies before NNG's handshake is done, the daemon's liste
 
 - The daemon recovers by itself, or notices and exits with a clear error.
 - A test reproduces the stall with a client that hangs up during the handshake.
+
+Closed without doing (sweep 2026-12-26): never reproduced in 3000 kills; the lock file covers its trigger. Stalls are #54.
