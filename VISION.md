@@ -29,7 +29,7 @@ metadev gave every project the same agents and tools, and its roles and routines
 - What waits for her stays in sight until she has dealt with it.
 - She says what she wants done in a repo, and Ludwig starts the session that does it.
 - A new or existing repo is ready for agents in minutes, and stays plain files she can read and edit.
-- An approval is on record, so an agent checks it instead of trusting prose.
+- An approval to run infra work is on record, bound to what was approved, so it never rests on prose.
 - Environments that aren't in use cost no memory.
 
 ## Values

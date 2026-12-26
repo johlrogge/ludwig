@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 ---
 
 # Bootstrap a repo for Ludwig
@@ -40,3 +40,5 @@ So a project isn't converted by copying the templates over what it has. Ludwig's
 MDMA is the first. It is the largest, and `docs/metadev.md` already has its view of metadev as a user.
 
 **To solve:** an interview needs a session in that repo that has the `ludwig` command, or subagents started from there. That is a change to its devenv, so it comes first and needs his OK.
+
+Closed without doing (Joakim, question 1238): repos were moved off metadev by hand, following the documented steps, and it worked.
