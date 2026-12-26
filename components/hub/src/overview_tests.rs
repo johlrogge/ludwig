@@ -29,6 +29,7 @@ pub(super) struct Overview {
     sessions: MemorySessions,
     issues: MemoryFiles,
     goals: goals::MemoryFiles,
+    roadmap: roadmap::MemoryFiles,
     pub(super) log: MemoryLog,
     clock: Arc<Mutex<DateTime<Utc>>>,
 }
@@ -68,6 +69,7 @@ impl Overview {
             ],
         );
         let goals = goals::MemoryFiles::default();
+        let roadmap = roadmap::MemoryFiles::default();
         let log = MemoryLog::default();
         let hub = Hub::open(
             log.clone(),
@@ -76,8 +78,9 @@ impl Overview {
             Utc,
             Runner::new(repos.collect(), units.clone()),
             watch,
-            issues.clone(),
-            goals.clone(),
+            crate::Files::memory(issues.clone())
+                .with_goals(goals.clone())
+                .with_roadmap(roadmap.clone()),
             crate::Stores::in_memory(),
             vec![],
         )
@@ -89,6 +92,7 @@ impl Overview {
             sessions,
             issues,
             goals,
+            roadmap,
             log,
             clock,
         }
@@ -485,6 +489,86 @@ fn goals_are_read_in_the_look_at_the_issues_and_marked_by_the_issue_being_done()
 }
 
 #[test]
+fn the_roadmap_is_read_in_the_look_at_the_issues_with_the_stages_of_their_cards() {
+    let overview = Overview::new();
+    let none = Roadmap::None {
+        why: "no roadmap".into(),
+    };
+    assert_eq!(overview.deck().roadmap, none);
+    let plan = "# Plan\n\n## Start sessions {#start}\n\n## Hooks {#hooks}\n";
+    overview.roadmap.put("/projects/ludwig", plan);
+    overview.put(
+        "ludwig",
+        &[
+            ("0010-a.md", "open\nroadmap: start", "", "Start sessions"),
+            ("0011-b.md", "doing\nroadmap: gone", "", "Hooks"),
+            ("0012-c.md", "done\nroadmap: hooks", "", "Bus"),
+            (
+                "0013-d.md",
+                "dropped\nwhy: stale\nroadmap: hooks",
+                "",
+                "Old",
+            ),
+            ("0014-e.md", "open", "[10]", "Loose"),
+        ],
+    );
+    let staged = |n: &str, title: &str, stage: Stage| Staged {
+        number: number(n),
+        title: title.into(),
+        stage,
+    };
+    let Roadmap::Read {
+        sections,
+        done,
+        total,
+        not_tied,
+        unknown,
+        untied,
+        cut,
+    } = overview.deck().roadmap
+    else {
+        panic!("not read");
+    };
+    let start = Section {
+        key: "start".into(),
+        title: "Start sessions".into(),
+        done: 0,
+        total: 1,
+        dropped: 0,
+        issues: vec![staged("10", "Start sessions", Stage::Next)],
+    };
+    let hooks = Section {
+        key: "hooks".into(),
+        title: "Hooks".into(),
+        done: 1,
+        total: 1,
+        dropped: 1,
+        issues: vec![],
+    };
+    assert_eq!(sections, [start, hooks]);
+    assert_eq!((done, total, not_tied, cut), (1, 2, 2, None));
+    let hooks = staged("11", "Hooks", overview.stage("11"));
+    let gone = Misnamed {
+        section: "gone".into(),
+        issue: hooks,
+    };
+    assert_eq!(unknown, [gone]);
+    assert_eq!(untied, [staged("14", "Loose", Stage::Waiting)]);
+
+    overview.roadmap.put("/projects/ludwig", "## Start\n");
+    overview.hub.refresh_issues();
+    let Roadmap::Bad { problem } = overview.deck().roadmap else {
+        panic!("read");
+    };
+    assert!(problem.starts_with("ROADMAP.md: line 1: "), "{problem}");
+    overview.tick(11);
+    assert_eq!(overview.deck().roadmap, Roadmap::Unread);
+    overview.hub.give_up_refresh_issues();
+    let problem = "roadmap: the look takes too long".into();
+    assert_eq!(overview.deck().roadmap, Roadmap::Bad { problem });
+}
+
+#[test]
 fn a_publish_between_looks_shows_the_goals_of_the_last_look() {
     let overview = Overview::new();
     overview
@@ -852,6 +936,31 @@ fn a_card_shows_what_it_needs_in_its_own_repo_and_in_others() {
 
     overview.put("utsikt", &[("0008-a.md", "done", "", "Typed events")]);
     assert_eq!(overview.stage("1"), Stage::Next, "all it needs is done");
+}
+
+#[test]
+fn a_dropped_issue_has_no_card_and_what_needs_it_waits() {
+    let overview = Overview::listing(&["ludwig"]);
+    overview.put(
+        "ludwig",
+        &[
+            ("0001-a.md", "open", "[7]", "Overview"),
+            ("0007-b.md", "dropped\nwhy: serves no section", "[1]", "Bus"),
+        ],
+    );
+    let numbers: Vec<_> = overview.cards().into_iter().map(|c| c.number).collect();
+    assert_eq!(numbers, [number("1")]);
+    let card = overview.card("ludwig", "1");
+    let dropped = need("ludwig", "7", Some("Bus"), NeedState::Dropped);
+    assert_eq!(card.needs, std::slice::from_ref(&dropped));
+    assert_eq!(dropped.state.to_string(), "dropped");
+    assert_eq!(card.stage, Stage::Waiting, "never ready");
+    assert_eq!(card.holds_up, [], "a dropped issue waits for nothing");
+    assert!(!card.cycle);
+    assert!(matches!(
+        overview.work_on("7"),
+        Err(HubError::Work(WorkError::NotOpen { .. }))
+    ));
 }
 
 #[test]

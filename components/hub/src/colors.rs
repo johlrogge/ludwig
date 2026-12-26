@@ -252,8 +252,7 @@ mod tests {
             Utc,
             Runner::new(repos, MemoryUnits::new(now)),
             Watch::new(::sessions::MemorySessions::default(), |_| Ok(None)),
-            issue::MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            crate::Files::memory(issue::MemoryFiles::default()),
             Stores {
                 colors: Box::new(colors.clone()),
                 ..Stores::in_memory()

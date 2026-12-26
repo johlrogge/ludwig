@@ -17,7 +17,6 @@ file-store.workspace = true
 hicli.workspace = true
 hub.workspace = true
 ipc.workspace = true
-goals.workspace = true
 issue.workspace = true
 program.workspace = true
 repos.workspace = true

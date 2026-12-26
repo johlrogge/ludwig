@@ -57,8 +57,12 @@ pub enum OnIssueError {
     NotListed(RepoName),
     #[error("{repo} has no issue {issue} among the issues that can be read now")]
     Unknown { repo: RepoName, issue: IssueNumber },
-    #[error("{issue} of {repo} is done")]
-    Done { repo: RepoName, issue: IssueNumber },
+    #[error("{issue} of {repo} is {status}")]
+    Closed {
+        repo: RepoName,
+        issue: IssueNumber,
+        status: issue::Status,
+    },
     #[error(
         "{0} sessions and subagents of this repo name an issue already, the most that are kept"
     )]

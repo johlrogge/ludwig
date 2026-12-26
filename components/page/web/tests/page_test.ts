@@ -1196,6 +1196,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "Messages not taken yet: 1",
         "Command ci, 21 Dec 12:12: waits for you",
         "Command status, 21 Dec 12:12: ran, exit 0",
+        "roadmap 2 sections · 1/2 done · 1 not tied",
         "goals 1/3 done · on: Decks show work",
         "not fresh: no source (tests/spec.goals)",
         "BLOCKED: The sandbox has no network, so the probe can't run",
@@ -1253,6 +1254,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "kiosk",
         "not known what it does, since 12:03",
         "Not known whether a session runs. Never heard from",
+        "Its roadmap can't be read: ROADMAP.md: line 1: the section `## Screen` has no key: end its heading with one, such as {#decks}",
         "Its goals can't be read: tests/spec.goals: line 1: not a header of mikado-test goals",
         "Its issues can't be read: issues/0007-screen.md: missing the title",
       ],
@@ -1642,6 +1644,121 @@ Deno.test("a card with no text below its title says so when opened", () => {
     texts(linesIn(card))[1],
     "No text below the title.",
   );
+});
+
+Deno.test("a repo's roadmap folds to one line; unfolded, its sections with their issues", () => {
+  const roadmapIn = (root: FakeElement) => {
+    const deck = section(root, "overview").all("section")[0]!;
+    return deck.all("details").find((d) =>
+      d.getAttribute("class") === "roadmap"
+    )!;
+  };
+  const ludwig = (view = sample): typeof sample => ({
+    ...view,
+    decks: view.decks.filter(({ repo }) => repo === "ludwig"),
+  });
+  const fold = roadmapIn(open(arrived(ludwig())).root);
+  assert.equal(fold.getAttribute("open"), null);
+  assert.deepEqual(texts(linesIn(fold)), [
+    "roadmap 2 sections · 1/2 done · 1 not tied",
+  ]);
+  assert.equal(fold.all("li").length, 0);
+
+  const unfold: Action = {
+    type: "roadmapUnfolded",
+    repo: "ludwig",
+    open: true,
+  };
+  const shown = roadmapIn(
+    open(arrived(ludwig()), unfold, arrived(ludwig())).root,
+  );
+  assert.notEqual(shown.getAttribute("open"), null);
+  assert.deepEqual(texts(linesIn(shown)), [
+    "roadmap 2 sections · 1/2 done · 1 not tied",
+    "Decks show work · 0/1 done · 1 dropped",
+    "#13 Overview of decks and cards · Doing",
+    "The bus · 1/1 done",
+    "Unknown section",
+    "#20 Measure sessions opened by hand · Next · `phones`",
+  ]);
+  assert.deepEqual(
+    shown.all("a").map((a) => a.getAttribute("href")),
+    ["#deck-0-13", "#deck-0-20"],
+    "each links to its card",
+  );
+});
+
+Deno.test("a roadmap without sections, cut, untied, unread or absent says so or shows nothing", () => {
+  const lines = (roadmap: Deck["roadmap"], ...actions: Action[]) => {
+    const { root } = open(arrived(withDeck({ roadmap })), ...actions);
+    const deck = section(root, "overview").all("section")[0]!;
+    const fold = deck.all("details").filter((d) =>
+      d.getAttribute("class") === "roadmap"
+    );
+    const bad = linesIn(deck).filter(({ text }) =>
+      text.startsWith("Its roadmap")
+    );
+    return texts([...bad, ...fold.flatMap(linesIn)]);
+  };
+  const unfold: Action = {
+    type: "roadmapUnfolded",
+    repo: "beacon",
+    open: true,
+  };
+  const read: Deck["roadmap"] = {
+    state: "read",
+    sections: [{
+      key: "sensors",
+      title: "Sensors",
+      done: 0,
+      total: 0,
+      dropped: 0,
+      issues: [],
+    }],
+    done: 0,
+    total: 0,
+    notTied: 0,
+    unknown: [],
+    untied: [],
+    cut: null,
+  };
+  assert.deepEqual(lines(read, unfold), [
+    "roadmap 1 section · 0/0 done",
+    "Sensors · 0/0 done",
+  ]);
+  const untied: Deck["roadmap"] = {
+    ...read,
+    notTied: 300,
+    untied: [{
+      number: 2,
+      title: "Read the sensors",
+      stage: { state: "next" },
+    }],
+    cut: "more than 200 issues",
+  };
+  assert.deepEqual(lines(untied, unfold), [
+    "roadmap 1 section · 0/0 done · 300 not tied",
+    "Sensors · 0/0 done",
+    "Not on the roadmap",
+    "#2 Read the sensors · Next",
+    "Not every open issue is listed: more than 200 issues",
+  ]);
+  assert.deepEqual(lines({ state: "bad", problem: "ROADMAP.md: x" }), [
+    "Its roadmap can't be read: ROADMAP.md: x",
+  ]);
+  const issuesBad: Deck["roadmap"] = {
+    state: "issuesBad",
+    sections: [{ key: "sensors", title: "Sensors" }],
+  };
+  assert.deepEqual(lines(issuesBad), [
+    "roadmap 1 section · its issues can't be read",
+  ]);
+  assert.deepEqual(lines(issuesBad, unfold), [
+    "roadmap 1 section · its issues can't be read",
+    "Sensors",
+  ], "no counts, as if nothing were tied");
+  assert.deepEqual(lines({ state: "unread" }), []);
+  assert.deepEqual(lines({ state: "none", why: "no roadmap" }), []);
 });
 
 Deno.test("a repo's goals fold to one line; unfolded, the open ones as a tree", () => {

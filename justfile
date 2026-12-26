@@ -51,7 +51,7 @@ probe-sandbox:
     cargo build --quiet -p ludwig --bins --examples
     cargo run --quiet -p ludwig --example probe
 
-# List local issues; `just issues --all` includes done ones
+# List local issues; `just issues --all` includes done and dropped ones
 issues *args:
     @cargo run --quiet -p ludwig -- issues {{args}}
 

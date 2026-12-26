@@ -143,8 +143,7 @@ mod tests {
             Utc,
             runner(listed, units),
             Watch::new(MemorySessions::default(), |_| Ok(None)),
-            issue::MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(issue::MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )

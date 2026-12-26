@@ -45,8 +45,7 @@ fn open(log: impl Log + 'static, files: MemoryStorage) -> Hub {
         Utc,
         runner,
         no_sessions(),
-        MemoryFiles::default(),
-        goals::MemoryFiles::default(),
+        hub::Files::memory(MemoryFiles::default()),
         hub::Stores::in_memory(),
         vec![],
     )
@@ -74,8 +73,7 @@ fn managing() -> (Hub, MemoryUnits) {
         Utc,
         runner,
         no_sessions(),
-        MemoryFiles::default(),
-        goals::MemoryFiles::default(),
+        hub::Files::memory(MemoryFiles::default()),
         hub::Stores::in_memory(),
         vec![],
     );
@@ -479,8 +477,7 @@ fn running() -> (
         Utc,
         Runner::new(vec![repo], MemoryUnits::new(at)),
         no_sessions(),
-        MemoryFiles::default(),
-        goals::MemoryFiles::default(),
+        hub::Files::memory(MemoryFiles::default()),
         hub::Stores::in_memory(),
         vec![],
     )
@@ -878,8 +875,7 @@ async fn an_issue_is_handed_to_its_repo() {
         Utc,
         Runner::new(vec![repo], units.clone()),
         no_sessions(),
-        issues,
-        goals::MemoryFiles::default(),
+        hub::Files::memory(issues),
         hub::Stores::in_memory(),
         vec![],
     )

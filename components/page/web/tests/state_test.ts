@@ -908,6 +908,21 @@ Deno.test("a repo's issues are folded until unfolded, by repo, across views", ()
   assert.deepEqual([...closed.state.issuesUnfolded], []);
 });
 
+Deno.test("a repo's roadmap is folded until unfolded, by repo, across views", () => {
+  const unfolded = (repo: string, open: boolean): Action => ({
+    type: "roadmapUnfolded",
+    repo,
+    open,
+  });
+  assert.deepEqual([...after(arrived).roadmapUnfolded], []);
+  const state = after(arrived, unfolded("ludwig", true), arrived);
+  assert.deepEqual([...state.roadmapUnfolded], ["ludwig"]);
+  assert.deepEqual([...state.goalsUnfolded], []);
+  const closed = update(state, unfolded("ludwig", false));
+  assert.deepEqual(closed.effects, []);
+  assert.deepEqual([...closed.state.roadmapUnfolded], []);
+});
+
 Deno.test("a repo's goals are folded until unfolded, by repo, across views", () => {
   const unfolded = (repo: string, open: boolean): Action => ({
     type: "goalsUnfolded",

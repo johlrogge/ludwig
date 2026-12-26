@@ -30,6 +30,7 @@ page = { path = "components/page" }
 palette = { path = "components/palette" }
 program = { path = "components/program" }
 repos = { path = "components/repos" }
+roadmap = { path = "components/roadmap" }
 runner = { path = "components/runner" }
 rustix = { version = "1", features = ["process"] }
 sandbox = { path = "components/sandbox" }

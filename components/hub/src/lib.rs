@@ -17,6 +17,7 @@ mod graph;
 mod issues;
 mod now;
 mod progress;
+mod roadmap_tree;
 mod run;
 mod runs;
 mod sessions;
@@ -41,6 +42,7 @@ use fact_log::{Log, LogError};
 use file_store::{FileStore, FileStoreError};
 use goals::GoalFiles;
 use issue::{IssueFiles, IssueNumber, Shelf};
+use roadmap::RoadmapFiles;
 use runner::{Conversation, Run, RunId, Runner, RunnerError, UnitsError};
 use tokio::sync::{Notify, watch};
 
@@ -64,6 +66,7 @@ use now::Nows;
 pub use now::{Now, RepoNow};
 use progress::Progress;
 pub use progress::{DoingError, LONGEST_DOING, OnIssueError, check_agent_id, check_doing};
+pub use roadmap_tree::{Heading, MOST_ISSUES, Misnamed, Roadmap, Section, Staged, Tied};
 use run::Doers;
 pub use run::{Job, RunError, on_a_thread};
 use runs::Runs;
@@ -149,6 +152,45 @@ pub enum WorkError {
     CannotTell(RepoName),
 }
 
+/// Where the files of the listed repos are read from, all in the same look: their issues,
+/// the goals in their tests and their roadmaps.
+pub struct Files {
+    pub issues: Box<dyn IssueFiles>,
+    pub goals: Box<dyn GoalFiles>,
+    pub roadmap: Box<dyn RoadmapFiles>,
+}
+
+impl Files {
+    /// Each repo's own, on disk.
+    pub fn on_disk() -> Self {
+        Self {
+            issues: Box::new(issue::DirFiles),
+            goals: Box::new(goals::DirFiles),
+            roadmap: Box::new(roadmap::DirFiles),
+        }
+    }
+
+    /// These issues, and neither goals nor roadmaps until [`Self::with_goals`] and
+    /// [`Self::with_roadmap`] say so: for tests.
+    pub fn memory(issues: issue::MemoryFiles) -> Self {
+        Self {
+            issues: Box::new(issues),
+            goals: Box::new(goals::MemoryFiles::default()),
+            roadmap: Box::new(roadmap::MemoryFiles::default()),
+        }
+    }
+
+    pub fn with_goals(self, goals: impl GoalFiles + 'static) -> Self {
+        let goals = Box::new(goals);
+        Self { goals, ..self }
+    }
+
+    pub fn with_roadmap(self, roadmap: impl RoadmapFiles + 'static) -> Self {
+        let roadmap = Box::new(roadmap);
+        Self { roadmap, ..self }
+    }
+}
+
 /// A handle; clones share the same state. Recording writes to disk, and the runner calls
 /// other programs, so async code calls those methods on a blocking thread.
 #[derive(Clone)]
@@ -165,9 +207,7 @@ struct Shared {
     watch: Watch,
     looking_at_sessions: Mutex<()>,
     /// Outside the owner's lock too: a disk may take its time.
-    issue_files: Box<dyn IssueFiles>,
-    /// Read in the same look as the issues.
-    goal_files: Box<dyn GoalFiles>,
+    repo_files: Files,
     looking_at_issues: Mutex<()>,
     /// Tells every look that waits of a new subscriber.
     visits: Notify,
@@ -230,8 +270,8 @@ impl Hub {
     /// the clock; the view shows times in `zone`. It shows what `runner` runs from the
     /// first [look](Self::refresh), what `watch` sees from the first look
     /// [there](Self::refresh_sessions), the issues of the listed repos in `issues` from the
-    /// first look [there](Self::refresh_issues), their goals in `goals` in the same look,
-    /// and `problems` always. What is kept across restarts is kept in `stores`; what they
+    /// first look [there](Self::refresh_issues), their goals and roadmaps in the same look
+    /// from `repo_files` too, and `problems` always. What is kept across restarts is kept in `stores`; what they
     /// can't read is set aside, with a problem that says so.
     #[expect(clippy::too_many_arguments, reason = "each is a source of its own")]
     pub fn open<Z>(
@@ -241,8 +281,7 @@ impl Hub {
         zone: Z,
         runner: Runner,
         watch: Watch,
-        issues: impl IssueFiles + 'static,
-        goals: impl GoalFiles + 'static,
+        repo_files: Files,
         stores: Stores,
         mut problems: Vec<String>,
     ) -> Result<Self, LogError>
@@ -296,8 +335,7 @@ impl Hub {
             looking: Mutex::new(()),
             watch,
             looking_at_sessions: Mutex::new(()),
-            issue_files: Box::new(issues),
-            goal_files: Box::new(goals),
+            repo_files,
             looking_at_issues: Mutex::new(()),
             visits: Notify::new(),
             doers: Doers::default(),
@@ -362,7 +400,7 @@ impl Hub {
         owner.publish();
     }
 
-    /// Read the issues and goals of every listed repo, and show them if that is something
+    /// Read the issues, goals and roadmap of every listed repo, and show them if that is something
     /// new. This waits for the disk, and nothing else waits for it.
     pub fn refresh_issues(&self) {
         let _looking = self.0.looking_at_issues.lock();
@@ -371,10 +409,12 @@ impl Hub {
             let owner = self.owner();
             (owner.issues_turn, (owner.now)(), owner.shelves.dirs())
         };
-        let (issues, goals) = (&*self.0.issue_files, &*self.0.goal_files);
+        let files = &self.0.repo_files;
         let read = |(repo, dir): (RepoName, PathBuf)| {
-            let shelf = issue::read(issues, &dir.join("issues"));
-            (repo, Look::of(shelf, goals::read(goals, &dir)))
+            let shelf = issue::read(&*files.issues, &dir.join("issues"));
+            let ledger = goals::read(&*files.goals, &dir);
+            let plan = roadmap::read(&*files.roadmap, &dir);
+            (repo, Look::of(shelf, ledger, plan))
         };
         let look: Vec<(RepoName, Look)> = dirs.into_iter().map(read).collect();
         let mut owner = self.owner();
@@ -413,7 +453,7 @@ impl Hub {
             let found = issues.iter().find(|known| known.number == issue);
             let found = found.ok_or_else(unknown)?;
             if found.status != issue::Status::Open {
-                let status = found.status;
+                let status = found.status.clone();
                 let repo = repo.clone();
                 return Err(WorkError::NotOpen {
                     repo,
@@ -641,9 +681,16 @@ impl Hub {
             return Err(unknown().into());
         };
         let found = issues.iter().find(|known| known.number == issue);
-        if found.ok_or_else(unknown)?.status == issue::Status::Done {
+        let status = &found.ok_or_else(unknown)?.status;
+        if status.is_closed() {
             let repo = repo.clone();
-            return Err(OnIssueError::Done { repo, issue }.into());
+            let status = status.clone();
+            return Err(OnIssueError::Closed {
+                repo,
+                issue,
+                status,
+            }
+            .into());
         }
         if text.is_some() && !owner.progress.may_say(speaker) {
             return Err(DoingError::Proven.into());
@@ -1306,8 +1353,7 @@ mod tests {
             Utc,
             no_repos(),
             no_sessions(),
-            no_issues(),
-            goals::MemoryFiles::default(),
+            crate::Files::memory(no_issues()),
             crate::Stores::in_memory(),
             vec![],
         )
@@ -1508,8 +1554,7 @@ mod tests {
             Utc,
             no_repos(),
             no_sessions(),
-            no_issues(),
-            goals::MemoryFiles::default(),
+            crate::Files::memory(no_issues()),
             crate::Stores::in_memory(),
             vec![],
         );
@@ -1717,8 +1762,7 @@ mod tests {
             Utc,
             runner,
             no_sessions(),
-            issues,
-            goals::MemoryFiles::default(),
+            crate::Files::memory(issues),
             crate::Stores::in_memory(),
             vec![],
         )
@@ -1818,17 +1862,23 @@ mod tests {
         let doing = |title: &str| format!("---\nstatus: doing\n---\n\n# {title}\n");
         let open = |title: &str| format!("---\nstatus: open\n---\n\n# {title}\n");
         let readme = ("README.md", "# Local issues\n");
-        let done = ("0001-bus.md", "---\nstatus: done\n---\n\n# Kick bike bus\n");
+        let done = (
+            "0001-bus.md",
+            "---\nstatus: done\nroadmap: bus\n---\n\n# Kick bike bus\n",
+        );
         let overview = doing("Overview of decks and cards").replace(
             "status: doing\n",
-            "status: doing\ngoal: spec::DecksShowWork\n",
+            "status: doing\ngoal: spec::DecksShowWork\nroadmap: decks\n",
         ) + "\nOne deck per repo.\n\nA card <b>per</b> issue.\n";
-        let measure = "---\nstatus: open\nneeds: [1]\n---\n\n# Measure sessions opened by hand\n";
+        let measure = "---\nstatus: open\nneeds: [1]\nroadmap: phones\n---\n\n# Measure sessions opened by hand\n";
+        let dropped =
+            "---\nstatus: dropped\nwhy: serves no section\nroadmap: decks\n---\n\n# Old cards\n";
         let files = [
             readme,
             done,
             ("0013-x.md", &overview),
             ("0020-y.md", measure),
+            ("0021-z.md", dropped),
         ];
         issues.put("/projects/ludwig/issues", &files);
         issues.put(
@@ -1876,6 +1926,12 @@ mod tests {
             &[("spec.goals", &beacon_goals), ("spec.findings", record)],
         );
         goals.put("/projects/kiosk", &[("spec.goals", "{}\n")]);
+        // ludwig's roadmap ties #13 to a section, and #20 to one it doesn't have; kiosk's
+        // can't be read.
+        let roadmap = roadmap::MemoryFiles::default();
+        let plan = "# Ludwig\n\n## Decks show work {#decks}\n\n## The bus {#bus}\n";
+        roadmap.put("/projects/ludwig", plan);
+        roadmap.put("/projects/kiosk", "## Screen\n");
         let hub = Hub::open(
             log,
             FileStore::new(MemoryStorage::default()),
@@ -1883,8 +1939,9 @@ mod tests {
             chrono::FixedOffset::east_opt(3600).unwrap(),
             Runner::new(repos.into(), units.clone()),
             watching(sessions.clone()),
-            issues,
-            goals,
+            crate::Files::memory(issues)
+                .with_goals(goals)
+                .with_roadmap(roadmap),
             crate::Stores::in_memory(),
             vec!["line 9: there is no directory /projects/gone".into()],
         )
@@ -2194,8 +2251,7 @@ mod tests {
             Utc,
             no_repos(),
             watch,
-            issues,
-            goals::MemoryFiles::default(),
+            crate::Files::memory(issues),
             crate::Stores::in_memory(),
             vec![],
         )
@@ -2480,8 +2536,7 @@ mod tests {
             Utc,
             repos,
             watch,
-            issues,
-            goals::MemoryFiles::default(),
+            crate::Files::memory(issues),
             crate::Stores::in_memory(),
             vec![],
         );

@@ -123,7 +123,10 @@ mod tests {
         };
         assert_eq!(issues.len(), 1);
         let number: IssueNumber = "3".parse().unwrap();
-        assert_eq!((issues[0].number, issues[0].status), (number, Status::Open));
+        assert_eq!(
+            (issues[0].number, &issues[0].status),
+            (number, &Status::Open)
+        );
     }
 
     #[test]

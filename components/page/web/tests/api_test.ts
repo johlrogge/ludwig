@@ -60,6 +60,10 @@ Deno.test("the sample view has the shape the page expects", () => {
       ["kiosk", "unknown", "bad"],
     ],
   );
+  assert.deepEqual(
+    decks.map(({ roadmap }) => roadmap.state),
+    ["read", "none", "none", "none", "bad"],
+  );
   const beacon = decks[3]?.issues;
   assert.deepEqual(
     beacon && "cards" in beacon ? beacon.cards.map(({ stage }) => stage) : [],

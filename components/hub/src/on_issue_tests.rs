@@ -136,6 +136,15 @@ fn an_issue_ends_with_the_run_of_the_session_that_named_it() {
 }
 
 #[test]
+fn a_dropped_issue_cant_be_named() {
+    let overview = Overview::new();
+    let dropped = ("0013-d.md", "dropped\nwhy: out of scope", "", "Old idea");
+    overview.put("ludwig", &[dropped]);
+    let refused = overview.on(&overview.door("a"), None, "13").unwrap_err();
+    assert_eq!(refused.to_string(), "#13 of ludwig is dropped");
+}
+
+#[test]
 fn only_an_issue_that_the_repo_has_and_isnt_done_can_be_named() {
     let overview = Overview::new();
     let a = overview.door("a");

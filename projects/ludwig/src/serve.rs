@@ -14,7 +14,6 @@ use file_store::{DirStorage, FileStore};
 use hicli::{Arg, command};
 use hub::{Hub, HubError};
 use ipc::{Call, Command, Listed, ListedArg, Reply, Request, Responder, RunNow, Sent, Server};
-use issue::DirFiles;
 use program::Program;
 use repos::{NameError, Private};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
@@ -96,8 +95,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         Local,
         runner,
         watch,
-        DirFiles,
-        goals::DirFiles,
+        hub::Files::on_disk(),
         hub::Stores {
             drafts: Box::new(KeptFile::in_dir(&data_dir, "drafts.json")),
             colors: Box::new(KeptFile::in_dir(&data_dir, "colors.json")),
@@ -570,8 +568,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -771,8 +768,7 @@ mod tests {
             Utc,
             Runner::new(vec![repo], MemoryUnits::new(now)),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -841,8 +837,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -931,8 +926,7 @@ mod tests {
             Utc,
             Runner::new(vec![repo], units.clone()),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -1005,8 +999,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             Watch::new(slow, |_| Ok(None)),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -1041,8 +1034,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -1078,8 +1070,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -1105,8 +1096,7 @@ mod tests {
             Utc,
             Runner::new(Vec::new(), MemoryUnits::new(now)),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )
@@ -1168,8 +1158,7 @@ mod tests {
             Utc,
             Runner::new(vec![repo], units),
             no_sessions(),
-            MemoryFiles::default(),
-            goals::MemoryFiles::default(),
+            hub::Files::memory(MemoryFiles::default()),
             hub::Stores::in_memory(),
             vec![],
         )

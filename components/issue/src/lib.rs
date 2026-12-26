@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::str::FromStr;
 
+use roadmap::SectionKey;
 use serde::{Deserialize, Serialize};
 
 pub use files::{DirFiles, IssueFiles, MemoryFiles, Named, Shelf, read};
@@ -40,11 +41,22 @@ impl FromStr for IssueNumber {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Open,
     Doing,
     Done,
+    /// Closed without being done, for the line that `why:` gives: out of scope, or stale.
+    Dropped {
+        why: String,
+    },
+}
+
+impl Status {
+    /// Done or dropped: nothing more will be done on it.
+    pub fn is_closed(&self) -> bool {
+        matches!(self, Status::Done | Status::Dropped { .. })
+    }
 }
 
 impl fmt::Display for Status {
@@ -53,20 +65,26 @@ impl fmt::Display for Status {
             Status::Open => "open",
             Status::Doing => "doing",
             Status::Done => "done",
+            Status::Dropped { .. } => "dropped",
         })
     }
 }
 
-impl FromStr for Status {
-    type Err = Problem;
-
-    fn from_str(s: &str) -> Result<Self, Problem> {
-        match s {
-            "open" => Ok(Status::Open),
-            "doing" => Ok(Status::Doing),
-            "done" => Ok(Status::Done),
-            other => Err(Problem::UnknownStatus(other.to_owned())),
-        }
+/// The status that `status:` gives, and for `dropped` the line that `why:` gives with it,
+/// which no other status has.
+fn status(front_matter: &str) -> Result<Status, Problem> {
+    let status = first_with_prefix(front_matter, "status:").ok_or(Problem::NoStatus)?;
+    let why = value_of(front_matter, "why:");
+    match (status, why) {
+        ("dropped", None | Some("")) => Err(Problem::NoWhy),
+        ("dropped", Some(why)) => Ok(Status::Dropped {
+            why: why.to_owned(),
+        }),
+        ("open" | "doing" | "done", Some(_)) => Err(Problem::WhyNotDropped(status.to_owned())),
+        ("open", None) => Ok(Status::Open),
+        ("doing", None) => Ok(Status::Doing),
+        ("done", None) => Ok(Status::Done),
+        (other, _) => Err(Problem::UnknownStatus(other.to_owned())),
     }
 }
 
@@ -82,6 +100,9 @@ pub struct Issue {
     /// The full name of the goal it works towards, as `goal:` gives it, such as
     /// `spec::Right`; whether the repo has that goal is not told here.
     pub goal: Option<String>,
+    /// The key of the roadmap section it serves, as `roadmap:` gives it; whether the repo's
+    /// roadmap has that section is not told here.
+    pub roadmap: Option<SectionKey>,
 }
 
 /// An issue that another one waits for: of the same repo, or of the repo named.
@@ -191,8 +212,12 @@ pub enum Problem {
     NoFrontMatter,
     #[error("missing `status:` in the front matter")]
     NoStatus,
-    #[error("unknown status `{0}`: use open, doing or done")]
+    #[error("unknown status `{0}`: use open, doing, done or dropped")]
     UnknownStatus(String),
+    #[error("`status: dropped` needs `why:`, one line that says why")]
+    NoWhy,
+    #[error("`why:` goes only with `status: dropped`, not with `{0}`")]
+    WhyNotDropped(String),
     #[error("missing the title")]
     NoTitle,
     #[error("`needs:` must be a list such as [12, ludwig#30], not `{0}`")]
@@ -206,6 +231,8 @@ pub enum Problem {
          {LONGEST_GOAL} bytes, not `{0}`"
     )]
     BadGoal(String),
+    #[error("`roadmap:` must name one section of the roadmap: {0}")]
+    BadSection(roadmap::BadKey),
     #[error("`needs:` lists more than {MOST_NEEDS} issues")]
     TooManyNeeds,
     #[error("the front matter gives `{0}` twice")]
@@ -242,14 +269,14 @@ fn parse(file_name: &str, text: &str) -> Result<Issue, Problem> {
         .and_then(|rest| rest.split_once("\n---\n"))
         .ok_or(Problem::NoFrontMatter)?;
     once_each(front_matter)?;
-    let status = first_with_prefix(front_matter, "status:")
-        .ok_or(Problem::NoStatus)?
-        .parse()?;
+    let status = status(front_matter)?;
     let needs = match value_of(front_matter, "needs:") {
         None => Vec::new(),
         Some(list) => needs(list)?,
     };
     let goal = value_of(front_matter, "goal:").map(goal).transpose()?;
+    let roadmap = value_of(front_matter, "roadmap:").map(str::parse);
+    let roadmap = roadmap.transpose().map_err(Problem::BadSection)?;
     let (title, body) = title_and_body(body).ok_or(Problem::NoTitle)?;
     Ok(Issue {
         number,
@@ -258,6 +285,7 @@ fn parse(file_name: &str, text: &str) -> Result<Issue, Problem> {
         body: body.to_owned(),
         needs,
         goal,
+        roadmap,
     })
 }
 
@@ -359,6 +387,7 @@ mod tests {
                     body: "Text.".into(),
                     needs: vec![],
                     goal: None,
+                    roadmap: None,
                 },
                 Issue {
                     number: IssueNumber(3),
@@ -367,6 +396,7 @@ mod tests {
                     body: String::new(),
                     needs: vec![],
                     goal: None,
+                    roadmap: None,
                 },
             ]
         );
@@ -529,6 +559,54 @@ mod tests {
         assert_eq!(
             goal("goal: a\ngoal: b\n"),
             Err(Problem::RepeatedKey("goal".into()))
+        );
+    }
+
+    fn parsed(front_matter: &str) -> Result<Issue, Problem> {
+        let text = format!("---\n{front_matter}---\n# T\n");
+        let issues = parse_all([("0001-a.md", text)]).map_err(|e| e.problem)?;
+        Ok(issues[0].clone())
+    }
+
+    #[test]
+    fn a_dropped_issue_says_why_and_is_closed_like_a_done_one() {
+        let dropped = parsed("status: dropped\nwhy: serves no section \n").unwrap();
+        let why = "serves no section".to_owned();
+        assert_eq!(dropped.status, Status::Dropped { why });
+        assert_eq!(format!("{:8}|", dropped.status), "dropped |");
+        let closed = [Status::Open, Status::Doing, Status::Done, dropped.status]
+            .map(|status| status.is_closed());
+        assert_eq!(closed, [false, false, true, true]);
+        for no_why in ["status: dropped\n", "status: dropped\nwhy:\n"] {
+            assert_eq!(parsed(no_why), Err(Problem::NoWhy), "{no_why}");
+        }
+        for status in ["open", "doing", "done"] {
+            let text = format!("status: {status}\nwhy: x\n");
+            let problem = Problem::WhyNotDropped(status.into());
+            assert_eq!(parsed(&text), Err(problem));
+        }
+        assert_eq!(
+            parsed("status: dropped\nwhy: a\nwhy: b\n"),
+            Err(Problem::RepeatedKey("why".into()))
+        );
+    }
+
+    #[test]
+    fn roadmap_names_the_section_it_serves_by_its_key() {
+        let issue = parsed("status: open\nroadmap: decks \n").unwrap();
+        assert_eq!(issue.roadmap, Some("decks".parse().unwrap()));
+        assert_eq!(parsed("status: open\n").unwrap().roadmap, None);
+        for bad in ["", "Decks", "decks bus", "#decks"] {
+            let text = format!("status: open\nroadmap: {bad}\n");
+            let problem = Problem::BadSection(roadmap::BadKey(bad.into()));
+            assert_eq!(parsed(&text), Err(problem), "{bad}");
+        }
+        let problem = parsed("status: open\nroadmap: X\n").unwrap_err();
+        assert!(
+            problem
+                .to_string()
+                .starts_with("`roadmap:` must name one section of the roadmap: "),
+            "{problem}"
         );
     }
 

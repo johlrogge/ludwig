@@ -526,6 +526,7 @@ export interface Deck {
   readonly runs: readonly RunLine[];
   readonly issues: Issues;
   readonly goals: Goals;
+  readonly roadmap: Roadmap;
 }
 
 /**
@@ -628,6 +629,64 @@ export type Goals =
     readonly marked: Marked | null;
   };
 
+/**
+ * What is known of a repo's roadmap, from its `ROADMAP.md`, with its issues under its
+ * sections; never stored. The texts are the repo's, never markup, and cut short.
+ */
+export type Roadmap =
+  /** It has none to read; `why` says so: "not on the list", "no roadmap". */
+  | { readonly state: "none"; readonly why: string }
+  /** Before the first look. */
+  | { readonly state: "unread" }
+  /** The file can't be read; `problem` names it and the line. */
+  | { readonly state: "bad"; readonly problem: string }
+  /**
+   * Its sections, in plan order, but nothing of its issues: they can't be read, so what is
+   * tied to what can't be told. The deck names the problem with them.
+   */
+  | {
+    readonly state: "issuesBad";
+    readonly sections: readonly {
+      readonly key: string;
+      readonly title: string;
+    }[];
+  }
+  | {
+    readonly state: "read";
+    /** In plan order. */
+    readonly sections: readonly RoadmapSection[];
+    /** Of the issues tied to its sections, those done, of all but the dropped ones. */
+    readonly done: number;
+    readonly total: number;
+    /** How many open issues name no section, or one it doesn't have. */
+    readonly notTied: number;
+    /** The open issues that name a section it doesn't have, with the key they name. */
+    readonly unknown: readonly (RoadmapIssue & { readonly section: string })[];
+    /** The open issues that name no section. */
+    readonly untied: readonly RoadmapIssue[];
+    /** Why not every open issue is listed, such as "more than 200 issues". */
+    readonly cut: string | null;
+  };
+
+export interface RoadmapSection {
+  /** Its stable name, which issues give as `roadmap:`. */
+  readonly key: string;
+  readonly title: string;
+  /** Of the issues tied to it, those done, of all but the dropped ones. */
+  readonly done: number;
+  readonly total: number;
+  readonly dropped: number;
+  /** Its open issues, by number. */
+  readonly issues: readonly RoadmapIssue[];
+}
+
+/** An open issue, with the stage of its card. */
+export interface RoadmapIssue {
+  readonly number: number;
+  readonly title: string;
+  readonly stage: Stage;
+}
+
 /** Whether the goals come from the run that each target's findings record is of. */
 export type Freshness =
   | { readonly state: "fresh" }
@@ -704,8 +763,11 @@ export interface Need {
   readonly number: number;
   /** Null when it is unknown. */
   readonly title: string | null;
-  /** "unknown": its repo isn't listed or its issues can't be read, or it has no such issue. */
-  readonly state: "open" | "doing" | "done" | "unknown";
+  /**
+   * "dropped": closed without being done, so what needs it waits. "unknown": its repo isn't
+   * listed or its issues can't be read, or it has no such issue.
+   */
+  readonly state: "open" | "doing" | "done" | "dropped" | "unknown";
 }
 
 /** An issue, not done, that waits for a card. */

@@ -610,6 +610,7 @@ dependencies = [
  "issue",
  "palette",
  "repos",
+ "roadmap",
  "runner",
  "secrets",
  "serde",
@@ -716,6 +717,7 @@ checksum = "7655c9839580ee829dfacba1d1278c2b7883e50a277ff7541299489d6bdfdc45"
 name = "issue"
 version = "0.1.0"
 dependencies = [
+ "roadmap",
  "rustix",
  "serde",
  "serde_json",
@@ -786,7 +788,6 @@ dependencies = [
  "errand",
  "fact-log",
  "file-store",
- "goals",
  "hicli",
  "hub",
  "ipc",
@@ -1083,6 +1084,18 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "roadmap"
+version = "0.1.0"
+dependencies = [
+ "rustix",
+ "serde",
+ "serde_json",
+ "small-files",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1692,7 +1705,6 @@ dependencies = [
  "errand",
  "fact-log",
  "file-store",
- "goals",
  "hub",
  "issue",
  "page",

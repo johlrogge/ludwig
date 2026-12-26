@@ -7,6 +7,7 @@ publish.workspace = true
 
 [dependencies]
 serde.workspace = true
+roadmap.workspace = true
 small-files.workspace = true
 thiserror.workspace = true
 
