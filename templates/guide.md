@@ -71,7 +71,9 @@ The operator's disk and RAM are shared by every repo. Rust's `target/` grows by 
 
 - No rust-analyzer or other LSP: build and check with `cargo` through your `just` recipes.
 - When a worktree's branch is merged, remove the worktree, and its `target/` goes with it.
-- If your `target/` passes 20 GB, run `cargo clean` there, or at least delete `target/debug/incremental`.
+- Each repo has a disk budget for its checkout and worktrees, set by the coordinator: 20 GB unless it gave yours another. Stay in it: delete `target/debug/incremental` first, then `cargo clean`. Need more? Ask the coordinator, with numbers.
+- When the coordinator asks, report your disk use: `df -h` on your repo's path (on `/home` it shows the sandbox's own tmpfs, not the disk), `du -sh` of each `target/`, and of `~`.
+- When `df -h` on your repo's path shows under 30 GB free, trim anyway, and keep caches in `~` that you can rebuild small.
 - Stop the processes you start.
 
 The coordinator watches the disk and will ask you to clean up; do it before going on.
