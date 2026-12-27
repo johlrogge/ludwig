@@ -1342,9 +1342,36 @@ impl Checks {
         let mut ended = trace.as_os_str().to_owned();
         ended.push(".ended");
         let _ = fs::remove_file(&ended);
-        let ran = self.run(runner::relayed(trace, script, command), inside);
+        let ran = self.run_for_a_while(runner::relayed(trace, script, command), inside);
         let code = fs::read_to_string(&ended).unwrap_or_default();
         ran && code.lines().next() == Some("0")
+    }
+
+    /// The same as [`Self::run`], but what still runs after half a minute is killed, with
+    /// all that it started: a relay that hangs makes a check fail, never the probe wait.
+    fn run_for_a_while(&self, command: Vec<OsString>, inside: bool) -> bool {
+        use std::os::unix::process::CommandExt;
+        let mut run = self.prepare(&command);
+        run.process_group(0);
+        let Ok(child) = run.spawn() else {
+            return false;
+        };
+        let group = format!("-{}", child.id());
+        let running = Running(child);
+        let keyed = !inside || {
+            let given = self.sandbox.give_key(Duration::from_secs(30));
+            given
+                .inspect_err(|e| println!("  (the agent got no key: {e})"))
+                .is_ok()
+        };
+        // It ended well within half a minute.
+        let ended = keyed && running.ended();
+        // Whatever of it is left, such as a `tail` that waits.
+        let _ = Command::new("kill")
+            .args(["-KILL", "--", &group])
+            .stderr(Stdio::null())
+            .status();
+        ended
     }
 
     /// Begins the script inside, and leaves it running.
