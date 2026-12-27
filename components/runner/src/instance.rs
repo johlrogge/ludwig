@@ -96,7 +96,7 @@ impl Instance {
     }
 
     /// Where the files of a repo's latest run are, up to their endings.
-    pub(crate) fn trace(&self, repo: &RepoName) -> PathBuf {
+    pub fn trace(&self, repo: &RepoName) -> PathBuf {
         self.terminals.join(escape(repo))
     }
 

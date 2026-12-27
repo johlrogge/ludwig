@@ -14,6 +14,7 @@
     pkgs.esbuild # TypeScript to JS for the web page, per file
     pkgs.deno # type check and tests for the web page
     pkgs.dtach # holds the terminal of a session that Ludwig starts
+    pkgs.util-linux # its `script`, which keeps the last of its output for the page
     pkgs.bubblewrap # the sandbox of such a session
     pkgs.passt # its network
     pkgs.nftables # what closes that network to this computer's own services

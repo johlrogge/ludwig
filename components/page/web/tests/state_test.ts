@@ -501,6 +501,8 @@ const FAILED: Run = {
   state: "failed",
   at: "12:05",
   why: "it ran out of memory",
+  last: [],
+  continueFailed: false,
 };
 const shows = (run: Run): Action => ({
   type: "view",

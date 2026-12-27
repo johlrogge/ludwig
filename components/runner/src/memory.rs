@@ -22,6 +22,8 @@ struct State {
     untold: Option<UnitsError>,
     /// For how many more looks the processes of a stopped repo are left behind.
     lingering: BTreeMap<String, usize>,
+    /// What the runs of these repos come to as soon as they are started.
+    ending: BTreeMap<String, Run>,
     now: Box<dyn Fn() -> DateTime<Utc> + Send>,
 }
 
@@ -35,6 +37,7 @@ impl MemoryUnits {
             joined: Vec::new(),
             untold: None,
             lingering: BTreeMap::new(),
+            ending: BTreeMap::new(),
             now: Box::new(now),
         })))
     }
@@ -61,6 +64,16 @@ impl MemoryUnits {
     /// This is what became of the repo's session.
     pub fn becomes(&self, repo: &RepoName, run: Run) {
         self.state().runs.insert(repo.to_string(), run);
+    }
+
+    /// Until this is `None` again, each start of the repo is recorded, and its run comes to
+    /// this at once, as one that fails before it gets going.
+    pub fn ends_at_once(&self, repo: &RepoName, run: Option<Run>) {
+        let mut state = self.state();
+        match run {
+            Some(run) => state.ending.insert(repo.to_string(), run),
+            None => state.ending.remove(&repo.to_string()),
+        };
     }
 
     /// Until this is `None` again, it can't be told what runs for the repo.
@@ -122,15 +135,16 @@ impl Units for MemoryUnits {
     fn start(&self, repo: &Repo, conversation: Conversation) -> Result<(), UnitsError> {
         let mut state = self.working()?;
         state.started.push((repo.name.clone(), conversation));
-        let run = Run::Running {
+        let name = repo.name.to_string();
+        let run = state.ending.get(&name).cloned().unwrap_or(Run::Running {
             id: RunId(format!("run-{}", state.started.len())),
             since: (state.now)(),
             usage: Usage::default(),
             dir: repo.dir.clone(),
             limit: repo.memory,
             isolated: true,
-        };
-        state.runs.insert(repo.name.to_string(), run);
+        });
+        state.runs.insert(name, run);
         Ok(())
     }
 

@@ -1129,9 +1129,66 @@ Deno.test("the buttons follow the state, and each refers to its repo's name", ()
 });
 
 Deno.test("a failure whose time nobody knows is shown without one", () => {
-  const run = { state: "failed", at: null, why: "it broke" } as const;
+  const run = {
+    state: "failed",
+    at: null,
+    why: "it broke",
+    last: [],
+    continueFailed: false,
+  } as const;
   const { root } = open(arrived(withRuns({ utsikt: run })));
   assert.match(section(root, "repos").text, /Failed: it broke/);
+});
+
+Deno.test("a failed run's last lines are shown as text, never as markup", () => {
+  const { root } = open(arrived());
+  const repos = section(root, "repos");
+  const [last, ...more] = repos.all("pre");
+  assert.ok(last !== undefined && more.length === 0, "only mdma kept lines");
+  assert.equal(
+    last.text,
+    "Compiling mdma v0.1.0\n<script>alert(1)</script> [x](y) **b**\nKilled",
+  );
+  assert.equal(last.getAttribute("class"), "last");
+  for (const tag of ["script", "a", "strong", "code"]) {
+    assert.equal(last.all(tag).length, 0, tag);
+  }
+  assert.doesNotMatch(repos.text, /failed at once/);
+});
+
+Deno.test("a resume that failed at once says so, under its last lines", () => {
+  const run = {
+    state: "failed",
+    at: "12:00",
+    why: "it ended with exit code 1",
+    last: ["No conversation found to continue"],
+    continueFailed: true,
+  } as const;
+  const notes = (view: ReturnType<typeof withRuns>) => {
+    const repos = section(open(arrived(view)).root, "repos");
+    const paragraphs = repos.all("p").filter((p) =>
+      p.getAttribute("class") === "doubt"
+    );
+    return { repos, notes: texts(paragraphs) };
+  };
+  const failed = notes(withRuns({ utsikt: run }));
+  assert.deepEqual(failed.notes, [
+    "Continuing the latest conversation failed at once.",
+  ]);
+  assert.deepEqual(texts(failed.repos.all("pre")), [
+    "No conversation found to continue",
+  ]);
+  // "Start new conversation" comes before "Continue the latest" for every repo that can
+  // start, so it is first here too without anything of its own.
+  assert.deepEqual(texts(failed.repos.all("button")), [
+    "Start new conversation",
+    "Continue the latest",
+  ]);
+  const quiet = notes(
+    withRuns({ utsikt: { ...run, last: [], continueFailed: false } }),
+  );
+  assert.deepEqual(quiet.notes, []);
+  assert.equal(quiet.repos.all("pre").length, 0, "nothing kept, nothing shown");
 });
 
 Deno.test("a start is under way until the view shows it", () => {

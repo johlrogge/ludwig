@@ -9,11 +9,11 @@ use devices::DeviceId;
 use runner::{Run, RunId, TOTAL_MEMORY};
 use serde::Serialize;
 
-use crate::RunCard;
 use crate::decks::{Deck, Sources, decks};
 use crate::disks::{DiskView, Disks};
 use crate::runs::Known;
 use crate::sessions::Session;
+use crate::{RunCard, continue_failed};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -82,6 +82,12 @@ pub enum RunView {
     Failed {
         at: Option<String>,
         why: String,
+        /// What its terminal showed last, as text; none if nothing was kept.
+        last: Vec<String>,
+        /// Whether it went on with the latest conversation and failed at once: then that
+        /// conversation may not go on, and a new one is offered first.
+        #[serde(rename = "continueFailed")]
+        continue_failed: bool,
     },
 }
 
@@ -184,9 +190,16 @@ where
         Run::LeftBehind { processes } => RunView::LeftBehind {
             processes: *processes,
         },
-        Run::Failed { at, why } => RunView::Failed {
+        Run::Failed {
+            at,
+            why,
+            begun,
+            last,
+        } => RunView::Failed {
             at: at.map(|at| show_time(at, zone)),
             why: why.to_string(),
+            last: last.0.clone(),
+            continue_failed: continue_failed(*at, *begun),
         },
     }
 }

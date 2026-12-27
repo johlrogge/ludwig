@@ -326,6 +326,11 @@ img {
   color: var(--bad);
 }
 
+/* The last lines of a run that failed. */
+.last {
+  margin: 0.25rem 0;
+}
+
 /* One click selects it all, ready to copy. */
 .command {
   padding: 0.0625rem 0.25rem;

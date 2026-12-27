@@ -407,7 +407,13 @@
       "run": {
         "state": "failed",
         "at": "21 Dec 12:10",
-        "why": "it used more memory than its limit"
+        "why": "it used more memory than its limit",
+        "last": [
+          "Compiling mdma v0.1.0",
+          "<script>alert(1)</script> [x](y) **b**",
+          "Killed"
+        ],
+        "continueFailed": false
       },
       "disk": "Takes at least 88 GB: checkout 85 GB (builds 80 GB), home 3 GB; measured 21 Dec 12:03"
     },

@@ -313,6 +313,10 @@ export type Run =
     /** When it ended, ready to show, or null if nobody knows. */
     readonly at: string | null;
     readonly why: string;
+    /** What its terminal showed last, line by line: text, never markdown. Empty if nothing was kept. */
+    readonly last: readonly string[];
+    /** It went on with the latest conversation and failed at once: a new one is offered first. */
+    readonly continueFailed: boolean;
   };
 
 /** A message to a repo. */

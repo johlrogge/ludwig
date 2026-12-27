@@ -16,7 +16,7 @@ use secrets::Secrets;
 
 use crate::group::{groups, processes, usage};
 use crate::instance::check_socket_path;
-use crate::trace::{FailedUnit, SESSION, Trace, UNIT, unless_missing};
+use crate::trace::{FailedUnit, Trace, UNIT, relayed, unless_missing};
 use crate::{Conversation, Found, Instance, Run, RunId, TOTAL_MEMORY, Units, UnitsError};
 
 /// How many seconds a session has to end when it is asked to, before it is killed. The
@@ -42,6 +42,8 @@ pub struct Programs {
     systemctl: Program,
     systemd_run: Program,
     dtach: Program,
+    /// util-linux's, which relays what a session shows, so that the end of it is kept.
+    script: Program,
 }
 
 impl Programs {
@@ -52,11 +54,17 @@ impl Programs {
             systemctl: find("systemctl"),
             systemd_run: find("systemd-run"),
             dtach: find("dtach"),
+            script: find("script"),
         }
     }
 
     fn missing(&self) -> Option<Missing> {
-        let all = [&self.systemctl, &self.systemd_run, &self.dtach];
+        let all = [
+            &self.systemctl,
+            &self.systemd_run,
+            &self.dtach,
+            &self.script,
+        ];
         all.into_iter().find_map(|program| program.path().err())
     }
 }
@@ -118,13 +126,16 @@ impl SystemdUnits {
         Ok(call(&mut command, limit))
     }
 
-    /// An empty place for the terminal and the trace, and a `dtach` to join it with.
-    fn prepare(&self, repo: &RepoName, dtach: &Path) -> io::Result<()> {
+    /// An empty place for the terminal and the trace, with how the run begins, and a
+    /// `dtach` to join it with.
+    fn prepare(&self, repo: &RepoName, dtach: &Path, conversation: Conversation) -> io::Result<()> {
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(self.instance.terminals())?;
-        self.trace(repo).clear()?;
+        let trace = self.trace(repo);
+        trace.clear()?;
+        trace.begin(conversation)?;
         let link = self.instance.dtach();
         for old in [&link, &self.instance.terminal(repo)] {
             unless_missing(fs::remove_file(old))?;
@@ -239,22 +250,22 @@ impl Units for SystemdUnits {
         });
         let keys = keys.collect::<Result<Vec<_>, _>>()?;
         let dtach = self.programs.dtach.path()?;
+        let script = self.programs.script.path()?;
         self.programs.systemd_run.path()?;
         let kickoff = repo.dir.join("KICKOFF.md").exists();
         // Ludwig made it when it opened the repo's own socket, unless that failed.
         self.instance.make_door(&repo.name)?;
         let terminals = self.instance.terminals().display();
-        self.prepare(&repo.name, dtach)
+        self.prepare(&repo.name, dtach, conversation)
             .map_err(|e| UnitsError(format!("cannot prepare {terminals}: {e}")))?;
         let places = self.instance.places(&repo.name);
         let sandbox = self.sandboxes.prepare(repo, places, keys);
         let sandbox = sandbox.map_err(|e| UnitsError(e.to_string()))?;
         let claude = claude(conversation, kickoff, sandbox.told());
-        let mut session = ["/bin/sh", "-c", SESSION].map(OsString::from).to_vec();
-        session.push(self.instance.trace(&repo.name).into());
         let enter = [sandbox.devenv(), "shell".as_ref(), "--".as_ref()].map(OsStr::to_owned);
         let claude = claude.into_iter().map(OsString::from);
-        session.extend(sandbox.command(enter.into_iter().chain(claude)));
+        let inside = sandbox.command(enter.into_iter().chain(claude));
+        let session = relayed(&self.instance.trace(&repo.name), script, inside);
         let args = unit(&self.instance, dtach, repo, session);
         // Only a unit that failed is still there to reset, and if this didn't help, the
         // start below fails and says so.
@@ -743,6 +754,11 @@ mod tests {
         program(&second, "dtach");
         assert_eq!(
             with_path(root.path(), &path).problem().unwrap(),
+            "cannot start sessions: script is not on the PATH of the ludwig daemon"
+        );
+        program(&second, "script");
+        assert_eq!(
+            with_path(root.path(), &path).problem().unwrap(),
             "cannot start sessions: pasta is not on the PATH of the ludwig daemon"
         );
         for name in ["pasta", "nft", "bwrap", "socat", "nix", "devenv"] {
@@ -821,12 +837,12 @@ Environment=TERM=xterm-256color LUDWIG_STARTING=1
         let units = units(root.path());
         let repo = name("utsikt");
         let dtach = Path::new("/nix/dtach");
-        units.prepare(&repo, dtach).unwrap();
+        units.prepare(&repo, dtach, Conversation::New).unwrap();
         let terminal = units.instance.terminal(&repo);
         fs::write(&terminal, "").unwrap();
         fs::write(terminal.with_extension("ended"), "broken").unwrap();
         assert_ne!(units.run_of(&repo, None), Ok(Run::Stopped));
-        units.prepare(&repo, dtach).unwrap();
+        units.prepare(&repo, dtach, Conversation::Latest).unwrap();
         assert_eq!(units.run_of(&repo, None), Ok(Run::Stopped));
         assert!(!terminal.exists());
         assert_eq!(fs::read_link(units.instance.dtach()).unwrap(), dtach);

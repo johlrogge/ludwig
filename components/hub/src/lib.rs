@@ -130,6 +130,17 @@ enum RestartError {
 const RESTART_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 const RESTART_POLL: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// How soon a run must fail after it began for it to have failed at once: then it never
+/// got going, and doing the same again won't help.
+pub const AT_ONCE: TimeDelta = TimeDelta::seconds(60);
+
+/// Whether a run that failed `at` went on with the latest conversation and failed at once.
+fn continue_failed(at: Option<DateTime<Utc>>, begun: Option<runner::Begun>) -> bool {
+    let begun = begun.filter(|begun| begun.conversation == Conversation::Latest);
+    at.zip(begun)
+        .is_some_and(|(at, begun)| at - begun.at < AT_ONCE)
+}
+
 /// How old a restart that a daemon was cut off in may be for the next daemon to end it.
 const CUT_OFF: TimeDelta = TimeDelta::minutes(10);
 
@@ -674,9 +685,51 @@ impl Hub {
     }
 
     /// Stop this run, as `ludwig stop` does, and once it has ended start the repo's session
-    /// again with its latest conversation.
+    /// again with its latest conversation, which it is only if that doesn't fail at once.
     /// One that was cut off goes on from where it was: a newer run is the one it started.
     fn restart(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
+        self.stop_and_start(repo, run)?;
+        self.goes_on(repo)
+    }
+
+    /// Whether the session that a restart started gets going: it fails, or ends, within
+    /// [`AT_ONCE`], or it runs then. What it showed last stays on its deck: never in a fact,
+    /// nor in a message.
+    fn goes_on(&self, repo: &RepoName) -> Result<(), String> {
+        let at_once = AT_ONCE.to_std().expect("a minute is no negative time");
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            match self.run_of(repo) {
+                Ok(Run::Failed { why, last, .. }) => {
+                    let deck = match last.0.is_empty() {
+                        true => "",
+                        false => "; its last lines are on its deck",
+                    };
+                    return Err(format!(
+                        "it was started again, and failed at once: {why}{deck}"
+                    ));
+                }
+                Ok(Run::Stopped) => return Err("it was started again, and ended at once".into()),
+                _ if waited < at_once => {}
+                Ok(Run::Running { .. }) => return Ok(()),
+                Ok(Run::LeftBehind { processes }) => {
+                    let left = runner::count(&processes);
+                    return Err(format!(
+                        "it was started again, and ended at once, leaving {left} behind"
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "it was started again, but what became of it can't be told: {e}"
+                    ));
+                }
+            }
+            (self.0.pause)(RESTART_POLL);
+            waited += RESTART_POLL;
+        }
+    }
+
+    fn stop_and_start(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
         let said = |e: HubError| e.to_string();
         match self.run_of(repo).map_err(said)? {
             Run::Running { id, .. } if id == *run => {
@@ -2319,6 +2372,19 @@ mod tests {
         let failed = Run::Failed {
             at: Some("2026-12-21T11:10:00Z".parse().unwrap()),
             why: Why::OutOfMemory(Memory::Own),
+            begun: Some(runner::Begun {
+                conversation: Conversation::New,
+                at: "2026-12-21T11:09:30Z".parse().unwrap(),
+            }),
+            last: runner::Last(
+                [
+                    "Compiling mdma v0.1.0",
+                    "<script>alert(1)</script> [x](y) **b**",
+                    "Killed",
+                ]
+                .map(str::to_owned)
+                .into(),
+            ),
         };
         units.becomes(&mdma, failed);
         units.becomes(&kiosk, Run::LeftBehind { processes: 2 });
@@ -2465,6 +2531,54 @@ mod tests {
         hub.refresh();
         assert_eq!(view(&hub).managed[0].run, RunView::Stopped);
         assert_eq!(view(&hub).problem, None);
+    }
+
+    #[test]
+    fn a_failed_run_shows_its_last_lines_and_whether_a_resume_failed_at_once() {
+        let (hub, units) = managing();
+        let utsikt = name("utsikt");
+        let began = now();
+        let failed =
+            |conversation: Option<Conversation>, after: Option<i64>, lines: &[&str]| Run::Failed {
+                at: after.map(|after| began + TimeDelta::seconds(after)),
+                why: Why::ExitCode(1),
+                begun: conversation.map(|conversation| runner::Begun {
+                    conversation,
+                    at: began,
+                }),
+                last: runner::Last(lines.iter().map(|line| (*line).to_owned()).collect()),
+            };
+        let shown = |run: Run| {
+            units.becomes(&utsikt, run);
+            hub.refresh();
+            match view(&hub).managed[1].run.clone() {
+                RunView::Failed {
+                    last,
+                    continue_failed,
+                    ..
+                } => (last, continue_failed),
+                other => panic!("{other:?}"),
+            }
+        };
+        let lines = ["No conversation found to continue"];
+        let latest = Some(Conversation::Latest);
+        let at_once = shown(failed(latest, Some(5), &lines));
+        assert_eq!(at_once, (vec![lines[0].to_owned()], true));
+        let late = shown(failed(latest, Some(60), &lines));
+        assert_eq!(
+            late,
+            (vec![lines[0].to_owned()], false),
+            "it went on for a while"
+        );
+        let new = shown(failed(Some(Conversation::New), Some(5), &[]));
+        assert_eq!(new, (vec![], false), "a new conversation failed");
+        let unknown = (vec![], false);
+        assert_eq!(shown(failed(None, Some(5), &[])), unknown, "how it began");
+        assert_eq!(shown(failed(latest, None, &[])), unknown, "when it ended");
+
+        let json = serde_json::to_value(&view(&hub).managed[1].run).unwrap();
+        let keys: Vec<_> = json.as_object().unwrap().keys().cloned().collect();
+        assert_eq!(keys, ["at", "continueFailed", "last", "state", "why"]);
     }
 
     #[test]
