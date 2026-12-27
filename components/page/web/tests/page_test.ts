@@ -1140,6 +1140,52 @@ Deno.test("a failure whose time nobody knows is shown without one", () => {
   assert.match(section(root, "repos").text, /Failed: it broke/);
 });
 
+Deno.test("a failed run's last lines are shown as text, never as markup", () => {
+  const { root } = open(arrived());
+  const repos = section(root, "repos");
+  const [last, ...more] = repos.all("pre");
+  assert.ok(last !== undefined && more.length === 0, "only mdma kept lines");
+  assert.equal(
+    last.text,
+    "Compiling mdma v0.1.0\n<script>alert(1)</script> [x](y) **b**\nKilled",
+  );
+  assert.equal(last.getAttribute("class"), "last");
+  for (const tag of ["script", "a", "strong", "code"]) {
+    assert.equal(last.all(tag).length, 0, tag);
+  }
+  assert.doesNotMatch(repos.text, /failed at once/);
+});
+
+Deno.test("a resume that failed at once says so, and a new conversation comes first", () => {
+  const run = {
+    state: "failed",
+    at: "12:00",
+    why: "it ended with exit code 1",
+    last: ["No conversation found to continue"],
+    continueFailed: true,
+  } as const;
+  const { root } = open(arrived(withRuns({ utsikt: run })));
+  const repos = section(root, "repos");
+  assert.match(
+    repos.text,
+    /Failed 12:00: it ended with exit code 1No conversation found to continueContinuing the latest conversation failed at once\./,
+  );
+  const named = (id: string | null) =>
+    repos.all("span").find((span) => span.getAttribute("id") === id)?.text;
+  const buttons = repos.all("button").filter((b) =>
+    named(b.getAttribute("aria-describedby")) === "utsikt"
+  );
+  assert.deepEqual(texts(buttons), [
+    "Start new conversation",
+    "Continue the latest",
+  ]);
+  const quiet = { ...run, last: [], continueFailed: false };
+  const shown = open(arrived(withRuns({ utsikt: quiet })));
+  const utsikt = section(shown.root, "repos");
+  assert.equal(utsikt.all("pre").length, 0, "nothing kept, nothing shown");
+  assert.doesNotMatch(utsikt.text, /failed at once/);
+});
+
 Deno.test("a start is under way until the view shows it", () => {
   const { root, effects, dispatch } = open(
     arrived(withRuns({ utsikt: { state: "stopped" } })),

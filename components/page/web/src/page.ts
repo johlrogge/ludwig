@@ -145,6 +145,8 @@ const NOT_ISOLATED =
   "Not isolated: it can reach your files, your keys and this page. " +
   "To isolate it, stop it and start it again.";
 
+const CONTINUE_FAILED = "Continuing the latest conversation failed at once.";
+
 const STALE = "This is the last that was known: the latest look at it failed.";
 
 const UNLISTED = "Not on the list of repos any more, so it can't be started.";
@@ -1527,6 +1529,13 @@ function runState(run: Run, limit: string): (View<Action> | null)[] {
           { class: "failed" },
           `Failed${run.at === null ? "" : ` ${run.at}`}: ${run.why}`,
         ),
+        // What the session showed, as text: it is the session's, never markup.
+        run.last.length === 0 ? null : h(
+          "pre",
+          { class: "last", "aria-label": "Its last lines" },
+          run.last.join("\n"),
+        ),
+        run.continueFailed ? h("p", { class: "doubt" }, CONTINUE_FAILED) : null,
       ];
   }
 }

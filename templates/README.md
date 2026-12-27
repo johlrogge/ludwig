@@ -69,6 +69,8 @@ Ludwig checks that such a session still hears it: when its repo has worked for 3
 
 Each repo has a home of its own in `~/.local/share/ludwig/homes/<repo>`, which its sessions see in the place of yours. Logins, caches and Claude Code's memory of that repo stay there between sessions, so you log in to Claude Code once per repo, by joining its first session. Your name and address for commits are put in its `.gitconfig` when there is none; nothing else of yours is. Its `~/.ssh/config`, when there is none and the repo has no `ssh`, says `BatchMode yes` and `ConnectTimeout 10` (with `ssh`, Ludwig's own says the same); a session without `ssh` doesn't start if its `~/.ssh` is a link or a file. Git and ssh in the session never ask for a password, a passphrase or a host key, and git flow doesn't fetch: the environment sets `GIT_TERMINAL_PROMPT=0`, no askpass, a `GIT_SSH_COMMAND` with `BatchMode=yes`, which overrides a repo's `core.sshCommand`, and `gitflow.*.{start,finish}.fetch=false`. Deleting the home removes that login from this computer; it doesn't revoke it.
 
+A session's terminal runs under util-linux `script`, outside the sandbox, and `tail` keeps the last 64 KiB of what it shows in `$XDG_RUNTIME_DIR` (Ludwig's terminals, never the sandbox's home); when a run fails, the page shows the last 20 lines of that, as a terminal would show them, also on paired devices. A resume that fails within a minute says so, and the page offers a new conversation first; Ludwig never starts one by itself.
+
 `just probe-sandbox` in Ludwig's repo tries to break out of such a sandbox, and says if anything is open.
 
 What is specific to a project goes in its own documents, never in the agents.
