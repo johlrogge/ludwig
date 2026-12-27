@@ -1156,7 +1156,7 @@ Deno.test("a failed run's last lines are shown as text, never as markup", () => 
   assert.doesNotMatch(repos.text, /failed at once/);
 });
 
-Deno.test("a resume that failed at once says so, and a new conversation comes first", () => {
+Deno.test("a resume that failed at once says so, under its last lines", () => {
   const run = {
     state: "failed",
     at: "12:00",
@@ -1164,26 +1164,31 @@ Deno.test("a resume that failed at once says so, and a new conversation comes fi
     last: ["No conversation found to continue"],
     continueFailed: true,
   } as const;
-  const { root } = open(arrived(withRuns({ utsikt: run })));
-  const repos = section(root, "repos");
-  assert.match(
-    repos.text,
-    /Failed 12:00: it ended with exit code 1No conversation found to continueContinuing the latest conversation failed at once\./,
-  );
-  const named = (id: string | null) =>
-    repos.all("span").find((span) => span.getAttribute("id") === id)?.text;
-  const buttons = repos.all("button").filter((b) =>
-    named(b.getAttribute("aria-describedby")) === "utsikt"
-  );
-  assert.deepEqual(texts(buttons), [
+  const notes = (view: ReturnType<typeof withRuns>) => {
+    const repos = section(open(arrived(view)).root, "repos");
+    const paragraphs = repos.all("p").filter((p) =>
+      p.getAttribute("class") === "doubt"
+    );
+    return { repos, notes: texts(paragraphs) };
+  };
+  const failed = notes(withRuns({ utsikt: run }));
+  assert.deepEqual(failed.notes, [
+    "Continuing the latest conversation failed at once.",
+  ]);
+  assert.deepEqual(texts(failed.repos.all("pre")), [
+    "No conversation found to continue",
+  ]);
+  // "Start new conversation" comes before "Continue the latest" for every repo that can
+  // start, so it is first here too without anything of its own.
+  assert.deepEqual(texts(failed.repos.all("button")), [
     "Start new conversation",
     "Continue the latest",
   ]);
-  const quiet = { ...run, last: [], continueFailed: false };
-  const shown = open(arrived(withRuns({ utsikt: quiet })));
-  const utsikt = section(shown.root, "repos");
-  assert.equal(utsikt.all("pre").length, 0, "nothing kept, nothing shown");
-  assert.doesNotMatch(utsikt.text, /failed at once/);
+  const quiet = notes(
+    withRuns({ utsikt: { ...run, last: [], continueFailed: false } }),
+  );
+  assert.deepEqual(quiet.notes, []);
+  assert.equal(quiet.repos.all("pre").length, 0, "nothing kept, nothing shown");
 });
 
 Deno.test("a start is under way until the view shows it", () => {
