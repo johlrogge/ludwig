@@ -25,25 +25,45 @@ trap 'if [ -e "$0.asked" ]; then exit 0; else exit 1; fi' TERM
 /// which `tail` keeps the end, and it records how that ended, with what the kernel says
 /// about memory: of this unit, and of the slice around it, before and after. Both records
 /// appear complete or not at all, the end of the output first.
+///
+/// The shell holds the fifo open while `script` runs, so `tail` sees its end also when
+/// `script` never opened it, and `script` never waits for a reader. A `tail` that can't
+/// write drains the fifo instead, so the session never waits for it. Without a fifo the
+/// session runs all the same, as it is worth more than its last lines, and keeps none.
 const SESSION: &str = r#"ludwig_group=/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)
 cat "${ludwig_group%/*}/memory.events.local" >|"$0.begun" 2>/dev/null
 ludwig_script=$1
 ludwig_relay=$2
 shift 2
-export LUDWIG_ARGS=$#
-ludwig_n=0
-for ludwig_arg; do
-  ludwig_n=$((ludwig_n + 1))
-  export "LUDWIG_ARG_$ludwig_n=$ludwig_arg"
-done
+ludwig_code=
+ludwig_tail=
 rm -f "$0.out"
-mkfifo -m 600 "$0.out"
-{ tail -c 65536 <"$0.out" >|"$0.last.new" && mv -f "$0.last.new" "$0.last"; } &
-ludwig_tail=$!
-SHELL=/bin/sh "$ludwig_script" -q -f -e -E never -O "$0.out" -c "$ludwig_relay"
-ludwig_code=$?
-wait "$ludwig_tail"
-rm -f "$0.out"
+if mkfifo -m 600 "$0.out"; then
+  {
+    export LUDWIG_ARGS=$#
+    ludwig_n=0
+    for ludwig_arg; do
+      ludwig_n=$((ludwig_n + 1))
+      export "LUDWIG_ARG_$ludwig_n=$ludwig_arg"
+    done
+    {
+      if tail -c 65536 >|"$0.last.new"; then
+        mv -f "$0.last.new" "$0.last"
+      else
+        cat >/dev/null
+      fi
+    } <"$0.out" 3>&- &
+    ludwig_tail=$!
+    SHELL=/bin/sh "$ludwig_script" -q -f -e -E never -O "$0.out" -c "$ludwig_relay" 3>&-
+    ludwig_code=$?
+  } 3<>"$0.out"
+  [ -z "$ludwig_tail" ] || wait "$ludwig_tail"
+  rm -f "$0.out"
+fi
+if [ -z "$ludwig_code" ]; then
+  "$@"
+  ludwig_code=$?
+fi
 {
   echo "$ludwig_code"
   cat "$ludwig_group/memory.events"
@@ -291,8 +311,13 @@ mod tests {
     /// The same, with a terminal that works and this session in it, under the `script` on
     /// the PATH.
     fn session(trace: &Trace, session: &[&str]) -> ExitStatus {
+        under(trace, "script", session)
+    }
+
+    /// The same, under this program in the place of `script`.
+    fn under(trace: &Trace, script: &str, session: &[&str]) -> ExitStatus {
         let session = session.iter().map(OsString::from).collect();
-        let relayed = relayed(&trace.base, Path::new("script"), session);
+        let relayed = relayed(&trace.base, Path::new(script), session);
         let relayed: Vec<_> = relayed.iter().map(|arg| arg.to_str().unwrap()).collect();
         unit(trace, &relayed)
     }
@@ -445,6 +470,48 @@ mod tests {
 
         assert!(session(&trace, &["sh", "-c", "echo fine"]).success());
         assert_eq!(trace.outcome(None).unwrap(), Run::Stopped);
+    }
+
+    #[test]
+    fn a_script_that_ends_before_it_opens_the_fifo_is_a_failure_and_no_hang() {
+        let root = tempfile::tempdir().unwrap();
+        let trace = Trace::new(root.path().join("utsikt"));
+        // It takes no options, never opens its log, and ends with 1.
+        assert!(under(&trace, "false", &["echo", "never"]).success());
+        let run = trace.outcome(None).unwrap();
+        assert_eq!(why(run.clone()), Why::ExitCode(1));
+        assert_eq!(last(&run), Vec::<String>::new());
+        assert!(!trace.file(OUT).exists());
+        assert!(under(&trace, "/no/such/script", &["true"]).success());
+        assert_eq!(why(trace.outcome(None).unwrap()), Why::ExitCode(127));
+    }
+
+    #[test]
+    fn without_a_fifo_the_session_runs_and_keeps_no_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let trace = Trace::new(root.path().join("utsikt"));
+        // Where the fifo goes, a directory that can't be removed.
+        fs::create_dir(trace.file(OUT)).unwrap();
+        fs::write(trace.file(OUT).join("file"), "").unwrap();
+        let failing = ["sh", "-c", "echo 'the reason'; exit 5"];
+        assert!(session(&trace, &failing).success());
+        let run = trace.outcome(None).unwrap();
+        assert_eq!(why(run.clone()), Why::ExitCode(5));
+        assert_eq!(last(&run), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_tail_that_cannot_write_never_holds_the_session_up() {
+        let root = tempfile::tempdir().unwrap();
+        let trace = Trace::new(root.path().join("utsikt"));
+        fs::create_dir(trace.file(LAST_NEW)).unwrap();
+        // More than a pipe holds, which nothing would read.
+        let long = ["sh", "-c", "seq 1 200000; exit 3"];
+        assert!(session(&trace, &long).success());
+        let run = trace.outcome(None).unwrap();
+        assert_eq!(why(run.clone()), Why::ExitCode(3));
+        assert_eq!(last(&run), Vec::<String>::new());
+        assert!(!trace.file(OUT).exists());
     }
 
     #[test]
