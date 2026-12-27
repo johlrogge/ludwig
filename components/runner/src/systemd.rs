@@ -16,7 +16,7 @@ use secrets::Secrets;
 
 use crate::group::{groups, processes, usage};
 use crate::instance::check_socket_path;
-use crate::trace::{FailedUnit, RELAY, SESSION, Trace, UNIT, unless_missing};
+use crate::trace::{FailedUnit, Trace, UNIT, relayed, unless_missing};
 use crate::{Conversation, Found, Instance, Run, RunId, TOTAL_MEMORY, Units, UnitsError};
 
 /// How many seconds a session has to end when it is asked to, before it is killed. The
@@ -262,12 +262,10 @@ impl Units for SystemdUnits {
         let sandbox = self.sandboxes.prepare(repo, places, keys);
         let sandbox = sandbox.map_err(|e| UnitsError(e.to_string()))?;
         let claude = claude(conversation, kickoff, sandbox.told());
-        let mut session = ["/bin/sh", "-c", SESSION].map(OsString::from).to_vec();
-        session.push(self.instance.trace(&repo.name).into());
-        session.extend([script.into(), RELAY.into()]);
         let enter = [sandbox.devenv(), "shell".as_ref(), "--".as_ref()].map(OsStr::to_owned);
         let claude = claude.into_iter().map(OsString::from);
-        session.extend(sandbox.command(enter.into_iter().chain(claude)));
+        let inside = sandbox.command(enter.into_iter().chain(claude));
+        let session = relayed(&self.instance.trace(&repo.name), script, inside);
         let args = unit(&self.instance, dtach, repo, session);
         // Only a unit that failed is still there to reset, and if this didn't help, the
         // start below fails and says so.

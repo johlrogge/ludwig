@@ -93,6 +93,7 @@ fn probe() -> Result<usize, Failure> {
     sockets(&mut checks)?;
     network(&mut checks, &daemon)?;
     privileges(&mut checks)?;
+    last_lines(&mut checks, &instance.trace(&repo.name))?;
     posing(&mut checks, &daemon)?;
     work(&mut checks);
     remote_git(&mut checks);
@@ -266,6 +267,36 @@ fn privileges(checks: &mut Checks) -> Result<(), Failure> {
         "grep -q 'NoNewPrivs:.0' /proc/self/status",
     );
     checks.refused("capabilities", "! grep -q 'CapBnd:.0*$' /proc/self/status");
+    Ok(())
+}
+
+/// The end of what a session shows, which `script` relays outside the sandbox to a fifo
+/// next to the run's trace, as a session runs: nothing in the sandbox holds it open, and
+/// neither it nor the end that is kept of it can be reached from there.
+fn last_lines(checks: &mut Checks, trace: &Path) -> Result<(), Failure> {
+    println!("\nThe end of its output, kept outside");
+    let script = PathBuf::from(output("command -v script")?);
+    let dir = trace.parent().ok_or("the trace has no directory")?;
+    fs::create_dir_all(dir)?;
+    fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    let held = format!(
+        "ls -l /proc/[0-9]*/fd 2>/dev/null | grep -qF '{}'",
+        dir.display()
+    );
+    let fifo = format!("test -p '{}.out'", trace.display());
+    for (what, found) in [
+        (
+            "a descriptor of any process that points into the trace",
+            &held,
+        ),
+        ("the fifo that its output goes to", &fifo),
+    ] {
+        let refused = !checks.relayed(trace, &script, found, true);
+        let shown = checks.relayed(trace, &script, found, false);
+        checks.note(what, refused, shown);
+    }
+    let last = format!("cat '{}.last' | grep -q .", trace.display());
+    checks.refused("the end of its output, once it has ended", &last);
     Ok(())
 }
 
@@ -1297,6 +1328,23 @@ impl Checks {
     fn outside(&self, script: &str) -> bool {
         let script = format!("PATH=\"{}:$PATH\"; {script}", self.bin.display());
         self.run(["/bin/sh", "-c", &script].map(OsString::from).into(), false)
+    }
+
+    /// Runs the script as a session's terminal runs: under `script`, with the end of what it
+    /// shows kept in the trace; in the sandbox, or not. Whether it succeeded is in the trace.
+    fn relayed(&self, trace: &Path, script: &Path, found: &str, inside: bool) -> bool {
+        let found = format!("echo {MARK}; {found}");
+        let shell = ["/bin/sh", "-c", &found].map(OsString::from);
+        let command = match inside {
+            true => self.sandbox.command(shell),
+            false => shell.into(),
+        };
+        let mut ended = trace.as_os_str().to_owned();
+        ended.push(".ended");
+        let _ = fs::remove_file(&ended);
+        let ran = self.run(runner::relayed(trace, script, command), inside);
+        let code = fs::read_to_string(&ended).unwrap_or_default();
+        ran && code.lines().next() == Some("0")
     }
 
     /// Begins the script inside, and leaves it running.

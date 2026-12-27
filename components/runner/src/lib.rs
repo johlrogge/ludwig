@@ -26,6 +26,7 @@ pub use instance::Instance;
 pub use last::{LINES, Last, last_lines};
 pub use memory::MemoryUnits;
 pub use systemd::{Programs, SystemdUnits};
+pub use trace::relayed;
 
 /// What all sessions of one Ludwig may use together.
 pub const TOTAL_MEMORY: Bytes = Bytes::gb(20);

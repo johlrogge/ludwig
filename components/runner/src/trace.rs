@@ -1,7 +1,7 @@
 //! What a run leaves behind in files, so that Ludwig can tell how it ended, also after a
 //! restart of its own. They are next to the terminal's socket.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -25,7 +25,7 @@ trap 'if [ -e "$0.asked" ]; then exit 0; else exit 1; fi' TERM
 /// which `tail` keeps the end, and it records how that ended, with what the kernel says
 /// about memory: of this unit, and of the slice around it, before and after. Both records
 /// appear complete or not at all, the end of the output first.
-pub const SESSION: &str = r#"ludwig_group=/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)
+const SESSION: &str = r#"ludwig_group=/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)
 cat "${ludwig_group%/*}/memory.events.local" >|"$0.begun" 2>/dev/null
 ludwig_script=$1
 ludwig_relay=$2
@@ -58,7 +58,7 @@ rm -f "$0.out"
 /// What `script` runs, as a command for a shell: the arguments that [`SESSION`] gave it in
 /// the environment, as `script` takes no arguments for its command. They are never part of
 /// a script, and gone from the environment before they run.
-pub const RELAY: &str = r#"ludwig_i=1
+const RELAY: &str = r#"ludwig_i=1
 set --
 while [ "$ludwig_i" -le "$LUDWIG_ARGS" ]; do
   eval "set -- \"\$@\" \"\$LUDWIG_ARG_$ludwig_i\""
@@ -68,6 +68,17 @@ done
 unset LUDWIG_ARGS ludwig_i
 exec "$@"
 "#;
+
+/// What runs in a run's terminal: `command`, under the `script` at that path, recorded in
+/// the trace whose files begin with `base`.
+pub fn relayed(base: &Path, script: &Path, command: Vec<OsString>) -> Vec<OsString> {
+    let around = [OsStr::new("/bin/sh"), "-c".as_ref(), SESSION.as_ref()];
+    let around = around
+        .into_iter()
+        .chain([base.as_os_str(), script.as_os_str()]);
+    let around = around.chain([OsStr::new(RELAY)]).map(OsStr::to_owned);
+    around.chain(command).collect()
+}
 
 const STARTED: &str = ".started";
 const BEGUN: &str = ".begun";
@@ -280,9 +291,10 @@ mod tests {
     /// The same, with a terminal that works and this session in it, under the `script` on
     /// the PATH.
     fn session(trace: &Trace, session: &[&str]) -> ExitStatus {
-        let base = trace.base.to_str().unwrap();
-        let around = ["/bin/sh", "-c", SESSION, base, "script", RELAY];
-        unit(trace, &[&around[..], session].concat())
+        let session = session.iter().map(OsString::from).collect();
+        let relayed = relayed(&trace.base, Path::new("script"), session);
+        let relayed: Vec<_> = relayed.iter().map(|arg| arg.to_str().unwrap()).collect();
+        unit(trace, &relayed)
     }
 
     fn last(run: &Run) -> Vec<String> {
