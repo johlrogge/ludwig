@@ -387,7 +387,7 @@ fn a_restart_that_fails_is_told_as_such() {
 }
 
 #[test]
-fn a_restart_whose_session_fails_at_once_is_told_as_failed_with_its_last_lines() {
+fn a_restart_whose_session_fails_at_once_is_told_as_failed_and_its_lines_stay_on_the_deck() {
     let (utsikt, ping) = pinged();
     let at: DateTime<Utc> = "2026-12-22T14:40:00Z".parse().unwrap();
     let failed = runner::Run::Failed {
@@ -406,15 +406,16 @@ fn a_restart_whose_session_fails_at_once_is_told_as_failed_with_its_last_lines()
     utsikt.minutes(10);
     utsikt.check();
     assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
-    let why = "it was started again, and failed at once: it ended with exit code 1";
+    let why = "it was started again, and failed at once: it ended with exit code 1; its last \
+               lines are on its deck";
     let told = utsikt.told_coordinator();
     assert_eq!(
         told.last().unwrap(),
-        &format!(
-            "Ludwig couldn't restart the session of utsikt: {why}. Its last lines:\n\n    \
-             No conversation found to continue\n    <b>bold</b> [x](y)"
-        )
+        &format!("Ludwig couldn't restart the session of utsikt: {why}")
     );
+    for line in ["No conversation found", "<b>bold</b>"] {
+        assert!(!told.iter().any(|text| text.contains(line)), "{line}");
+    }
     assert!(
         !told
             .iter()
@@ -438,6 +439,24 @@ fn a_restart_whose_session_fails_at_once_is_told_as_failed_with_its_last_lines()
         bus::Ended::Failed(why.into()),
         "the lines are no fact"
     );
+}
+
+#[test]
+fn a_restart_whose_session_ends_at_once_is_no_restart() {
+    let (utsikt, _) = pinged();
+    utsikt
+        .units
+        .ends_at_once(&name("utsikt"), Some(runner::Run::Stopped));
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
+    let why = "it was started again, and ended at once";
+    assert_eq!(
+        utsikt.told_coordinator().last().unwrap(),
+        &format!("Ludwig couldn't restart the session of utsikt: {why}")
+    );
+    let shown = utsikt.not_responding().unwrap();
+    assert_eq!(shown.restart, RestartShown::Failed { why: why.into() });
 }
 
 #[test]
