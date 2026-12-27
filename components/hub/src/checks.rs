@@ -343,10 +343,36 @@ pub fn not_responding(repo: &RepoName, ping: MessageId, decided: &Decided) -> St
     )
 }
 
-/// What the coordinator is told when the restart was done, or not.
-pub fn restart_told(repo: &RepoName, outcome: &Result<(), String>) -> String {
+/// Why a restart failed, and what the session showed last if it was started and failed at
+/// once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestartFailed {
+    pub why: String,
+    pub last: Vec<String>,
+}
+
+impl From<String> for RestartFailed {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            last: Vec::new(),
+        }
+    }
+}
+
+/// What the coordinator is told when the restart was done, or not. The session's last lines
+/// are a block of code, never markup.
+pub fn restart_told(repo: &RepoName, outcome: &Result<(), RestartFailed>) -> String {
     match outcome {
         Ok(()) => format!("Ludwig restarted the session of {repo} with its conversation."),
-        Err(why) => format!("Ludwig couldn't restart the session of {repo}: {why}"),
+        Err(RestartFailed { why, last }) if last.is_empty() => {
+            format!("Ludwig couldn't restart the session of {repo}: {why}")
+        }
+        Err(RestartFailed { why, last }) => {
+            let lines: String = last.iter().map(|line| format!("\n    {line}")).collect();
+            format!(
+                "Ludwig couldn't restart the session of {repo}: {why}. Its last lines:\n{lines}"
+            )
+        }
     }
 }

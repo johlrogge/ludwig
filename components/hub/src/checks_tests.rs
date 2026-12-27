@@ -387,6 +387,60 @@ fn a_restart_that_fails_is_told_as_such() {
 }
 
 #[test]
+fn a_restart_whose_session_fails_at_once_is_told_as_failed_with_its_last_lines() {
+    let (utsikt, ping) = pinged();
+    let at: DateTime<Utc> = "2026-12-22T14:40:00Z".parse().unwrap();
+    let failed = runner::Run::Failed {
+        at: Some(at + TimeDelta::seconds(4)),
+        why: runner::Why::ExitCode(1),
+        begun: Some(runner::Begun {
+            conversation: Conversation::Latest,
+            at,
+        }),
+        last: runner::Last(vec![
+            "No conversation found to continue".into(),
+            "<b>bold</b> [x](y)".into(),
+        ]),
+    };
+    utsikt.units.ends_at_once(&name("utsikt"), Some(failed));
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.starts(), [Conversation::New, Conversation::Latest]);
+    let why = "it was started again, and failed at once: it ended with exit code 1";
+    let told = utsikt.told_coordinator();
+    assert_eq!(
+        told.last().unwrap(),
+        &format!(
+            "Ludwig couldn't restart the session of utsikt: {why}. Its last lines:\n\n    \
+             No conversation found to continue\n    <b>bold</b> [x](y)"
+        )
+    );
+    assert!(
+        !told
+            .iter()
+            .any(|text| text.contains("restarted the session"))
+    );
+    let shown = NotResponding {
+        since: "22 Dec 14:40".into(),
+        ping,
+        restart: RestartShown::Failed { why: why.into() },
+    };
+    assert_eq!(utsikt.not_responding(), Some(shown));
+    let restart = utsikt
+        .hub
+        .owner()
+        .bus
+        .last_restart(&name("utsikt"))
+        .cloned();
+    let ended = restart.unwrap().ended.unwrap().1;
+    assert_eq!(
+        ended,
+        bus::Ended::Failed(why.into()),
+        "the lines are no fact"
+    );
+}
+
+#[test]
 fn processes_left_behind_for_a_while_are_waited_for() {
     let (utsikt, _) = pinged();
     utsikt.units.lingers(&name("utsikt"), 5);

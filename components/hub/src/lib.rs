@@ -666,7 +666,7 @@ impl Hub {
             let outcome = self.restart(&repo, &run);
             let mut owner = self.writing();
             let now = (owner.now)();
-            let failed = outcome.clone().err();
+            let failed = outcome.as_ref().err().map(|failed| failed.why.clone());
             let facts = owner.bus.ludwig_restarted(repo.clone(), failed, now);
             owner.record(facts)?;
             let text = checks::restart_told(&repo, &outcome);
@@ -685,9 +685,49 @@ impl Hub {
     }
 
     /// Stop this run, as `ludwig stop` does, and once it has ended start the repo's session
-    /// again with its latest conversation.
+    /// again with its latest conversation, which it is only if that doesn't fail at once.
     /// One that was cut off goes on from where it was: a newer run is the one it started.
-    fn restart(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
+    fn restart(&self, repo: &RepoName, run: &RunId) -> Result<(), checks::RestartFailed> {
+        self.stop_and_start(repo, run)?;
+        self.goes_on(repo)
+    }
+
+    /// Whether the session that a restart started gets going: it fails, or ends, within
+    /// [`AT_ONCE`], or it runs then.
+    fn goes_on(&self, repo: &RepoName) -> Result<(), checks::RestartFailed> {
+        let at_once = AT_ONCE.to_std().expect("a minute is no negative time");
+        let mut waited = std::time::Duration::ZERO;
+        loop {
+            match self.run_of(repo) {
+                Ok(Run::Failed { why, last, .. }) => {
+                    return Err(checks::RestartFailed {
+                        why: format!("it was started again, and failed at once: {why}"),
+                        last: last.0,
+                    });
+                }
+                Ok(Run::Stopped) => return Ok(()),
+                _ if waited < at_once => {}
+                Ok(Run::Running { .. }) => return Ok(()),
+                Ok(Run::LeftBehind { processes }) => {
+                    let left = runner::count(&processes);
+                    return Err(format!(
+                        "it was started again, and ended at once, leaving {left} behind"
+                    )
+                    .into());
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "it was started again, but what became of it can't be told: {e}"
+                    )
+                    .into());
+                }
+            }
+            (self.0.pause)(RESTART_POLL);
+            waited += RESTART_POLL;
+        }
+    }
+
+    fn stop_and_start(&self, repo: &RepoName, run: &RunId) -> Result<(), String> {
         let said = |e: HubError| e.to_string();
         match self.run_of(repo).map_err(said)? {
             Run::Running { id, .. } if id == *run => {
@@ -1442,7 +1482,7 @@ impl Writing<'_> {
                         .bus
                         .ludwig_restarted(repo.clone(), Some(why.clone()), now);
                     self.record(facts)?;
-                    self.tell_coordinator(checks::restart_told(&repo, &Err(why)))?;
+                    self.tell_coordinator(checks::restart_told(&repo, &Err(why.into())))?;
                 }
             }
         }
