@@ -852,6 +852,8 @@ fn a_block_ends_with_the_run_of_the_session_that_said_it() {
     let failed = Run::Failed {
         at: None,
         why: Why::Lost,
+        begun: None,
+        last: runner::Last::default(),
     };
     overview.units.becomes(&ludwig, failed);
     overview.tick(1);

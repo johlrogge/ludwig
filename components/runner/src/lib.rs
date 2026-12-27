@@ -6,6 +6,7 @@
 
 mod group;
 mod instance;
+mod last;
 mod memory;
 mod systemd;
 mod trace;
@@ -22,6 +23,7 @@ use repos::{Bytes, Repo};
 use serde::{Deserialize, Serialize};
 
 pub use instance::Instance;
+pub use last::{LINES, Last, last_lines};
 pub use memory::MemoryUnits;
 pub use systemd::{Programs, SystemdUnits};
 
@@ -53,7 +55,19 @@ pub enum Run {
         /// `None` if nobody knows.
         at: Option<DateTime<Utc>>,
         why: Why,
+        /// How it began; `None` if that isn't known.
+        begun: Option<Begun>,
+        /// What its terminal showed last.
+        last: Last,
     },
+}
+
+/// How a run began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Begun {
+    pub conversation: Conversation,
+    /// When its unit started.
+    pub at: DateTime<Utc>,
 }
 
 /// Tells a run from every other, also of the same repo.
@@ -431,6 +445,8 @@ mod tests {
         let failed = Run::Failed {
             at: Some(now()),
             why: Why::ExitCode(7),
+            begun: None,
+            last: Last(vec!["No conversation found".into()]),
         };
         units.becomes(&repo, failed.clone());
         let nothing_runs = RunnerError::NothingRuns(repo.clone());

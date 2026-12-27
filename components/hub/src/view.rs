@@ -184,7 +184,7 @@ where
         Run::LeftBehind { processes } => RunView::LeftBehind {
             processes: *processes,
         },
-        Run::Failed { at, why } => RunView::Failed {
+        Run::Failed { at, why, .. } => RunView::Failed {
             at: at.map(|at| show_time(at, zone)),
             why: why.to_string(),
         },

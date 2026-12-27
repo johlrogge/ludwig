@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
 
-use crate::{Memory, Run, Why};
+use crate::{Begun, Conversation, Memory, Run, Why, last_lines};
 
 /// The unit's own process, which runs dtach. `$0` is where the files are. dtach ends with 1
 /// whatever happened, so this ends well only if the run's end was recorded or asked for.
@@ -20,13 +20,30 @@ trap 'if [ -e "$0.asked" ]; then exit 0; else exit 1; fi' TERM
 "#;
 
 /// Runs in the terminal, around the sandbox: what it writes is out of the session's reach,
-/// and so are the control groups that it reads. It runs its arguments and records
-/// how that ended, with what the kernel says about memory: of this unit, and of the slice
-/// around it, before and after. The record appears complete or not at all.
+/// and so are the control groups that it reads. Its arguments are `script` and [`RELAY`],
+/// then what to run. That runs under `script`, which relays what it shows to a fifo, of
+/// which `tail` keeps the end, and it records how that ended, with what the kernel says
+/// about memory: of this unit, and of the slice around it, before and after. Both records
+/// appear complete or not at all, the end of the output first.
 pub const SESSION: &str = r#"ludwig_group=/sys/fs/cgroup$(cut -d: -f3- /proc/self/cgroup)
 cat "${ludwig_group%/*}/memory.events.local" >|"$0.begun" 2>/dev/null
-"$@"
+ludwig_script=$1
+ludwig_relay=$2
+shift 2
+export LUDWIG_ARGS=$#
+ludwig_n=0
+for ludwig_arg; do
+  ludwig_n=$((ludwig_n + 1))
+  export "LUDWIG_ARG_$ludwig_n=$ludwig_arg"
+done
+rm -f "$0.out"
+mkfifo -m 600 "$0.out"
+{ tail -c 65536 <"$0.out" >|"$0.last.new" && mv -f "$0.last.new" "$0.last"; } &
+ludwig_tail=$!
+SHELL=/bin/sh "$ludwig_script" -q -f -e -E never -O "$0.out" -c "$ludwig_relay"
 ludwig_code=$?
+wait "$ludwig_tail"
+rm -f "$0.out"
 {
   echo "$ludwig_code"
   cat "$ludwig_group/memory.events"
@@ -38,12 +55,33 @@ ludwig_code=$?
 } >|"$0.ended.new" 2>/dev/null && mv -f "$0.ended.new" "$0.ended"
 "#;
 
+/// What `script` runs, as a command for a shell: the arguments that [`SESSION`] gave it in
+/// the environment, as `script` takes no arguments for its command. They are never part of
+/// a script, and gone from the environment before they run.
+pub const RELAY: &str = r#"ludwig_i=1
+set --
+while [ "$ludwig_i" -le "$LUDWIG_ARGS" ]; do
+  eval "set -- \"\$@\" \"\$LUDWIG_ARG_$ludwig_i\""
+  unset "LUDWIG_ARG_$ludwig_i"
+  ludwig_i=$((ludwig_i + 1))
+done
+unset LUDWIG_ARGS ludwig_i
+exec "$@"
+"#;
+
 const STARTED: &str = ".started";
 const BEGUN: &str = ".begun";
 const ENDED: &str = ".ended";
 const ENDED_NEW: &str = ".ended.new";
 /// Ludwig writes it before it asks systemd to stop the run.
 const ASKED: &str = ".asked";
+/// Ludwig writes how the run begins, before it is started.
+const CONVERSATION: &str = ".conversation";
+/// The fifo that `script` writes to, while the run goes on.
+const OUT: &str = ".out";
+/// The end of what the run showed in its terminal, once that has ended.
+const LAST: &str = ".last";
+const LAST_NEW: &str = ".last.new";
 
 /// What a program ends with that was killed, by SIGKILL.
 const KILLED: u8 = 128 + 9;
@@ -64,10 +102,23 @@ impl Trace {
     }
 
     pub fn clear(&self) -> io::Result<()> {
-        for ending in [STARTED, BEGUN, ENDED, ENDED_NEW, ASKED] {
+        let endings = [STARTED, BEGUN, ENDED, ENDED_NEW, ASKED];
+        let endings = endings
+            .into_iter()
+            .chain([CONVERSATION, OUT, LAST, LAST_NEW]);
+        for ending in endings {
             unless_missing(fs::remove_file(self.file(ending)))?;
         }
         Ok(())
+    }
+
+    /// Note how the run that is about to start begins.
+    pub fn begin(&self, conversation: Conversation) -> io::Result<()> {
+        let word = match conversation {
+            Conversation::New => "new",
+            Conversation::Latest => "latest",
+        };
+        fs::write(self.file(CONVERSATION), word)
     }
 
     pub fn ask(&self) -> io::Result<()> {
@@ -90,14 +141,11 @@ impl Trace {
             let at = fs::metadata(&file).and_then(|m| m.modified()).ok();
             let at = at.map(DateTime::<Utc>::from).or(failed_at);
             let ending = text.ok().and_then(|text| ending(&text));
-            return Ok(match ending {
-                Some(None) => Run::Stopped,
-                Some(Some(why)) => Run::Failed { at, why },
-                None => Run::Failed {
-                    at,
-                    why: Why::Unreadable,
-                },
-            });
+            return match ending {
+                Some(None) => Ok(Run::Stopped),
+                Some(Some(why)) => self.failed(at, why),
+                None => self.failed(at, Why::Unreadable),
+            };
         }
         if unit.is_none() && !self.file(STARTED).try_exists()? {
             return Ok(Run::Stopped);
@@ -108,7 +156,38 @@ impl Trace {
             _ if !begun => Why::NeverBegan,
             _ => Why::Lost,
         };
-        Ok(Run::Failed { at: failed_at, why })
+        self.failed(failed_at, why)
+    }
+
+    /// A run that failed, with how it began and what its terminal showed last.
+    fn failed(&self, at: Option<DateTime<Utc>>, why: Why) -> io::Result<Run> {
+        let last = unless_missing(fs::read(self.file(LAST)))?;
+        Ok(Run::Failed {
+            at,
+            why,
+            begun: self.begun()?,
+            last: last.map(|bytes| last_lines(&bytes)).unwrap_or_default(),
+        })
+    }
+
+    /// How the run began, as Ludwig noted it, from when its unit started.
+    fn begun(&self) -> io::Result<Option<Begun>> {
+        let Some(word) = unless_missing(fs::read(self.file(CONVERSATION)))? else {
+            return Ok(None);
+        };
+        let conversation = match &word[..] {
+            b"new" => Conversation::New,
+            b"latest" => Conversation::Latest,
+            _ => return Ok(None),
+        };
+        let started = [STARTED, CONVERSATION].into_iter().find_map(|ending| {
+            let modified = fs::metadata(self.file(ending)).and_then(|m| m.modified());
+            modified.ok()
+        });
+        Ok(started.map(|at| Begun {
+            conversation,
+            at: at.into(),
+        }))
     }
 }
 
@@ -172,7 +251,8 @@ pub fn with_ending(path: &Path, ending: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::{Command, ExitStatus};
+    use crate::Last;
+    use std::process::{Command, ExitStatus, Stdio};
 
     fn at() -> DateTime<Utc> {
         DateTime::from_timestamp(5, 0).unwrap()
@@ -193,16 +273,23 @@ mod tests {
     fn unit(trace: &Trace, terminal: &[&str]) -> ExitStatus {
         let mut unit = Command::new("/bin/sh");
         unit.args(["-c", UNIT]).arg(&trace.base).args(terminal);
+        unit.stdin(Stdio::null()).stdout(Stdio::null());
         unit.status().unwrap()
     }
 
-    /// The same, with a terminal that works and this session in it.
+    /// The same, with a terminal that works and this session in it, under the `script` on
+    /// the PATH.
     fn session(trace: &Trace, session: &[&str]) -> ExitStatus {
         let base = trace.base.to_str().unwrap();
-        unit(
-            trace,
-            &[&["/bin/sh", "-c", SESSION, base], session].concat(),
-        )
+        let around = ["/bin/sh", "-c", SESSION, base, "script", RELAY];
+        unit(trace, &[&around[..], session].concat())
+    }
+
+    fn last(run: &Run) -> Vec<String> {
+        match run {
+            Run::Failed { last, .. } => last.0.clone(),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
@@ -230,12 +317,21 @@ mod tests {
     fn a_session_that_is_killed_in_the_middle_is_lost() {
         let root = tempfile::tempdir().unwrap();
         let trace = Trace::new(root.path().join("a b"));
-        let status = session(&trace, &["sh", "-c", "kill -9 $PPID"]);
+        // Its parent is `script`, whose parent records how the session ended.
+        let killed = "kill -9 \"$(cut -d' ' -f4 /proc/$PPID/stat)\"";
+        let status = session(&trace, &["sh", "-c", killed]);
         assert_eq!(status.code(), Some(1), "systemd keeps the unit as failed");
         for unit in [failed("exit-code"), None] {
             let at = unit.as_ref().map(|_| at());
             let why = Why::Lost;
-            assert_eq!(trace.outcome(unit).unwrap(), Run::Failed { at, why });
+            let (begun, last) = (None, Last::default());
+            let lost = Run::Failed {
+                at,
+                why,
+                begun,
+                last,
+            };
+            assert_eq!(trace.outcome(unit).unwrap(), lost);
         }
         // Half a record, from a kill while it was written.
         fs::write(trace.file(ENDED_NEW), "7\nlow").unwrap();
@@ -253,7 +349,9 @@ mod tests {
             run,
             Run::Failed {
                 at: Some(at()),
-                why
+                why,
+                begun: None,
+                last: Last::default(),
             }
         );
     }
@@ -315,5 +413,82 @@ mod tests {
         let trace = Trace::new(root.path().join("utsikt"));
         let killed = trace.outcome(failed("oom-kill")).unwrap();
         assert_eq!(why(killed), Why::OutOfMemory(Memory::Unsure));
+    }
+
+    #[test]
+    fn a_failed_run_keeps_the_last_lines_of_its_terminal() {
+        let root = tempfile::tempdir().unwrap();
+        let trace = Trace::new(root.path().join("it's $HOME"));
+        let failing = ["sh", "-c", "printf 'No conversation found\\n'; exit 1"];
+        assert!(session(&trace, &failing).success());
+        let run = trace.outcome(None).unwrap();
+        assert_eq!(why(run.clone()), Why::ExitCode(1));
+        assert_eq!(last(&run), ["No conversation found"]);
+        assert!(!trace.file(OUT).exists(), "no fifo is left");
+        assert!(!trace.file(LAST_NEW).exists());
+
+        let silent = ["sh", "-c", "exit 1"];
+        assert!(session(&trace, &silent).success());
+        assert_eq!(last(&trace.outcome(None).unwrap()), Vec::<String>::new());
+
+        assert!(session(&trace, &["sh", "-c", "echo fine"]).success());
+        assert_eq!(trace.outcome(None).unwrap(), Run::Stopped);
+    }
+
+    #[test]
+    fn only_the_end_of_a_long_output_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let trace = Trace::new(root.path().join("utsikt"));
+        let long = ["sh", "-c", "seq 1 200000; echo end; exit 3"];
+        assert!(session(&trace, &long).success());
+        assert_eq!(fs::metadata(trace.file(LAST)).unwrap().len(), 65536);
+        let lines = last(&trace.outcome(None).unwrap());
+        let mut expected: Vec<_> = (199_982..=200_000).map(|n| n.to_string()).collect();
+        expected.push("end".into());
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn what_runs_under_script_gets_its_arguments_as_they_are_and_nothing_else() {
+        let root = tempfile::tempdir().unwrap();
+        let trace = Trace::new(root.path().join("utsikt"));
+        let odd = ["$(echo no)", "`echo no`", "'q' \"d\" \\", "a  b", "%s"];
+        // Each argument on a line, then how many of the trace's files it has open, and how
+        // many of the variables that brought the arguments it still has.
+        let shown = r#"printf '<%s>\n' "$@"
+ls -l /proc/$$/fd | grep -c utsikt
+env | grep -c LUDWIG_ARG
+exit 9"#;
+        let run = [&["sh", "-c", shown, "sh"][..], &odd[..]].concat();
+        assert!(session(&trace, &run).success());
+        let run = trace.outcome(None).unwrap();
+        assert_eq!(why(run.clone()), Why::ExitCode(9));
+        let mut expected: Vec<_> = odd.iter().map(|arg| format!("<{arg}>")).collect();
+        expected.extend(["0".to_owned(), "0".to_owned()]);
+        assert_eq!(last(&run), expected);
+    }
+
+    #[test]
+    fn a_failed_run_says_how_it_began() {
+        let root = tempfile::tempdir().unwrap();
+        let trace = Trace::new(root.path().join("utsikt"));
+        for conversation in [Conversation::New, Conversation::Latest] {
+            trace.clear().unwrap();
+            trace.begin(conversation).unwrap();
+            assert!(session(&trace, &["false"]).success());
+            let Run::Failed { begun, at, .. } = trace.outcome(None).unwrap() else {
+                panic!("it failed");
+            };
+            let begun = begun.unwrap();
+            assert_eq!(begun.conversation, conversation);
+            assert!(begun.at <= at.unwrap());
+        }
+        trace.clear().unwrap();
+        assert!(!trace.file(CONVERSATION).exists() && !trace.file(LAST).exists());
+        assert!(session(&trace, &["false"]).success());
+        assert!(matches!(
+            trace.outcome(None).unwrap(),
+            Run::Failed { begun: None, .. }
+        ));
     }
 }

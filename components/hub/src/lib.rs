@@ -2319,6 +2319,8 @@ mod tests {
         let failed = Run::Failed {
             at: Some("2026-12-21T11:10:00Z".parse().unwrap()),
             why: Why::OutOfMemory(Memory::Own),
+            begun: None,
+            last: runner::Last::default(),
         };
         units.becomes(&mdma, failed);
         units.becomes(&kiosk, Run::LeftBehind { processes: 2 });
