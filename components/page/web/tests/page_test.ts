@@ -1129,7 +1129,13 @@ Deno.test("the buttons follow the state, and each refers to its repo's name", ()
 });
 
 Deno.test("a failure whose time nobody knows is shown without one", () => {
-  const run = { state: "failed", at: null, why: "it broke" } as const;
+  const run = {
+    state: "failed",
+    at: null,
+    why: "it broke",
+    last: [],
+    continueFailed: false,
+  } as const;
   const { root } = open(arrived(withRuns({ utsikt: run })));
   assert.match(section(root, "repos").text, /Failed: it broke/);
 });
