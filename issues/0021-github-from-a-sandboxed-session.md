@@ -13,3 +13,5 @@ Joakim decided on 2026-12-22 that issues for our own work live in each repo's `i
 Done when a sandboxed session can read CI and others' issues for its own repo, and nothing more: a token per repo, narrow and visible to Joakim, kept in that repo's home and never in his. Pushing stays his. Decide with him: a read-only fine-grained token per repo, or reading only public data without a login.
 
 2026-12-26: Joakim chose a read-only fine-grained token per repo, in Secrets Manager (question 1162). The recipe is in `templates/README.md` and the guide. What is left: MDMA's token and its four entries, by Joakim, and MDMA reading its CI with them.
+
+2026-12-28: presemble#1 (move off metadev) waits on this too (question 1521): presemble's token, in its own BWS project, and its `gh-issues` / `gh-issue` entries, by Joakim. Done for presemble when it reads its issues with them.
