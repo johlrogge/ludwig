@@ -6,7 +6,7 @@ Interviewed: mikado-test (331), hicli (332), moniker (333). MDMA is cutting over
 
 ## What every repo gets
 
-- **Tools from its own `devenv.nix`**: git, gitflow, just, `claude-code`, `ludwig`, and the binaries the project really runs. No metadev import, no `METADEV_PROJECT`, no ctx input.
+- **Tools from its own `devenv.nix`**: git, gitflow, just, `claude-code`, and the binaries the project really runs. No metadev import, no `METADEV_PROJECT`, no ctx input. `ludwig` needs no line: the sandbox puts Ludwig's build on the session's `PATH`.
 - **No MCP servers.** Everything they did is a shell command; in a Ludwig sandbox the limits are the sandbox, the repo's denies and Joakim's yes, so "prefer MCP over Bash" goes, and so does "report gaps to metadev".
 - **A plain, committed `.claude/settings.json`**: an allow-list of the project's own recipes and read-only git, a deny for `git push`. No `settings.local.json` from metadev, no PreToolUse "delegate to code-minion" hook, no allow for `git push` (hicli has one today).
 - **Agents as plain files**: Ludwig's architect, minion, product-owner and reviewer, never edited in the repo; domain agents and skills as the repo's own files. Minions commit their own work: the commit agent goes (two of three repos wrote commits around it anyway). release-manager becomes `RELEASING.md` plus a prompt.
