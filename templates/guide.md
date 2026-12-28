@@ -41,7 +41,14 @@ A message that begins with "Task from Ludwig's coordinator" is approved work: do
 
 Issues are files in `issues/`; the format is in `issues/README.md`. An issue lists what it waits for in `needs`: `12` in this repo, `repo#N` in another. When you find a prerequisite, file it as an issue of its own in the repo that owns it (in another repo: ask it with `ludwig ask --to <repo>` to file it, and use the number it answers with), add it to `needs`, and work on it first. Ludwig shows an issue as ready once all it needs is done.
 
-The page reads the issues of your repo's main checkout, on develop. When you start an issue, set its `status: doing` on develop, and say it with `ludwig doing --issue N`. The merge that finishes an issue sets its `status: done` in the same branch, so that develop has it done the moment the work lands. An issue that develop has as doing while no session or subagent names it shows as stale.
+The page reads the issues of your repo's main checkout, on develop, and the operator steers by it: keep it true at every moment, not at the end of a task. Commit each change below to develop at once, in the main checkout, never only on a feature branch.
+
+- Starting an issue: set its `status: doing`, and say it with `ludwig doing --issue N`. Every issue you or a subagent works on is doing; one you don't work on now isn't.
+- Finding that an issue waits on another: add that one to its `needs` at once (file it first if it doesn't exist), and if you go to work on the other, it becomes doing and the waiting one goes back to `open`. Ludwig then shows the waiting one as blocked, and on what.
+- Stopping without finishing, for a pause, a switch or a question: set it back to `open`, with a line in the issue saying where it stands.
+- Finishing: the merge that finishes an issue sets its `status: done` in the same branch, so that develop has it done the moment the work lands.
+
+An issue that develop has as doing while no session or subagent names it shows as stale. Check `ludwig issues` against what you actually do whenever you start, switch or stop. (The operator, message 1511.)
 
 A backlog is anxiety, not value: keep it short. Sweep your open issues now and then, between tasks, and close those that are fixed, no longer matter, or that nobody has touched for a long time and you can't argue for: if it matters, it comes back. Close one with `status: dropped` and a line `why: <one line>` in its front matter. One that conflicts with where the operator now takes the repo, ask him before closing it. Say what a sweep closed with `ludwig say`.
 
