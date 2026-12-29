@@ -7,7 +7,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-use crate::{BlockNews, Options, Part, PartAnswer, PartNo, RepoName, SendKey, WaitsOn};
+use crate::{BlockNews, CheckStep, Options, Part, PartAnswer, PartNo, RepoName, SendKey, WaitsOn};
 
 /// One line of the log.
 pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
@@ -174,6 +174,8 @@ pub enum Value {
     /// From Ludwig itself: it told the coordinator this news of the block of the repo that
     /// the fact is about, which it tells once per block.
     BlockTold { news: BlockNews },
+    /// From Ludwig itself: a step of its check `ping` of the repo that the fact is about.
+    Check { ping: MessageId, step: CheckStep },
 }
 
 /// How a run that Ludwig began ended. Never its output, which stays in memory.

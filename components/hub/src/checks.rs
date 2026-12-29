@@ -1,9 +1,11 @@
 //! Whether the sessions that Ludwig started still hear it. One that works without a hook
 //! for long, or leaves a message to its repo untaken, gets a message from Ludwig itself that
 //! wants a reply; one that doesn't take that in time is not responding, and is restarted
-//! with its conversation, at most once an hour. Never a fact: the messages are, and so are
-//! the restarts and the news of a block told to the coordinator, which the bus folds; the
-//! rest begins again when the daemon restarts.
+//! with its conversation, at most once an hour. The reply word is held against the repo's
+//! deck, and one that doesn't fit is asked again, then told to the coordinator. Never a
+//! fact: the messages are, and so are the restarts, the steps with a check's reply and the
+//! news of a block told to the coordinator, which the bus folds; the rest begins again when
+//! the daemon restarts.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -11,6 +13,7 @@ use std::fmt::Display;
 use bus::view::show_time;
 use bus::{Awaiting, BlockNews, Ended, MessageId, RepoName};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use issue::IssueNumber;
 use runner::RunId;
 use serde::Serialize;
 
@@ -362,6 +365,156 @@ pub fn block_told(repo: &RepoName, block: &bus::Block, news: BlockNews) -> Strin
         ),
     };
     format!("{repo} is blocked{about}: {} ({news})", block.reason)
+}
+
+/// What of a repo's deck its reply to a check is held against.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stands {
+    /// Its issues that are doing: named with `ludwig doing --issue`, or marked doing.
+    pub doing: Vec<IssueNumber>,
+    /// Whether a block of it stands.
+    pub blocked: bool, // newtype: whether, as the deck has it
+    /// The messages to it that wait for it: [`bus::Bus::owed_by`].
+    pub owes: Vec<MessageId>,
+}
+
+/// How a reply to a check doesn't fit the deck.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Misfit {
+    /// It is none of the words; as given, trimmed, cut to [`SHOWN_WORD`] characters.
+    Unknown(String), // newtype: the repo's own text, as it gave it
+    /// Working, while no issue is doing.
+    NotDoing,
+    /// Blocked, while no block stands.
+    NotBlocked,
+    /// Idle, while this stands.
+    NotIdle(Stands),
+}
+
+/// How much of a reply that is none of the words is shown.
+const SHOWN_WORD: usize = 80;
+
+/// How the reply word fits the deck: trimmed, in any case. `working` fits an issue that is
+/// doing, `blocked` a block that stands, and `idle` neither, with nothing that waits for it.
+// newtype: the repo's own text, as it gave it
+pub fn misfit(reply: &str, stands: &Stands) -> Option<Misfit> {
+    let reply = reply.trim();
+    match reply.to_lowercase().as_str() {
+        "working" => stands.doing.is_empty().then_some(Misfit::NotDoing),
+        "blocked" => (!stands.blocked).then_some(Misfit::NotBlocked),
+        "idle" => (*stands != Stands::default()).then(|| Misfit::NotIdle(stands.clone())),
+        _ => Some(Misfit::Unknown(reply.chars().take(SHOWN_WORD).collect())),
+    }
+}
+
+/// What Ludwig does with a check that the repo replied to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyStep {
+    /// It fits, or was made to: nobody hears of it.
+    Settle,
+    /// Ask the repo itself, once.
+    FollowUp(Misfit),
+    /// It didn't make it true when asked: tell the coordinator, once.
+    Tell(Misfit),
+}
+
+/// What to do with a check, from the latest reply of the repo, to the follow-up or else to
+/// the check, held against what stands now: nothing until it replied, and while a follow-up
+/// waits for its reply, for [`ANSWER`].
+pub fn reply_step(ping: &bus::Ping, stands: &Stands, now: DateTime<Utc>) -> Option<ReplyStep> {
+    let follow_up = ping.follow_up.as_ref();
+    let reply = follow_up
+        .and_then(|follow_up| follow_up.reply)
+        .or(ping.reply)?;
+    let Some(misfit) = misfit(reply, stands) else {
+        return Some(ReplyStep::Settle);
+    };
+    let late = follow_up.map(|follow_up| follow_up.reply.is_some() || now - follow_up.at >= ANSWER);
+    match late {
+        None => Some(ReplyStep::FollowUp(misfit)),
+        Some(true) => Some(ReplyStep::Tell(misfit)),
+        Some(false) => None,
+    }
+}
+
+impl Stands {
+    /// What of it keeps the repo from being idle, in these words.
+    fn busy(
+        &self,
+        blocked: &str, // newtype: words of a message
+        doing: impl Fn(String) -> String,
+        owes: impl Fn(String) -> String,
+    ) -> Vec<String> {
+        let blocked = self.blocked.then(|| blocked.to_owned());
+        let doing = (!self.doing.is_empty()).then(|| doing(joined(&self.doing)));
+        let owes = (!self.owes.is_empty()).then(|| owes(joined(&self.owes)));
+        [blocked, doing, owes].into_iter().flatten().collect()
+    }
+}
+
+// newtype: words of a message
+fn joined<T: Display>(items: &[T]) -> String {
+    let items: Vec<_> = items.iter().map(ToString::to_string).collect();
+    items.join(", ")
+}
+
+/// What Ludwig asks the repo, in its message `id`, when its reply to the check `ping`
+/// doesn't fit.
+// newtype: the text of a message, as for the other tellings here
+pub fn follow_up(ping: MessageId, misfit: &Misfit, id: MessageId) -> String {
+    let what = match misfit {
+        Misfit::Unknown(word) => format!(
+            "Ludwig doesn't know `{word}`: the reply is one word, working, blocked or idle."
+        ),
+        Misfit::NotDoing => "You said working, but no issue of yours is doing: set the one you \
+             work on to `status: doing` and run `ludwig doing --issue <N>`."
+            .to_owned(),
+        Misfit::NotBlocked => "You said blocked, but no block of yours stands: run `ludwig \
+             blocked --on operator \"<why>\"` or `ludwig blocked --on <repo> \"<why>\"`, or \
+             without `--on` if you wait on something else."
+            .to_owned(),
+        Misfit::NotIdle(stands) => {
+            let busy = stands.busy(
+                "a block of yours stands: run `ludwig unblocked` if you go on",
+                |doing| {
+                    format!("{doing} still doing: set it to `status: open` if you don't work on it")
+                },
+                |owes| {
+                    format!(
+                        "messages {owes} wait for you: take them with `ludwig inbox`, and reply"
+                    )
+                },
+            );
+            format!("You said idle, but {}.", busy.join("; "))
+        }
+    };
+    format!(
+        "Ludwig read your reply to {ping}. {what} Then reply with one word, what your repo does: \
+         `ludwig reply {id} working`, `ludwig reply {id} blocked` or `ludwig reply {id} idle`."
+    )
+}
+
+/// What the coordinator is told when the repo didn't make its reply to the check `ping`
+/// true when asked again.
+// newtype: the text of a message, as for the other tellings here
+pub fn misfit_told(repo: &RepoName, ping: MessageId, misfit: &Misfit) -> String {
+    let what = match misfit {
+        Misfit::Unknown(word) => format!("`{word}` is none of working, blocked or idle"),
+        Misfit::NotDoing => "it says working, but no issue of it is doing".to_owned(),
+        Misfit::NotBlocked => "it says blocked, but no block of it stands".to_owned(),
+        Misfit::NotIdle(stands) => {
+            let busy = stands.busy(
+                "a block stands",
+                |doing| format!("{doing} doing"),
+                |owes| format!("messages {owes} wait for it"),
+            );
+            format!("it says idle, but {}", busy.join("; "))
+        }
+    };
+    format!(
+        "{repo} replied to Ludwig's check {ping}, but {what}; it didn't make that true when \
+         Ludwig asked it again."
+    )
 }
 
 /// What the coordinator is told when a repo is not responding.

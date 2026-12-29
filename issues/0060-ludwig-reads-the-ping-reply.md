@@ -1,5 +1,5 @@
 ---
-status: open
+status: done
 needs: [59]
 roadmap: reliable
 ---
@@ -15,7 +15,6 @@ Design:
 - When it doesn't fit, or the word is unknown, Ludwig first asks the repo itself, once: a follow-up message from Ludwig that wants a reply, saying exactly what doesn't fit and which command makes it true, such as "You said working, but no issue of yours is doing: run `ludwig doing --issue <N>`".
 - Only if the follow-up has no reply within `ANSWER` and the deck still doesn't fit, or its reply doesn't fit either, the coordinator gets one message saying what doesn't fit. If the repo makes it true, nobody hears of it.
 - Each step happens once per check: that a message was a check, its follow-up, and that it was settled or told are facts, so a daemon that starts again doesn't repeat them. Checks from before this have no such fact and are not read.
-- The coordinator's own checks are not followed up, as with its blocks.
 - `templates/guide.md` and `docs/overview.md` say so.
 
 Done when a fitting reply sends nothing, a mismatching one sends one follow-up and then, unfixed after `ANSWER`, one coordinator message (none if fixed), an unknown word gets a follow-up, and a restart repeats nothing; with tests.

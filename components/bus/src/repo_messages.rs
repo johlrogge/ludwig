@@ -245,6 +245,16 @@ impl Bus {
         untaken.map(|message| message.at).min()
     }
 
+    /// The messages to the repo that wait for it, oldest first: untaken, or taken and owing
+    /// a reply. Ludwig's own checks aside, which are no work.
+    pub fn owed_by(&self, repo: &RepoName) -> Vec<MessageId> {
+        let owed = self.repo_messages.iter().filter(|(_, message)| {
+            let waits = !message.is_taken() || message.awaits_repo();
+            message.to == *repo && message.from != Author::Ludwig && waits
+        });
+        owed.map(|(id, _)| *id).collect()
+    }
+
     /// The facts that record that a session has got a message to its repo.
     pub fn take(
         &self,

@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex};
 use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{
-    Answer, Ask, Bus, Door, Fact, Filled, Incoming, MessageId, Once, PartNo, Refusal, RepoName,
-    SendKey, Sender, SessionId, Speaker, WaitsOn,
+    Answer, Ask, Bus, CheckStep, Door, Fact, Filled, Incoming, MessageId, Once, PartNo, Refusal,
+    RepoName, SendKey, Sender, SessionId, Speaker, WaitsOn,
 };
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use devices::{
@@ -50,7 +50,7 @@ use tokio::sync::{Notify, watch};
 
 use calls::Calls;
 pub use checks::{ANSWER, NotResponding, RESTARTS, RestartShown, SILENT, UNTAKEN};
-use checks::{Checks, Decided, Joined, Seen, Step};
+use checks::{Checks, Decided, Joined, ReplyStep, Seen, Step};
 pub use decks::{
     Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage, Waits,
 };
@@ -1434,7 +1434,10 @@ impl Writing<'_> {
             match step {
                 None => {}
                 Some(Step::Ping) => {
-                    let (id, facts) = self.bus.ludwig_writes_to(repo.clone(), checks::ping, now)?;
+                    let (id, mut facts) =
+                        self.bus.ludwig_writes_to(repo.clone(), checks::ping, now)?;
+                    let sent = CheckStep::Sent;
+                    facts.push(self.bus.ludwig_checks(repo.clone(), id, sent, now));
                     self.record(facts)?;
                     self.checks.pinged(&repo, run, id, now);
                 }
@@ -1452,6 +1455,7 @@ impl Writing<'_> {
             }
         }
         self.tell_still_blocked(now)?;
+        self.read_replies(now)?;
         self.publish();
         Ok(restarts)
     }
@@ -1525,6 +1529,45 @@ impl Writing<'_> {
                 .bus
                 .ludwig_writes_to(coordinator.clone(), |_| text, now)?;
             facts.push(self.bus.ludwig_told_block(repo, news, now));
+            self.record(facts)?;
+        }
+        Ok(())
+    }
+
+    /// Hold each reply to a check against the repo's deck, as [`checks::reply_step`] decides:
+    /// settle one that fits, ask the repo again once when it doesn't, and tell the
+    /// coordinator once if it still doesn't. Each step is stored with its message, so a
+    /// failed one is tried again at the next check and none is made twice.
+    fn read_replies(&mut self, now: DateTime<Utc>) -> Result<(), HubError> {
+        let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
+        let sources = self.sources();
+        let steps = sources.bus.open_pings().filter_map(|ping| {
+            let stands = sources.stands_of(ping.repo);
+            let step = checks::reply_step(&ping, &stands, now)?;
+            Some((ping.repo.clone(), ping.id, step))
+        });
+        let steps: Vec<_> = steps.collect();
+        for (repo, ping, step) in steps {
+            let facts = match step {
+                ReplyStep::Settle => {
+                    vec![self.bus.ludwig_checks(repo, ping, CheckStep::Settled, now)]
+                }
+                ReplyStep::FollowUp(misfit) => {
+                    let text = |id| checks::follow_up(ping, &misfit, id);
+                    let (message, mut facts) =
+                        self.bus.ludwig_writes_to(repo.clone(), text, now)?;
+                    let step = CheckStep::FollowedUp { message };
+                    facts.push(self.bus.ludwig_checks(repo, ping, step, now));
+                    facts
+                }
+                ReplyStep::Tell(misfit) => {
+                    let text = checks::misfit_told(&repo, ping, &misfit);
+                    let to = coordinator.clone();
+                    let (_, mut facts) = self.bus.ludwig_writes_to(to, |_| text, now)?;
+                    facts.push(self.bus.ludwig_checks(repo, ping, CheckStep::Told, now));
+                    facts
+                }
+            };
             self.record(facts)?;
         }
         Ok(())
