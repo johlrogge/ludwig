@@ -30,6 +30,8 @@ Run `ludwig guide` at the start of a session, and again when told to: it says ho
 - Refactor over speed. One place per concept. Avoid special-case ifs.
 - Tests are deterministic and in memory.
 - Never report an error as success.
+- Done is shown, not claimed: finished work comes with a proof that can be rerun (a test that failed before, the real program's output, a screenshot).
+- A correction made twice becomes a check (a type, a lint, a recipe, a test) that fails on the real past mistake, not a new rule here.
 <The project's own rules.>
 
 ## Git

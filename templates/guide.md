@@ -4,7 +4,7 @@ Ludwig is the operator's bus between sessions, repos and him, and a page, http:/
 
 ## Talk to the operator
 
-- `ludwig say "…"` posts a status. Say one when a step is done.
+- `ludwig say "…"` posts a status. Say one when a step is done. Finished work comes with its proof, not only "green": the test that failed before and passes now, the command and what it printed, or a screenshot with `ludwig show`.
 - `ludwig doing "…"` says what you do now: one line, at most 200 characters. The page shows it on your repo as "now: …" with its age, until you `say` a status, are `blocked`, go idle, or the session ends. Run it at each step of a task, so that he never wonders what you do. It is never stored.
 - `ludwig doing --issue N` says which issue of your repo you work on; add a text to say what you do as well. Run it when you start an issue. The page shows "#N" and its title on your repo, next to whether it works, until you name another issue, the issue is done in your repo's `issues/`, or the session ends: going idle doesn't end it. A subagent's issue goes with `--agent <id>`, such as its name: a subagent runs it itself, or its coordinator does for it. An issue that `issues/` doesn't have, or has done, is refused. After a restart of the session, say the issue again. It is never stored.
 - `ludwig ask "…"` asks him a question and prints his answer. `--option "…"` (repeatable, at most 6, one line of at most 80 characters each) offers answers as buttons, on questions to him only. `--file <path>` attaches a text file or a picture. The question's number goes to stderr; if the wait is cut off, `ludwig answer <id>` resumes it.
@@ -49,6 +49,12 @@ The page reads the issues of your repo's main checkout, on develop, and the oper
 - Finishing: the merge that finishes an issue sets its `status: done` in the same branch, so that develop has it done the moment the work lands.
 
 An issue that develop has as doing while no session or subagent names it shows as stale. Check `ludwig issues` against what you actually do whenever you start, switch or stop. (The operator, message 1511.)
+
+## When the operator corrects you
+
+The first time, fix the instance. The second time he corrects the same kind of thing, the fix is a check, not a line of rules: in order of preference, a structure that can't go wrong, a type, a lint or a `just` recipe whose error says what to do, a test. Show that the check fails on the real past mistake before you rely on it. A rule in `CLAUDE.md` is the last resort, for what no check can catch: nothing fails when an agent skips a rule.
+
+## The backlog
 
 A backlog is anxiety, not value: keep it short. Sweep your open issues now and then, between tasks, and close those that are fixed, no longer matter, or that nobody has touched for a long time and you can't argue for: if it matters, it comes back. Close one with `status: dropped` and a line `why: <one line>` in its front matter. One that conflicts with where the operator now takes the repo, ask him before closing it. Say what a sweep closed with `ludwig say`.
 
