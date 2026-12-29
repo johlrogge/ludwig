@@ -23,6 +23,8 @@
     pkgs.bws # Bitwarden Secrets Manager, where the secrets that sessions use come from
     pkgs.gh # read-only GitHub commands that sessions ask for with `ludwig run`
     pkgs.opentofu # infra errands, such as presemble's plan and apply, run it in their box
+    pkgs.ast-grep # the newtype lint that `just lint` runs
+    pkgs.jq # which counts its findings against the baseline
   ];
 
   # `ludwig` always runs the current source. `ask` tells sessions to run `ludwig answer`.

@@ -1,0 +1,92 @@
+# Newtypes over primitives. A struct or enum field, a fn parameter or a fn return type
+# whose type is a primitive (String, str, bool, char, the integers and floats, a
+# reference to one, or an Option of one) says nothing of what the value is: give it a
+# newtype. Where a primitive is right, say why with `// newtype: <why>` on that line or
+# alone on the line before. Not checked: Vec and slices of primitives; the field of a
+# one-field tuple struct (the newtype itself); methods in `impl Trait for`, whose
+# signatures the trait decides, so From, AsRef and Display carry values in and out of a
+# newtype; test code and examples. A ratchet, not a gate here: lints/newtypes.sh, run by
+# `just lint`, holds each file to its count in lints/newtypes.baseline, which only
+# shrinks (`just newtypes-baseline`).
+id: newtypes
+language: rust
+severity: warning
+message: "A primitive where a newtype belongs (Vec and slices are not checked)"
+note: "Give the value a newtype, or put `// newtype: <why>` on this line or the one before."
+ignores:
+  - "**/*_tests.rs"
+  - "**/tests.rs"
+  - "**/test_*.rs"
+  - "**/tests/**"
+  - "**/examples/**"
+utils:
+  bare:
+    any:
+      - kind: primitive_type
+      - kind: type_identifier
+        regex: ^String$
+      - kind: reference_type
+        has:
+          field: type
+          any:
+            - kind: primitive_type
+            - kind: type_identifier
+              regex: ^String$
+  primitive:
+    any:
+      - matches: bare
+      - kind: generic_type
+        all:
+          - has:
+              field: type
+              regex: ^Option$
+          - has:
+              field: type_arguments
+              has:
+                matches: bare
+rule:
+  matches: primitive
+  any:
+    - inside:
+        kind: field_declaration
+        field: type
+    - inside:
+        kind: ordered_field_declaration_list
+    - inside:
+        kind: parameter
+        field: type
+        inside:
+          kind: parameters
+          inside:
+            any:
+              - kind: function_item
+              - kind: function_signature_item
+    - inside:
+        any:
+          - kind: function_item
+          - kind: function_signature_item
+        field: return_type
+  not:
+    any:
+      - inside:
+          stopBy: end
+          follows:
+            kind: attribute_item
+            regex: cfg\(test\)
+            stopBy:
+              not:
+                any:
+                  - kind: attribute_item
+                  - kind: line_comment
+                  - kind: block_comment
+      - inside:
+          stopBy: end
+          kind: impl_item
+          has:
+            field: trait
+            regex: .
+      - inside:
+          kind: ordered_field_declaration_list
+          regex: ^[^,]*$
+          inside:
+            kind: struct_item
