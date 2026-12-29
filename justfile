@@ -36,7 +36,7 @@ lint:
     cd {{web}} && deno fmt --check && deno lint
     lints/newtypes.sh check
 
-# Lower lints/newtypes.baseline to the counts now; it refuses to raise one
+# Lower lints/newtypes.baseline to the counts now; `--moved` when code moved files
 newtypes-baseline *args:
     lints/newtypes.sh baseline {{args}}
 
