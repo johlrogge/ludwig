@@ -149,6 +149,26 @@ pub trait Refs: Send + Sync {
     fn tags(&self, repo: &Path, from: &[Oid], not: &[Oid]) -> Result<Vec<RefName>, RefsError>;
 }
 
+impl<T: Refs + ?Sized> Refs for std::sync::Arc<T> {
+    fn list(&self, repo: &Path) -> Result<RefList, RefsError> {
+        (**self).list(repo)
+    }
+
+    fn count(
+        &self,
+        repo: &Path,
+        tip: &Oid,
+        not: &[Oid],
+        cap: Commits,
+    ) -> Result<Commits, RefsError> {
+        (**self).count(repo, tip, not, cap)
+    }
+
+    fn tags(&self, repo: &Path, from: &[Oid], not: &[Oid]) -> Result<Vec<RefName>, RefsError> {
+        (**self).tags(repo, from, not)
+    }
+}
+
 /// How far a branch is ahead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum By {
@@ -190,7 +210,8 @@ pub enum Unpushed {
 }
 
 /// A line to show, ready made.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(transparent)]
 pub struct Line(String);
 
 impl fmt::Display for Line {

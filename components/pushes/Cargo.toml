@@ -9,6 +9,7 @@ description = "What a repo has that its remote doesn't, read from its own .git, 
 [dependencies]
 checkouts.workspace = true
 program.workspace = true
+serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

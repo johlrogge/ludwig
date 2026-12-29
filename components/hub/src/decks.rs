@@ -59,6 +59,10 @@ pub struct Deck {
     pub ssh: Vec<String>,
     /// Its newest runs of commands with a secret, newest first.
     pub runs: Vec<crate::RunLine>,
+    /// What it has that its remote doesn't, as the last look found: "to push: develop
+    /// +3, master +1, tag 0.69.1", "never pushed to origin"; `None` if all is pushed, and
+    /// before a look or after one that failed.
+    pub to_push: Option<::pushes::Line>,
     pub issues: Issues,
     pub goals: Goals,
     pub roadmap: Roadmap,
@@ -229,6 +233,8 @@ pub struct Sources<'a> {
     pub shelves: &'a Shelves,
     /// The free space on the disks, and what the repos take of it.
     pub disks: &'a crate::disks::Disks,
+    /// What the listed repos have to push.
+    pub pushes: &'a crate::pushes::Pushes,
     pub calls: &'a Calls,
     /// Whether the sessions that Ludwig started still hear it.
     pub checks: &'a Checks,
@@ -436,6 +442,7 @@ where
         more_on_issues,
         ssh: ssh_hosts(sources, repo),
         runs: sources.errands.recent(repo, zone, *now),
+        to_push: sources.pushes.of(repo),
         blocked,
         issues,
         goals,

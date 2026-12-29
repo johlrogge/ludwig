@@ -38,6 +38,9 @@ pub struct View {
     /// The runs that wait for the operator's yes or no, oldest first: questions from
     /// Ludwig, for the repo whose session asked.
     pub runs: Vec<RunCard>,
+    /// The pushes that wait for the operator, in the operator's order of the repos: of
+    /// more than develop.
+    pub pushes: Vec<crate::Push>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -107,6 +110,7 @@ impl View {
             now,
             drafts,
             disks,
+            pushes,
             ..
         } = sources;
         let network = network.map(str::to_owned);
@@ -116,6 +120,7 @@ impl View {
             .chain(activities.problems())
             .chain(activities.missed(bus, runs, zone, *now))
             .chain(disks.problems(zone))
+            .chain(pushes.problems())
             .collect();
         Self {
             bus: bus
@@ -132,6 +137,7 @@ impl View {
             shared_limit: TOTAL_MEMORY.to_string(),
             disks: disks.view(),
             runs: errands.cards(&runs.colors, zone, *now),
+            pushes: pushes.waiting(&runs.colors),
             devices: devices
                 .list()
                 .map(|device| DeviceView {
