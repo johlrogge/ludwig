@@ -1345,6 +1345,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "A session runs. Last heard from 21 Dec 12:09",
         "Reaches by SSH: admin@mdma-stage2.local",
         "to push: develop +3, master +1, tag 0.69.1",
+        "Waiting for you: 1",
         "No issues: no issues directory",
       ],
       buttons: [],
@@ -1503,7 +1504,7 @@ Deno.test("only issues being worked on are listed, the rest folded and counted",
     ["Asked mdma, no answer yet", "1 next"],
     ["Messages not taken yet: 1", "1 next"],
     [
-      "to push: develop +3, master +1, tag 0.69.1",
+      "Waiting for you: 1",
       "No issues: no issues directory",
     ],
     ["Holds up beacon #3 Show the battery", "1 blocked by needs"],
@@ -2422,6 +2423,7 @@ Deno.test("a push waits as Ludwig's for its repo, with the command to copy", () 
   assert.deepEqual(texts(linesIn(card)), [
     "Ludwig for mdma",
     "To push to origin: master +1, tag 0.69.1",
+    "It goes to git@github.com:n/mdma.git",
     "Before you push, look at what a session could have set that the push obeys: .git/hooks/pre-push.",
   ]);
   assert.deepEqual(
@@ -2451,7 +2453,11 @@ Deno.test("a push alone is something waiting, shown as text and never markup", (
   assert.deepEqual(card!.all("b"), []);
   assert.deepEqual(
     texts(linesIn(card!)),
-    ["Ludwig for mdma", "To push to origin: master +1, tag 0.69.1"],
+    [
+      "Ludwig for mdma",
+      "To push to origin: master +1, tag 0.69.1",
+      "It goes to git@github.com:n/mdma.git",
+    ],
     "no warning",
   );
 });

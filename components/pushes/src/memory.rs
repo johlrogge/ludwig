@@ -107,17 +107,33 @@ impl MemoryRefs {
         self
     }
 
-    /// A remote that the repo's `.git/config` names.
+    /// A remote that the repo's `.git/config` names, at `git@example.com:<name>.git`.
     pub fn remote(&self, repo: &Path, name: impl Into<RefName>) -> &Self {
         let name = name.into();
-        self.with(repo, |known| known.list.remotes.push(name));
+        let url = format!("git@example.com:{name}.git");
+        self.setting(repo, format!("remote.{name}.url"), url)
+    }
+
+    /// A setting of the repo's `.git/config`, its key's section and name in lowercase;
+    /// it replaces one with the same key.
+    pub fn setting(
+        &self,
+        repo: &Path,
+        key: impl Into<RefName>,
+        value: impl Into<RefName>,
+    ) -> &Self {
+        let (key, value) = (key.into().0, value.into().0);
+        self.with(repo, |known| {
+            known.list.settings.retain(|(old, _)| *old != key);
+            known.list.settings.push((key, value));
+        });
         self
     }
 
-    /// Something that the repo's `.git` sets that a push obeys, such as `hooks/pre-push`.
-    pub fn obeys(&self, repo: &Path, what: impl Into<RefName>) -> &Self {
-        let what = what.into().0;
-        self.with(repo, |known| known.list.obeyed.push(what));
+    /// Something in the repo's `.git` that a push could run, such as `hooks/pre-push`.
+    pub fn file(&self, repo: &Path, name: impl Into<RefName>) -> &Self {
+        let name = name.into().0;
+        self.with(repo, |known| known.list.files.push(name));
         self
     }
 

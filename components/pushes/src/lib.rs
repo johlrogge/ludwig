@@ -22,7 +22,7 @@ pub use memory::{Calls, MemoryRefs, Times};
 pub const CAP: Commits = Commits(1000);
 
 /// The name of a ref as git gave it, not yet checked: `develop`, `refs/remotes/origin/main`.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct RefName(String);
 
 impl From<&str> for RefName {
@@ -107,12 +107,38 @@ pub struct RefList {
     pub tracking: Vec<(RefName, Oid)>,
     /// The tags of commits; a tag of anything else is left out.
     pub tags: Vec<Tag>,
-    /// The remotes that `.git/config` names.
-    pub remotes: Vec<RefName>,
-    /// What `.git` sets that a push obeys, and a session can write: such as
-    /// `hooks/pre-push` or `core.sshcommand`.
-    pub obeyed: Vec<String>,
+    /// The settings of `.git/config`: each key, its section and name in lowercase, and its
+    /// value. The remotes are those with a `remote.<name>.url`.
+    pub settings: Vec<(String, String)>,
+    /// What `.git` has beside git's own that a push could run, by its name in `.git`: a
+    /// hook that isn't one of git's samples, `modules`.
+    pub files: Vec<String>,
 }
+
+/// The settings that a push to the remote's url doesn't obey, or that only git's own
+/// commands write; any other is warned of. A `*` is a name of its own.
+const HARMLESS: [&str; 13] = [
+    // What git init and git clone write: the repo's format, and how the working tree and
+    // the ref logs are kept. None runs a program or changes where a push goes.
+    "core.repositoryformatversion",
+    "core.filemode",
+    "core.bare",
+    "core.logallrefupdates",
+    "core.ignorecase",
+    "core.precomposeunicode",
+    // Where a remote is, which is shown and checked for the remote pushed to, and what a
+    // fetch takes from it, which a push never reads.
+    "remote.*.url",
+    "remote.*.fetch",
+    // A branch's upstream: a push of named branches to a named remote reads neither.
+    "branch.*.remote",
+    "branch.*.merge",
+    "branch.*.rebase",
+    // git-flow's own names, which git never reads.
+    "gitflow.*",
+    // Who commits: a push makes no commit.
+    "user.*",
+];
 
 /// Why a repo's refs can't be read.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -133,7 +159,8 @@ impl From<BadOid> for RefsError {
 
 /// A repo's refs, and walks through its commits.
 pub trait Refs: Send + Sync {
-    /// Its heads, remote-tracking refs, tags, remotes and what a push obeys.
+    /// Its heads, remote-tracking refs and tags, its settings, and what stands out in its
+    /// `.git`.
     fn list(&self, repo: &Path) -> Result<RefList, RefsError>;
 
     /// How many commits `tip` reaches that none of `not` does, at most `cap`.
@@ -233,6 +260,8 @@ pub struct Item {
     pub text: Line,
     /// `git -C <dir> push origin master 0.69.1`, for him to run.
     pub command: Line,
+    /// Where the push goes: the remote's url, without a password.
+    pub url: Line,
     /// What `.git` sets that the push obeys, if anything.
     pub warning: Option<Line>,
 }
@@ -278,10 +307,27 @@ impl Flow {
     }
 }
 
+/// The url of each remote, by its name.
+fn remotes(list: &RefList) -> Vec<(RefName, RefName)> {
+    let urls = list.settings.iter().filter_map(|(key, url)| {
+        let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+        Some((RefName::from(name), RefName::from(url.as_str())))
+    });
+    let mut remotes: Vec<(RefName, RefName)> = Vec::new();
+    for (name, url) in urls {
+        // As git, the last one counts.
+        remotes.retain(|(known, _)| *known != name);
+        remotes.push((name, url));
+    }
+    remotes
+}
+
 fn remote_of(list: &RefList) -> Result<Option<Branch>, RefsError> {
-    let origin = list.remotes.iter().find(|remote| remote.0 == "origin");
-    let only = match &list.remotes[..] {
-        [only] => Some(only),
+    let remotes = remotes(list);
+    let remotes: Vec<&RefName> = remotes.iter().map(|(name, _)| name).collect();
+    let origin = remotes.iter().copied().find(|remote| remote.0 == "origin");
+    let only = match &remotes[..] {
+        [only] => Some(*only),
         _ => None,
     };
     let Some(remote) = origin.or(only) else {
@@ -416,22 +462,54 @@ impl Seen {
             "git -C {dir} push {remote} {}",
             names.collect::<Vec<_>>().join(" ")
         );
+        let url = remotes(&self.list)
+            .into_iter()
+            .find(|(name, _)| name.0 == remote.to_string());
+        let url = url.map(|(_, url)| url).unwrap_or_default();
         Some(Item {
             text: Line(format!("To push to {remote}: {}", parts.join(", "))),
             command: Line(command),
-            warning: self.warning(),
+            url: shown_url(&url),
+            warning: self.warning(remote, &url),
         })
     }
 
-    /// "Before you push, look at what a session could have set that the push obeys:
-    /// .git/hooks/pre-push."
-    fn warning(&self) -> Option<Line> {
-        let obeyed = &self.list.obeyed;
-        (!obeyed.is_empty()).then(|| {
+    /// What stands out in `.git` that the push obeys, and a session can write: "Before you
+    /// push, look at what a session could have set that the push obeys: .git/hooks/pre-push,
+    /// core.sshcommand in .git/config."
+    fn warning(&self, remote: &Branch, url: &RefName) -> Option<Line> {
+        let files = self.list.files.iter().map(|file| format!(".git/{file}"));
+        let harmless = |key: &str| {
+            HARMLESS
+                .iter()
+                .any(|pattern| match pattern.split_once('*') {
+                    Some((before, after)) => {
+                        key.len() > before.len() + after.len()
+                            && key.starts_with(before)
+                            && key.ends_with(after)
+                    }
+                    None => key == *pattern,
+                })
+        };
+        let mut keys: Vec<String> = Vec::new();
+        for (key, _) in self.list.settings.iter().filter(|(key, _)| !harmless(key)) {
+            let key = format!("{key} in .git/config");
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        let url = plain_url(url).is_none().then(|| {
+            format!(
+                "{remote}'s url {}, which is neither ssh nor https",
+                shown_url(url)
+            )
+        });
+        let found: Vec<String> = files.chain(keys).chain(url).collect();
+        (!found.is_empty()).then(|| {
             Line(format!(
                 "Before you push, look at what a session could have set that the push obeys: \
                  {}.",
-                obeyed.join(", ")
+                found.join(", ")
             ))
         })
     }
@@ -489,6 +567,44 @@ impl Seen {
         let all: Vec<String> = pushed.chain(pushed_tags).collect();
         (!all.is_empty()).then(|| Line(format!("Pushed to {remote}: {}.", all.join(", "))))
     }
+}
+
+/// Whether a remote's url is one that a push goes out to by ssh or https, and no other
+/// way: `user@host:path`, `ssh://…` or `https://…`, never a local path, which runs that
+/// repo's hooks as the operator, nor another transport.
+fn plain_url(url: &RefName) -> Option<()> {
+    let url = &*url.0;
+    let fine = |c: char| !c.is_whitespace() && !c.is_control();
+    let scp = url.split_once(':').is_some_and(|(at, _)| {
+        at.split_once('@').is_some_and(|(user, host)| {
+            let user_fine = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            let host_fine = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+            !user.is_empty()
+                && !host.is_empty()
+                && !host.starts_with('-')
+                && user.chars().all(user_fine)
+                && host.chars().all(host_fine)
+        })
+    });
+    let scheme = ["ssh://", "https://"].iter().any(|scheme| {
+        url.strip_prefix(scheme)
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('-'))
+    });
+    (url.chars().all(fine) && (scp || scheme)).then_some(())
+}
+
+/// A url as the page shows it: without what an https url holds before its host, which
+/// may be a password.
+fn shown_url(url: &RefName) -> Line {
+    let url = &*url.0;
+    if let Some(rest) = url.strip_prefix("https://") {
+        let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
+        if let Some((_, host)) = authority.rsplit_once('@') {
+            let slash = if rest.contains('/') { "/" } else { "" };
+            return Line(format!("https://…@{host}{slash}{path}"));
+        }
+    }
+    Line(url.to_owned())
 }
 
 fn parts<'a>(branches: impl Iterator<Item = &'a Ahead>, tags: &[Branch]) -> Vec<String> {

@@ -232,6 +232,31 @@ impl OpenGit<'_> {
         files.iter().copied().filter(there).collect()
     }
 
+    /// The names in a directory of `.git`, such as `hooks`, never through a link; `None` if
+    /// it isn't there.
+    pub fn listed(&self, dir: &RepoPath) -> Result<Option<Vec<String>>, CheckoutError> {
+        use rustix::fs::{Mode, OFlags};
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let unread = |e: rustix::io::Errno| {
+            CheckoutError::Refused(format!(".git/{dir}: {}", io::Error::from(e)))
+        };
+        let fd = match rustix::fs::openat(&self.opened._fd, dir.as_str(), flags, Mode::empty()) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(e) => return Err(unread(e)),
+        };
+        let mut names = Vec::new();
+        for entry in rustix::fs::Dir::read_from(&fd).map_err(unread)? {
+            let entry = entry.map_err(unread)?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name != "." && name != ".." {
+                names.push(name);
+            }
+        }
+        names.sort();
+        Ok(Some(names))
+    }
+
     /// Refused if the repo's own settings could have git fetch, or read what isn't in it;
     /// else they all.
     fn settle(&self) -> Result<Vec<(String, String)>, CheckoutError> {

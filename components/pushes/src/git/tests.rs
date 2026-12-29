@@ -6,6 +6,10 @@ use std::process::Command;
 use super::*;
 use crate::{Seen, Unpushed, look};
 
+const URL: &str = "git@example.com:n/mdma.git";
+
+const LOOK: &str = "Before you push, look at what a session could have set that the push obeys: ";
+
 /// A repo on develop with a first commit, and a bare `origin` beside it that has its
 /// develop and master.
 struct Repo {
@@ -28,7 +32,26 @@ impl Repo {
             "git remote add origin ../origin.git && git branch master && \
              git push -q -u origin develop master",
         );
+        // Where a real repo pushes; nothing here ever reaches it.
+        repo.work(&format!("git remote set-url origin {URL}"));
         repo
+    }
+
+    /// A push to the bare origin beside it, as a push to its remote would leave the repo.
+    fn push(&self, what: &str) {
+        self.work(&format!(
+            "git remote set-url origin ../origin.git && git push -q origin {what} && \
+             git remote set-url origin {URL}"
+        ));
+    }
+
+    /// The warning of its item: it has master +1 to push.
+    fn warning(&self) -> Option<String> {
+        self.work("git checkout -q master");
+        self.commits(1);
+        let item = self.seen().item(&self.path()).unwrap();
+        assert_eq!(String::from(item.url), URL);
+        item.warning.map(String::from)
     }
 
     fn sh(&self, script: &str) -> String {
@@ -132,7 +155,7 @@ fn once_origin_has_it_nothing_is_left() {
     let refs = GitRefs::new(GitBox::unboxed());
     let before = look(&refs, &repo.path(), None).unwrap();
     assert!(before.item(&repo.path()).is_some());
-    repo.work("git push -q origin master 0.69.1");
+    repo.push("master 0.69.1");
     let after = look(&refs, &repo.path(), Some(&before)).unwrap();
     assert_eq!(after.deck(), None);
     assert_eq!(
@@ -200,22 +223,99 @@ fn a_name_that_could_do_harm_in_a_shell_is_refused() {
 #[test]
 fn what_a_session_set_that_a_push_obeys_is_warned_of() {
     let repo = Repo::new();
-    repo.work("git checkout -q master");
-    repo.commits(1);
     let hook = repo.path().join(".git/hooks/pre-push");
     std::fs::write(&hook, "#!/bin/sh\n").unwrap();
     repo.work(
         "git config core.sshCommand 'ssh -i x' && git config remote.origin.pushurl elsewhere",
     );
-    let warning = repo.seen().item(&repo.path()).unwrap().warning;
     assert_eq!(
-        warning.map(String::from).as_deref(),
-        Some(
-            "Before you push, look at what a session could have set that the push obeys: \
-             .git/hooks/pre-push, core.sshcommand in .git/config, remote.origin.pushurl in \
+        repo.warning(),
+        Some(format!(
+            "{LOOK}.git/hooks/pre-push, core.sshcommand in .git/config, remote.origin.pushurl in \
              .git/config."
-        )
+        ))
     );
+}
+
+#[test]
+fn a_plain_clone_is_no_warning() {
+    let repo = Repo::new();
+    repo.sh(&format!(
+        "rm -rf work && git clone -q origin.git work && cd work && \
+         git remote set-url origin {URL} && {{ git show-ref -q refs/heads/master || git branch -q master origin/master; }} && \
+         git config gitflow.branch.master master && git config user.name n"
+    ));
+    // git's samples are there, if its templates have them, and run nothing.
+    assert_eq!(repo.warning(), None);
+}
+
+#[test]
+fn a_setting_that_isnt_known_harmless_is_warned_of() {
+    let repo = Repo::new();
+    repo.work("git config core.gitProxy x");
+    assert_eq!(
+        repo.warning(),
+        Some(format!("{LOOK}core.gitproxy in .git/config."))
+    );
+}
+
+#[test]
+fn a_credential_helper_for_a_url_is_warned_of() {
+    let repo = Repo::new();
+    repo.work("git config credential.https://example.com.helper '!touch x'");
+    assert_eq!(
+        repo.warning(),
+        Some(format!(
+            "{LOOK}credential.https://example.com.helper in .git/config."
+        ))
+    );
+}
+
+#[test]
+fn any_hook_but_gits_samples_is_warned_of() {
+    let repo = Repo::new();
+    let hooks = repo.path().join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    std::fs::write(hooks.join("pre-push.sample"), "#!/bin/sh\n").unwrap();
+    std::fs::write(hooks.join("reference-transaction"), "#!/bin/sh\n").unwrap();
+    assert_eq!(
+        repo.warning(),
+        Some(format!("{LOOK}.git/hooks/reference-transaction."))
+    );
+}
+
+#[test]
+fn a_hooks_link_is_warned_of() {
+    let repo = Repo::new();
+    let hooks = repo.path().join(".git/hooks");
+    let _ = std::fs::remove_dir_all(&hooks);
+    std::os::unix::fs::symlink("/tmp", &hooks).unwrap();
+    assert_eq!(repo.warning(), Some(format!("{LOOK}.git/hooks.")));
+}
+
+#[test]
+fn a_local_url_or_another_transport_is_warned_of() {
+    for url in [".", "ext::sh -c touch% x"] {
+        let repo = Repo::new();
+        repo.work(&format!("git remote set-url origin '{url}'"));
+        repo.work("git checkout -q master");
+        repo.commits(1);
+        let item = repo.seen().item(&repo.path()).unwrap();
+        assert_eq!(String::from(item.url), url);
+        assert_eq!(
+            item.warning.map(String::from),
+            Some(format!(
+                "{LOOK}origin's url {url}, which is neither ssh nor https."
+            )),
+        );
+    }
+}
+
+#[test]
+fn submodules_are_warned_of() {
+    let repo = Repo::new();
+    std::fs::create_dir(repo.path().join(".git/modules")).unwrap();
+    assert_eq!(repo.warning(), Some(format!("{LOOK}.git/modules.")));
 }
 
 #[test]

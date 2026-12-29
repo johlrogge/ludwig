@@ -2538,7 +2538,8 @@ mod tests {
                 refs.head(&dir, "develop", &develop, None);
                 refs.head(&dir, "master", &master, None);
                 refs.tag(&dir, "0.69.1", &master);
-                refs.obeys(&dir, ".git/hooks/pre-push");
+                refs.file(&dir, "hooks/pre-push");
+                refs.setting(&dir, "remote.origin.url", "git@github.com:n/mdma.git");
             }
         }
         let hub = hub.with_pushes(refs);

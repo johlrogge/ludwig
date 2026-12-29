@@ -40,7 +40,8 @@ pub struct Deck {
     pub not_responding: Option<NotResponding>,
     /// Its questions that a session of it waits for an answer to now.
     pub asking: Vec<MessageId>,
-    /// Its questions and documents that wait for the operator, not those put off.
+    /// Its questions and documents that wait for the operator, not those put off, and its
+    /// push that waits for him.
     pub for_you: usize,
     /// Messages to it that no session has taken.
     pub untaken: usize,
@@ -435,7 +436,8 @@ where
         listening: calls.listening(repo, *now),
         not_responding: sources.checks.shown(repo, bus.last_restart(repo), zone),
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),
-        for_you: threads.for_you,
+        // A push of its that waits for the operator is for him too.
+        for_you: threads.for_you + sources.pushes.waiting_of(repo, &sources.runs.colors).len(),
         untaken: threads.untaken,
         doing: sources.doing_of(repo),
         on_issues: on_issues.into_iter().take(MOST_ON_ISSUES).collect(),

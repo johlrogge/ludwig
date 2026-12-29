@@ -23,6 +23,9 @@ struct Listed {
     /// Its directory, as the operator listed it: where the command pushes from.
     dir: PathBuf,
     looked: Looked,
+    /// What the latest good look found, also after a look that failed or was given up:
+    /// what was pushed is told against it.
+    last_read: Option<Seen>,
 }
 
 /// One per listed repo, once the hub is given its refs; none before.
@@ -39,6 +42,8 @@ pub struct Push {
     pub text: Line,
     /// The command that pushes it, for him to run himself.
     pub command: Line,
+    /// Where the push goes: the remote's url, without a password.
+    pub url: Line,
     /// What the repo's `.git` sets that the push obeys, if anything.
     pub warning: Option<Line>,
 }
@@ -57,6 +62,7 @@ impl Pushes {
             repo: repo.name.clone(),
             dir: repo.dir.clone(),
             looked: Looked::Unread,
+            last_read: None,
         });
         Self(listed.collect())
     }
@@ -66,10 +72,7 @@ impl Pushes {
         let to_look = self.0.iter().map(|listed| ToLook {
             repo: listed.repo.clone(),
             dir: listed.dir.clone(),
-            last: match &listed.looked {
-                Looked::Read(seen) => Some(seen.clone()),
-                Looked::Unread | Looked::Failed(_) => None,
-            },
+            last: listed.last_read.clone(),
         });
         to_look.collect()
     }
@@ -85,20 +88,21 @@ impl Pushes {
                 continue;
             };
             let looked = match look {
-                Ok(seen) => Looked::Read(seen),
+                Ok(seen) => {
+                    let before = listed.last_read.replace(seen.clone());
+                    let told = before.and_then(|before| seen.pushed_since(&before));
+                    pushed.extend(told.map(|told| (repo.clone(), told)));
+                    Looked::Read(seen)
+                }
                 Err(why) => Looked::Failed(why),
             };
-            if let (Looked::Read(before), Looked::Read(now)) = (&listed.looked, &looked)
-                && let Some(told) = now.pushed_since(before)
-            {
-                pushed.push((repo, told));
-            }
             listed.looked = looked;
         }
         pushed
     }
 
-    /// The look takes too long: what an earlier one found isn't shown as current.
+    /// The look takes too long: what an earlier one found isn't shown as current, but
+    /// what was pushed is still told against it.
     pub fn give_up(&mut self, why: RefsError) {
         for listed in &mut self.0 {
             listed.looked = Looked::Failed(why.clone());
@@ -127,10 +131,17 @@ impl Pushes {
                 color: colors.get(&listed.repo).copied(),
                 text: item.text,
                 command: item.command,
+                url: item.url,
                 warning: item.warning,
             })
         });
         waiting.collect()
+    }
+
+    /// The repo's push that waits for the operator, if one does.
+    pub fn waiting_of(&self, repo: &RepoName, colors: &Colors) -> Vec<Push> {
+        let waiting = self.waiting(colors).into_iter();
+        waiting.filter(|push| push.repo == *repo).collect()
     }
 
     /// What couldn't be looked at, and the names that Ludwig won't put in a command.

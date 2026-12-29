@@ -254,21 +254,102 @@ fn a_name_that_could_do_harm_in_a_shell_is_refused_never_put_in_the_command() {
     assert!(!String::from(item.text).contains("$(x)"));
 }
 
-#[test]
-fn what_a_session_set_that_a_push_obeys_is_warned_of() {
-    let (refs, base) = pushed();
-    let master = refs.commit(repo(), &[&base]);
+/// mdma with master +1 to push: the warning of its item, if any.
+fn warning(refs: &MemoryRefs, base: &Oid) -> Option<String> {
+    let master = refs.commit(repo(), &[base]);
     refs.head(repo(), "master", &master, None);
-    refs.obeys(repo(), ".git/hooks/pre-push");
-    refs.obeys(repo(), "core.sshcommand in .git/config");
-    let item = seen(&refs).item(repo()).unwrap();
+    seen(refs).item(repo()).unwrap().warning.map(String::from)
+}
+
+const LOOK: &str = "Before you push, look at what a session could have set that the push obeys: ";
+
+#[test]
+fn what_stands_out_in_git_is_warned_of() {
+    let (refs, base) = pushed();
+    refs.file(repo(), "hooks/pre-push");
+    refs.setting(repo(), "core.sshcommand", "ssh -i x");
     assert_eq!(
-        item.warning.map(String::from).as_deref(),
-        Some(
-            "Before you push, look at what a session could have set that the push obeys: \
-             .git/hooks/pre-push, core.sshcommand in .git/config."
-        )
+        warning(&refs, &base),
+        Some(format!(
+            "{LOOK}.git/hooks/pre-push, core.sshcommand in .git/config."
+        ))
     );
+}
+
+#[test]
+fn settings_that_only_git_init_clone_and_flow_write_are_no_warning() {
+    let (refs, base) = pushed();
+    for (key, value) in [
+        ("core.repositoryformatversion", "0"),
+        ("core.filemode", "true"),
+        ("core.bare", "false"),
+        ("core.logallrefupdates", "true"),
+        ("remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"),
+        ("branch.develop.remote", "origin"),
+        ("branch.develop.merge", "refs/heads/develop"),
+        ("gitflow.branch.master", "master"),
+        ("gitflow.prefix.feature", "feature/"),
+        ("user.name", "n"),
+    ] {
+        refs.setting(repo(), key, value);
+    }
+    assert_eq!(warning(&refs, &base), None);
+}
+
+#[test]
+fn any_other_setting_is_warned_of_by_its_key() {
+    let (refs, base) = pushed();
+    refs.setting(repo(), "credential.https://example.com.helper", "!sh");
+    refs.setting(repo(), "core.gitproxy", "x");
+    assert_eq!(
+        warning(&refs, &base),
+        Some(format!(
+            "{LOOK}credential.https://example.com.helper in .git/config, core.gitproxy in \
+             .git/config."
+        ))
+    );
+}
+
+#[test]
+fn the_item_says_where_the_push_goes_and_warns_unless_by_ssh_or_https() {
+    for (url, shown, plain) in [
+        (
+            "git@github.com:n/mdma.git",
+            "git@github.com:n/mdma.git",
+            true,
+        ),
+        ("ssh://git@host/mdma", "ssh://git@host/mdma", true),
+        (
+            "https://github.com/n/mdma",
+            "https://github.com/n/mdma",
+            true,
+        ),
+        (
+            "https://n:token@github.com/n/mdma",
+            "https://…@github.com/n/mdma",
+            true,
+        ),
+        (".", ".", false),
+        ("/srv/mdma.git", "/srv/mdma.git", false),
+        ("ext::sh -c x", "ext::sh -c x", false),
+        ("file:///srv/mdma", "file:///srv/mdma", false),
+        (
+            "ssh://-oProxyCommand=x/y",
+            "ssh://-oProxyCommand=x/y",
+            false,
+        ),
+        ("git@-x:y", "git@-x:y", false),
+    ] {
+        let (refs, base) = pushed();
+        refs.setting(repo(), "remote.origin.url", url);
+        let master = refs.commit(repo(), &[&base]);
+        refs.head(repo(), "master", &master, None);
+        let item = seen(&refs).item(repo()).unwrap();
+        assert_eq!(String::from(item.url), shown, "{url}");
+        let warned = format!("{LOOK}origin's url {shown}, which is neither ssh nor https.");
+        let expected = (!plain).then_some(warned);
+        assert_eq!(item.warning.map(String::from), expected, "{url}");
+    }
 }
 
 #[test]

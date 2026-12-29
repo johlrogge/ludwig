@@ -11,22 +11,9 @@ use crate::{Commits, Head, Oid, RefList, RefName, Refs, RefsError, Tag};
 /// of and its kind, and the upstream of a branch.
 const FORMAT: &str = "--format=%(refname)%00%(objectname)%00%(objecttype)%00%(*objectname)%00%(*objecttype)%00%(upstream)";
 
-/// Settings of `.git/config` that a push obeys, by section and name: those that run a
-/// program, or send the push elsewhere. A `*` is a name of its own, such as a remote's.
-const OBEYED: [&str; 9] = [
-    "core.sshcommand",
-    "core.hookspath",
-    "core.askpass",
-    "credential.helper",
-    "remote.*.pushurl",
-    "remote.*.receivepack",
-    "remote.*.vcs",
-    "url.*.insteadof",
-    "url.*.pushinsteadof",
-];
-
-/// Files in `.git` that a push runs.
-const HOOKS: [&str; 1] = ["hooks/pre-push"];
+/// What in `.git` a push could run beside its hooks: submodules, which `git push` may
+/// push too, from repos that Ludwig never checked.
+const OTHERS: [&str; 1] = ["modules"];
 
 pub struct GitRefs {
     boxes: GitBox,
@@ -43,21 +30,6 @@ impl GitRefs {
             .map_err(|_| RefsError("git listed a name that isn't UTF-8".into()))?;
         Ok(printed.lines().map(RefName::from).collect())
     }
-}
-
-/// The setting, if its key is of the pattern: where the pattern has a `*`, the key has a
-/// name of its own, such as a remote's.
-fn fits(key: &RefName, pattern: &RefName) -> Option<RefName> {
-    let (key_text, pattern) = (&*key.0, &*pattern.0);
-    let fits = match pattern.split_once('*') {
-        Some((before, after)) => {
-            key_text.len() > before.len() + after.len()
-                && key_text.starts_with(before)
-                && key_text.ends_with(after)
-        }
-        None => key_text == pattern,
-    };
-    fits.then(|| key.clone())
 }
 
 impl Refs for GitRefs {
@@ -96,31 +68,18 @@ impl Refs for GitRefs {
                 }
             }
         }
-        let settings = git.settings().iter();
-        let keys: Vec<RefName> = settings.map(|(key, _)| key.as_str().into()).collect();
-        for key in &keys {
-            let remote = key.0.strip_prefix("remote.");
-            let remote = remote.and_then(|rest| rest.strip_suffix(".url"));
-            if let Some(remote) = remote
-                && !list.remotes.iter().any(|known| known.0 == remote)
-            {
-                list.remotes.push(remote.into());
-            }
-        }
-        let patterns = OBEYED.map(RefName::from);
-        let set = keys.iter().filter_map(|key| {
-            let fits = patterns.iter().find_map(|pattern| fits(key, pattern));
-            fits.map(|key| format!("{key} in .git/config"))
-        });
-        let hooks = git
-            .present(&HOOKS)
-            .into_iter()
-            .map(|hook| format!(".git/{hook}"));
-        for obeyed in hooks.chain(set) {
-            if !list.obeyed.contains(&obeyed) {
-                list.obeyed.push(obeyed);
-            }
-        }
+        list.settings = git.settings().to_vec();
+        let hooks: checkouts::RepoPath = "hooks".parse().expect("a plain path");
+        let hooks = match git.listed(&hooks) {
+            Ok(hooks) => hooks.unwrap_or_default(),
+            // A link or a file in its place: not git's own.
+            Err(_) => vec![String::new()],
+        };
+        // git's samples run nothing: only a hook without the suffix does.
+        let hooks = hooks.into_iter().filter(|hook| !hook.ends_with(".sample"));
+        let hooks = hooks.map(|hook| format!("hooks/{hook}").trim_end_matches('/').to_owned());
+        let others = git.present(&OTHERS).into_iter().map(str::to_owned);
+        list.files = hooks.chain(others).collect();
         Ok(list)
     }
 

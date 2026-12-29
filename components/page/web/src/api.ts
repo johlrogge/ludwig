@@ -139,6 +139,8 @@ export interface Push {
   readonly text: string;
   /** `git -C <path> push origin master 0.69.1`, to copy and run. */
   readonly command: string;
+  /** Where the push goes: the remote's url, without a password. */
+  readonly url: string;
   /**
    * What the repo's `.git` sets that the push obeys and a session can write, such as a
    * pre-push hook, ready to show; null if nothing.
@@ -548,7 +550,7 @@ export interface Deck {
   readonly notResponding: NotResponding | null;
   /** The ids of its questions that a session of it waits for an answer to now. */
   readonly asking: readonly number[];
-  /** Its questions and documents in `waiting`. */
+  /** Its questions and documents in `waiting`, and its push in `pushes`. */
   readonly forYou: number;
   /** Messages to it that no session has taken. */
   readonly untaken: number;

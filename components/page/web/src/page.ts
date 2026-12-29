@@ -1054,7 +1054,9 @@ function runCard(state: State, run: RunCard): View<Action> {
  * it as code to select and copy: the operator runs it himself, and nothing here does. It
  * goes by itself once a look finds it pushed.
  */
-function pushCard({ repo, color, text, command, warning }: Push): View<Action> {
+function pushCard(
+  { repo, color, text, command, url, warning }: Push,
+): View<Action> {
   return h(
     "div",
     {
@@ -1074,6 +1076,7 @@ function pushCard({ repo, color, text, command, warning }: Push): View<Action> {
       "div",
       { class: "content" },
       h("p", { class: "text" }, text),
+      h("p", { class: "to" }, `It goes to ${url}`),
       h("pre", { class: "command" }, h("code", {}, command)),
       warning === null ? null : h("p", { class: "warning" }, warning),
     ),

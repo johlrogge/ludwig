@@ -145,10 +145,61 @@ fn a_release_to_push_is_on_the_deck_and_waits_for_the_operator() {
             "color": shown["color"],
             "text": "To push to origin: master +1, tag 0.69.1",
             "command": "git -C /projects/mdma push origin master 0.69.1",
+            "url": "git@example.com:origin.git",
             "warning": null,
         })
     );
     assert_eq!(pushing.problem(), None);
+    let for_you = view.decks.iter().map(|deck| deck.for_you);
+    assert_eq!(
+        for_you.collect::<Vec<_>>(),
+        [0, 1],
+        "mdma's push is for him"
+    );
+}
+
+#[test]
+fn develop_alone_is_not_for_the_operator() {
+    let pushing = Pushing::open();
+    let develop = pushing.refs.commit(pushing.mdma(), &[&pushing.base]);
+    pushing.refs.head(pushing.mdma(), "develop", &develop, None);
+    pushing.hub.refresh_pushes();
+    let view = pushing.view();
+    assert_eq!(
+        view.decks[1].to_push.clone().map(String::from).as_deref(),
+        Some("to push: develop +1")
+    );
+    assert_eq!(view.decks[1].for_you, 0);
+}
+
+#[test]
+fn what_was_pushed_while_a_look_failed_is_told_at_the_next_good_one() {
+    for give_up in [false, true] {
+        let pushing = Pushing::open();
+        let tips = pushing.release();
+        pushing.hub.refresh_pushes();
+        match give_up {
+            true => pushing.hub.give_up_refresh_pushes(),
+            false => {
+                let why = RefsError("git failed: no".into());
+                pushing.refs.fails(pushing.mdma(), Some(why));
+                pushing.hub.refresh_pushes();
+            }
+        }
+        assert_eq!(pushing.view().pushes, [], "what it found is not shown");
+        for (branch, tip) in ["develop", "master"].iter().zip(&tips) {
+            pushing
+                .refs
+                .tracking(pushing.mdma(), format!("origin/{branch}"), tip);
+        }
+        pushing.refs.fails(pushing.mdma(), None);
+        pushing.hub.refresh_pushes();
+        assert_eq!(
+            pushing.told(),
+            ["Pushed to origin: develop, master, tag 0.69.1."],
+            "given up: {give_up}"
+        );
+    }
 }
 
 #[test]
