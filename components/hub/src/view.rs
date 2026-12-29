@@ -6,6 +6,7 @@ use bus::RepoName;
 use bus::view::show_time;
 use chrono::TimeZone;
 use devices::DeviceId;
+use program::quoted;
 use runner::{Run, RunId, TOTAL_MEMORY};
 use serde::Serialize;
 
@@ -201,34 +202,5 @@ where
             last: last.0.clone(),
             continue_failed: continue_failed(*at, *begun),
         },
-    }
-}
-
-/// A name or a path as one word in a shell.
-fn quoted(name: &str) -> String {
-    let plain = |c: char| c.is_alphanumeric() || "-_./".contains(c);
-    if name.chars().all(plain) && !name.starts_with('-') {
-        return name.to_owned();
-    }
-    format!("'{}'", name.replace('\'', r"'\''"))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_name_is_one_word_in_the_command_to_join() {
-        for (name, word) in [
-            ("utsikt", "utsikt"),
-            (
-                "/projects/ludwig/target/debug/ludwig",
-                "/projects/ludwig/target/debug/ludwig",
-            ),
-            ("my repo", "'my repo'"),
-            ("it's; ls", r"'it'\''s; ls'"),
-        ] {
-            assert_eq!(quoted(name), word);
-        }
     }
 }

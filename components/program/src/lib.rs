@@ -1,6 +1,7 @@
 //! Finding another program and asking it something, within a time limit.
 
 mod call;
+mod shell;
 
 use std::ffi::OsStr;
 use std::fs;
@@ -8,6 +9,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 pub use call::{CAP, CallError, MARGIN, Ran, call, call_with, run};
+pub use shell::quoted;
 
 /// A program by its full path, if it was found.
 #[derive(Debug, Clone, PartialEq, Eq)]

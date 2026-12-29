@@ -94,40 +94,58 @@ const GUARD: &str = r#"[ "$("$1" -L -c %d:%i -- "$2")" = "$3" ] || {
     echo "$2 is not the .git that Ludwig checked" >&2; exit 125; }
 shift 3; exec "$@""#;
 
-pub struct GitCheckouts {
-    /// For diffs of Ludwig's own copies, which no repo has a say in.
-    git: Program,
+/// git in its box, for any repo: what Ludwig reads of a `.git` goes through this, never
+/// through a git of its own.
+pub struct GitBox {
     boxer: Boxer,
-    /// Where the files of each tree are kept, by its id, for the operator alone.
-    store: PathBuf,
 }
 
-impl GitCheckouts {
-    pub fn new(git: Program, boxer: Boxer, store: PathBuf) -> Self {
-        Self { git, boxer, store }
+/// A repo's `.git`, opened, checked and its settings settled: git asks it what it holds,
+/// in its box, and nothing else.
+pub struct OpenGit<'a> {
+    with: &'a GitBox,
+    opened: Opened,
+    /// The settings of its own `.git/config`, as `git config --list` gives them: each
+    /// key, its section and name in lowercase, and its value.
+    settings: Vec<(String, String)>,
+}
+
+impl GitBox {
+    pub fn new(boxer: Boxer) -> Self {
+        Self { boxer }
     }
 
     /// git as it is, outside any box: for tests of repos that they made themselves.
-    #[cfg(test)]
-    fn unboxed(store: PathBuf) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn unboxed() -> Self {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let git = Program::find("git", &path);
         let found = |name| Program::find(name, &path).path().unwrap().to_owned();
-        let (sh, stat, path) = (found("sh"), found("stat"), git.path().unwrap().to_owned());
-        let boxer: Boxer = Box::new(move |git_dir| {
+        let (sh, stat, git) = (found("sh"), found("stat"), found("git"));
+        Self::new(Box::new(move |git_dir| {
             Ok(Boxed {
                 line: vec![],
                 git_dir: git_dir.to_owned(),
-                git: path.clone(),
+                git: git.clone(),
                 sh: sh.clone(),
                 stat: stat.clone(),
             })
-        });
-        Self::new(git, boxer, store)
+        }))
     }
 
-    /// The repo's `.git`, opened once and never through a link: what is checked here is
-    /// what every git of the tree reads, whatever has the name by then.
+    /// The repo's `.git`, opened once and never through a link, and refused if its own
+    /// settings could have git fetch, or read what isn't in it: what is checked here is
+    /// what every git of it reads, whatever has the name by then.
+    pub fn read(&self, repo: &Path) -> Result<OpenGit<'_>, CheckoutError> {
+        let opened = self.open(repo)?;
+        let mut git = OpenGit {
+            with: self,
+            opened,
+            settings: Vec::new(),
+        };
+        git.settings = git.settle()?;
+        Ok(git)
+    }
+
     fn open(&self, repo: &Path) -> Result<Opened, CheckoutError> {
         use rustix::fs::{AtFlags, Mode, OFlags};
         let no_repo = |why: String| CheckoutError::NoRepo {
@@ -156,15 +174,17 @@ impl GitCheckouts {
             _fd: fd,
         })
     }
+}
 
+impl OpenGit<'_> {
     /// git, in its box, on the opened `.git`, with nothing of the operator's and the
     /// overrides, but without a `--git-dir`. Also where the `.git` is in the box.
-    fn boxed(&self, opened: &Opened) -> Result<(Command, PathBuf), CheckoutError> {
-        let boxed = (self.boxer)(&opened.dir).map_err(CheckoutError::Git)?;
+    fn boxed(&self) -> Result<(Command, PathBuf), CheckoutError> {
+        let boxed = (self.with.boxer)(&self.opened.dir).map_err(CheckoutError::Git)?;
         let mut line = boxed.line;
         line.extend([boxed.sh.into(), "-c".into(), GUARD.into(), "sh".into()]);
         line.extend([boxed.stat.into(), boxed.git_dir.clone().into()]);
-        line.extend([opened.identity.clone().into(), boxed.git.into()]);
+        line.extend([self.opened.identity.clone().into(), boxed.git.into()]);
         let [first, rest @ ..] = &line[..] else {
             unreachable!("the line has the guard");
         };
@@ -178,8 +198,8 @@ impl GitCheckouts {
     }
 
     /// git, in its box, on the opened `.git`.
-    fn git(&self, opened: &Opened) -> Result<Command, CheckoutError> {
-        let (mut command, git_dir) = self.boxed(opened)?;
+    fn git(&self) -> Result<Command, CheckoutError> {
+        let (mut command, git_dir) = self.boxed()?;
         let mut flag = OsString::from("--git-dir=");
         flag.push(&git_dir);
         command.arg(flag);
@@ -187,23 +207,71 @@ impl GitCheckouts {
         Ok(command)
     }
 
-    fn ask(&self, opened: &Opened, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CheckoutError> {
-        let mut git = self.git(opened)?;
+    /// What git prints for `args`, given `input`; an error if it fails.
+    pub fn ask(&self, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CheckoutError> {
+        let mut git = self.git()?;
         git.args(args);
         let failed = |e: CallError| CheckoutError::Git(e.to_string());
         let output = call_with(&mut git, input, LIMIT).map_err(failed)?;
         Ok(output.to_vec())
     }
 
-    /// Refused if the repo's own settings could have git fetch, or read what isn't in it.
-    fn settle(&self, opened: &Opened) -> Result<(), CheckoutError> {
-        let (mut git, git_dir) = self.boxed(opened)?;
+    /// The settings of the repo's own `.git/config`, each key's section and name in
+    /// lowercase.
+    pub fn settings(&self) -> &[(String, String)] {
+        &self.settings
+    }
+
+    /// Which of these files, as named in `.git`, are there, links too, without following
+    /// one.
+    pub fn present<'a>(&self, files: &[&'a str]) -> Vec<&'a str> {
+        use rustix::fs::AtFlags;
+        let there = |file: &&str| {
+            rustix::fs::statat(&self.opened._fd, *file, AtFlags::SYMLINK_NOFOLLOW).is_ok()
+        };
+        files.iter().copied().filter(there).collect()
+    }
+
+    /// Refused if the repo's own settings could have git fetch, or read what isn't in it;
+    /// else they all.
+    fn settle(&self) -> Result<Vec<(String, String)>, CheckoutError> {
+        let (mut git, git_dir) = self.boxed()?;
         let file = git_dir.join("config");
         git.arg("config").arg("--file").arg(file);
         git.args(["--no-includes", "--list", "-z"]);
         let failed = |e: CallError| CheckoutError::Git(e.to_string());
         let listed = call_with(&mut git, &[], LIMIT).map_err(failed)?;
-        settings(&listed)
+        settings(&listed)?;
+        Ok(pairs(&listed))
+    }
+}
+
+pub struct GitCheckouts {
+    /// For diffs of Ludwig's own copies, which no repo has a say in.
+    git: Program,
+    boxes: GitBox,
+    /// Where the files of each tree are kept, by its id, for the operator alone.
+    store: PathBuf,
+}
+
+impl GitCheckouts {
+    pub fn new(git: Program, boxes: GitBox, store: PathBuf) -> Self {
+        Self { git, boxes, store }
+    }
+
+    /// git as it is, outside any box: for tests of repos that they made themselves.
+    #[cfg(test)]
+    fn unboxed(store: PathBuf) -> Self {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        Self::new(Program::find("git", &path), GitBox::unboxed(), store)
+    }
+
+    fn open(&self, repo: &Path) -> Result<OpenGit<'_>, CheckoutError> {
+        self.boxes.read(repo)
+    }
+
+    fn ask(&self, opened: &OpenGit, args: &[&str], input: &[u8]) -> Result<Vec<u8>, CheckoutError> {
+        opened.ask(args, input)
     }
 
     /// The files of `paths` at the tip of `branch`, each a text file whose bytes hash to
@@ -215,7 +283,6 @@ impl GitCheckouts {
         paths: &[RepoPath],
     ) -> Result<Vec<(Entry, Vec<u8>)>, CheckoutError> {
         let repo = &self.open(repo)?;
-        self.settle(repo)?;
         let tip = format!("refs/heads/{branch}^{{commit}}");
         let verify = ["rev-parse", "--verify", "--quiet", "--end-of-options", &tip];
         let commit = match self.ask(repo, &verify, &[]) {
@@ -393,6 +460,30 @@ fn settings(listed: &[u8]) -> Result<(), CheckoutError> {
         }
     }
     Ok(())
+}
+
+/// The settings, as `git config --list -z` lists them: each key, its section and name in
+/// lowercase, and its value.
+fn pairs(listed: &[u8]) -> Vec<(String, String)> {
+    let listed = listed.split(|&b| b == 0).filter(|s| !s.is_empty());
+    // As git compares a key: its section and its name in lowercase, and what is between
+    // them, such as a remote's name, as it is.
+    let lowercase = |key: &str| {
+        let (section, rest) = key.split_once('.').unwrap_or((key, ""));
+        let section = section.to_ascii_lowercase();
+        match rest.rsplit_once('.') {
+            Some((between, name)) => {
+                format!("{section}.{between}.{}", name.to_ascii_lowercase())
+            }
+            None => format!("{section}.{}", rest.to_ascii_lowercase()),
+        }
+    };
+    let pair = |setting: &[u8]| {
+        let setting = String::from_utf8_lossy(setting);
+        let (key, value) = setting.split_once('\n').unwrap_or((&setting, ""));
+        (lowercase(key), value.to_owned())
+    };
+    listed.map(pair).collect()
 }
 
 /// What `git cat-file --batch` gave for `count` objects: each one's id and bytes.

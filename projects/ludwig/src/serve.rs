@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bus::{Ask, Door, MessageId, Parts, Refusal, RepoName, SendKey, Speaker};
-use checkouts::GitCheckouts;
+use checkouts::{GitBox, GitCheckouts};
 use chrono::{Local, Utc};
 use errand::BoxedErrands;
 use fact_log::FileLog;
@@ -269,11 +269,15 @@ fn runner(
 
 /// The files that errands run on, read by a git in a box of its own, and kept in `store`.
 fn checkouts(path: &OsStr, store: std::path::PathBuf) -> GitCheckouts {
-    let tools = Tools::find(path);
     let git = Program::find("git", path);
-    let found = ["sh", "stat"].map(|name| Program::find(name, path));
-    let found = [git.clone(), found[0].clone(), found[1].clone()];
-    let boxer: checkouts::Boxer = Box::new(move |git_dir| {
+    GitCheckouts::new(git, GitBox::new(boxer(path)), store)
+}
+
+/// git in a box of its own, for one repo's `.git` at a time.
+fn boxer(path: &OsStr) -> checkouts::Boxer {
+    let tools = Tools::find(path);
+    let found = ["git", "sh", "stat"].map(|name| Program::find(name, path));
+    Box::new(move |git_dir| {
         let programs = found
             .iter()
             .map(|program| program.path().map_err(|e| e.to_string()));
@@ -287,8 +291,7 @@ fn checkouts(path: &OsStr, store: std::path::PathBuf) -> GitCheckouts {
             sh,
             stat,
         })
-    });
-    GitCheckouts::new(git, boxer, store)
+    })
 }
 
 /// Where the repos' secrets come from: each repo's token is read by the daemon alone, and
