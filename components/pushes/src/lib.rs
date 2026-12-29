@@ -307,7 +307,6 @@ impl Flow {
     }
 }
 
-/// The url of each remote, by its name.
 /// The urls of each remote, by its name: a push goes to every one of them.
 fn remotes(list: &RefList) -> Vec<(RefName, Vec<RefName>)> {
     let urls = list.settings.iter().filter_map(|(key, url)| {
@@ -618,31 +617,28 @@ fn plain_url(url: &RefName) -> Option<()> {
     (url.chars().all(fine) && (scp || scheme)).then_some(())
 }
 
-/// A url as the page shows it, never with a password: an https url without what it holds
-/// before its host, which may be a token; an ssh url with its user, but not what follows
-/// a `:` there.
+/// A url as the page shows it, never with a password: a `scheme://` url without what it
+/// holds before its host, which may be a token, but an ssh url with its user, without
+/// what follows a `:` there.
 fn shown_url(url: &RefName) -> Line {
     let url = &*url.0;
-    for scheme in ["https://", "ssh://"] {
-        let Some(rest) = url.strip_prefix(scheme) else {
-            continue;
-        };
-        let (authority, path) = match rest.split_once('/') {
-            Some((authority, path)) => (authority, Some(path)),
-            None => (rest, None),
-        };
-        let Some((userinfo, host)) = authority.rsplit_once('@') else {
-            continue;
-        };
-        let userinfo = match (scheme, userinfo.split_once(':')) {
-            ("https://", _) => "…".to_owned(),
-            (_, Some((user, _))) => format!("{user}:…"),
-            (_, None) => userinfo.to_owned(),
-        };
-        let path = path.map_or(String::new(), |path| format!("/{path}"));
-        return Line(format!("{scheme}{userinfo}@{host}{path}"));
-    }
-    Line(url.to_owned())
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Line(url.to_owned());
+    };
+    let (authority, path) = match rest.split_once('/') {
+        Some((authority, path)) => (authority, Some(path)),
+        None => (rest, None),
+    };
+    let Some((userinfo, host)) = authority.rsplit_once('@') else {
+        return Line(url.to_owned());
+    };
+    let userinfo = match (scheme, userinfo.split_once(':')) {
+        ("ssh", Some((user, _))) => format!("{user}:…"),
+        ("ssh", None) => userinfo.to_owned(),
+        _ => "…".to_owned(),
+    };
+    let path = path.map_or(String::new(), |path| format!("/{path}"));
+    Line(format!("{scheme}://{userinfo}@{host}{path}"))
 }
 
 fn parts<'a>(branches: impl Iterator<Item = &'a Ahead>, tags: &[Branch]) -> Vec<String> {

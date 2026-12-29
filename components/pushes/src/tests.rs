@@ -344,6 +344,12 @@ fn the_item_says_where_the_push_goes_and_warns_unless_by_ssh_or_https() {
         ("ssh://git@-host/mdma", "ssh://git@-host/mdma", false),
         ("ssh://n:secret@host/mdma", "ssh://n:…@host/mdma", true),
         ("ssh://host:2222/mdma", "ssh://host:2222/mdma", true),
+        ("http://n:token@host/mdma", "http://…@host/mdma", false),
+        (
+            "git+ssh://n:token@host/mdma",
+            "git+ssh://…@host/mdma",
+            false,
+        ),
     ] {
         let (refs, base) = pushed();
         refs.setting(repo(), "remote.origin.url", url);
