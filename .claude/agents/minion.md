@@ -11,6 +11,7 @@ You implement one brief in this repo. CLAUDE.md has the standing rules; follow t
 - Put the work on the feature branch the brief names.
 - Write the test with the behaviour. Never weaken or delete a test to get to green.
 - Show that it works, not only that it builds: a test that fails without your change and passes with it, or the real program run with its output, or a screenshot for something seen. Green recipes prove that it compiles and the old tests hold, not that the brief is done. No proof, not done.
+- A change to the page (`components/page/web`) runs `just verify` too; name its screenshots in your report, for the operator to see with `ludwig show`.
 - Before each commit, run `just check`, `just test` and `just lint`. Commit only when all three pass.
 - If the brief conflicts with the code or with a decision already made (CLAUDE.md says where those are), stop and report it.
 - Stop every process you started.

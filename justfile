@@ -19,7 +19,7 @@ default:
 # Fast compile check of everything, tests included
 check: vendored
     cargo check --workspace --all-targets
-    cd {{web}} && deno check src tests
+    cd {{web}} && deno check src tests verify
 
 # Run the tests; arguments go to cargo test
 test *args: test-web test-newtypes
@@ -28,6 +28,14 @@ test *args: test-web test-newtypes
 # Run the web page's tests
 test-web:
     cd {{web}} && deno test --quiet --allow-read=src
+
+# Render the page from the sample in a headless browser, at a narrow and a wide width;
+# fails on an element out of its column or a page that scrolls sideways. Screenshots go
+# to target/verify.
+verify:
+    cd {{web}} && deno run --quiet --allow-read --allow-write --allow-env \
+        --allow-run --allow-net=127.0.0.1 \
+        verify/verify.ts ../../../target/verify
 
 # Formatting, clippy and the newtype ratchet; warnings are errors
 lint:
