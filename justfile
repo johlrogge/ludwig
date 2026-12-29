@@ -22,18 +22,27 @@ check: vendored
     cd {{web}} && deno check src tests
 
 # Run the tests; arguments go to cargo test
-test *args: test-web
+test *args: test-web test-newtypes
     cargo test --workspace {{args}}
 
 # Run the web page's tests
 test-web:
     cd {{web}} && deno test --quiet --allow-read=src
 
-# Formatting and clippy; warnings are errors
+# Formatting, clippy and the newtype ratchet; warnings are errors
 lint:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cd {{web}} && deno fmt --check && deno lint
+    lints/newtypes.sh check
+
+# Lower lints/newtypes.baseline to the counts now; `--moved` when code moved files
+newtypes-baseline *args:
+    lints/newtypes.sh baseline {{args}}
+
+# The newtype ratchet's own tests, on fixtures in a temporary directory
+test-newtypes:
+    lints/newtypes_test.sh
 
 # Format the code
 fmt:
