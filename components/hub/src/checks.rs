@@ -1,16 +1,21 @@
 //! Whether the sessions that Ludwig started still hear it. One that works without a hook
 //! for long, or leaves a message to its repo untaken, gets a message from Ludwig itself that
 //! wants a reply; one that doesn't take that in time is not responding, and is restarted
-//! with its conversation, at most once an hour. Never a fact: the messages are, and so are
-//! the restarts and the news of a block told to the coordinator, which the bus folds; the
-//! rest begins again when the daemon restarts.
+//! with its conversation, at most once an hour. The reply word is held against the repo's
+//! deck, and one that doesn't fit is asked again, then told to the coordinator. Never a
+//! fact: the messages are, and so are the restarts, the steps with a check's reply and the
+//! news of a block told to the coordinator, which the bus folds; the rest begins again when
+//! the daemon restarts.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use bus::view::show_time;
-use bus::{Awaiting, BlockNews, Ended, MessageId, RepoName};
+use bus::{Awaiting, BlockNews, Ended, MessageId, OtherWord, RepoName, Said, WaitsOn};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
+use issue::IssueNumber;
+
+use crate::runs::Stale;
 use runner::RunId;
 use serde::Serialize;
 
@@ -362,6 +367,263 @@ pub fn block_told(repo: &RepoName, block: &bus::Block, news: BlockNews) -> Strin
         ),
     };
     format!("{repo} is blocked{about}: {} ({news})", block.reason)
+}
+
+/// What of a repo's deck its reply to a check is held against.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Stands {
+    /// Its issues that are doing: named with `ludwig doing --issue`, or marked doing.
+    pub doing: Vec<IssueNumber>,
+    /// What its block waits on, if a block of it stands.
+    pub block: Option<WaitsOn>,
+    /// The messages to it that wait for it: [`bus::Bus::owed_by`].
+    pub owes: Vec<MessageId>,
+}
+
+/// How a reply to a check doesn't fit the deck.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Misfit {
+    /// It took the check, and gave no reply in time.
+    NoReply,
+    /// It is none of the words.
+    Unknown(OtherWord),
+    /// Working, while no issue is doing.
+    NotDoing,
+    /// Blocked, while no block stands.
+    NotBlocked,
+    /// Blocked, on something Ludwig doesn't know: neither the operator nor a repo. Only a
+    /// misfit until Ludwig asked; the coordinator heard of the block when it was said.
+    WaitsOnUnknown,
+    /// Idle, while this stands.
+    NotIdle(Stands),
+}
+
+/// Whether Ludwig asked the repo again already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    Not,
+    Again,
+}
+
+/// How what the repo said fits the deck. `working` fits an issue that is doing, `blocked` a
+/// block that stands, on the operator or a repo, or on something else once Ludwig asked,
+/// whatever it replied then; and `idle` neither, with nothing that waits for it.
+pub fn misfit(said: Option<&Said>, stands: &Stands, asked: Asked) -> Option<Misfit> {
+    match (said, &stands.block, asked) {
+        // Asked, it keeps its block on something: the coordinator heard of that when it was said.
+        (Some(Said::Blocked | Said::Other(_)), Some(WaitsOn::Something), Asked::Again) => None,
+        (None, ..) => Some(Misfit::NoReply),
+        (Some(Said::Other(word)), ..) => Some(Misfit::Unknown(word.clone())),
+        (Some(Said::Working), ..) => stands.doing.is_empty().then_some(Misfit::NotDoing),
+        (Some(Said::Blocked), None, _) => Some(Misfit::NotBlocked),
+        (Some(Said::Blocked), Some(WaitsOn::Something), Asked::Not) => Some(Misfit::WaitsOnUnknown),
+        (Some(Said::Blocked), Some(_), _) => None,
+        (Some(Said::Idle), ..) => {
+            (*stands != Stands::default()).then(|| Misfit::NotIdle(stands.clone()))
+        }
+    }
+}
+
+/// What Ludwig does with a check. Every check ends in [`Settle`](Self::Settle) or
+/// [`Tell`](Self::Tell), within twice [`ANSWER`] while Ludwig can tell what runs; while it
+/// can't, the check waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReplyStep {
+    /// It fits, or was made to, or the coordinator heard that it is not responding: nobody
+    /// hears of it.
+    Settle,
+    /// Ask the repo itself, once.
+    FollowUp(Misfit),
+    /// Tell the coordinator, once.
+    Tell(Told),
+}
+
+/// What the coordinator is told of a check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Told {
+    /// Its session ended before it took the check.
+    Untaken,
+    /// What didn't fit, and why Ludwig didn't ask, or asked in vain.
+    Unmade(Misfit, Unmade),
+}
+
+/// Why a misfit was not made true.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unmade {
+    /// Ludwig asked again, in vain.
+    Asked,
+    /// The session that the check was for ended before Ludwig could ask.
+    Ended,
+    /// It ended before it replied to Ludwig's follow-up.
+    EndedAsked,
+}
+
+/// What the run that the check was for did since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Run {
+    Runs,
+    Ended,
+}
+
+impl Run {
+    /// From what runs for the repo now, as the last look found it, for a check sent `at`:
+    /// it runs while a run that started by then runs; anything else, a newer run included,
+    /// is an end. Nothing while what runs can't be told, as
+    /// [`Runs::read_run_of`](crate::runs::Runs::read_run_of) has it.
+    pub fn of(now: Result<Option<&runner::Run>, Stale>, at: DateTime<Utc>) -> Option<Self> {
+        match now {
+            Ok(Some(runner::Run::Running { since, .. })) if *since <= at => Some(Self::Runs),
+            Err(Stale) => None,
+            Ok(_) => Some(Self::Ended),
+        }
+    }
+}
+
+/// What to do with a check, from what the repo replied, to the follow-up or else to the
+/// check, held against what stands now. A reply is waited for [`ANSWER`], first to the
+/// check and then to the follow-up, while the run that it was for runs. A check that wasn't
+/// taken in time while it runs is settled: it is not responding, which the coordinator hears
+/// of. A session that ended gets no follow-up, and the coordinator hears of it at once.
+pub fn reply_step(
+    ping: &bus::Ping,
+    stands: &Stands,
+    run: Run,
+    now: DateTime<Utc>,
+) -> Option<ReplyStep> {
+    let due = |at| now - at >= ANSWER;
+    match &ping.follow_up {
+        None => {
+            let misfit = match (&ping.reply, ping.taken_by, due(ping.at), run) {
+                (None, None, _, Run::Ended) => return Some(ReplyStep::Tell(Told::Untaken)),
+                (None, _, false, Run::Runs) => return None,
+                // Not responding, which the coordinator hears of.
+                (None, None, true, Run::Runs) => None,
+                (said, ..) => misfit(said.as_ref(), stands, Asked::Not),
+            };
+            Some(match (misfit, run) {
+                (None, _) => ReplyStep::Settle,
+                (Some(misfit), Run::Runs) => ReplyStep::FollowUp(misfit),
+                (Some(misfit), Run::Ended) => ReplyStep::Tell(Told::Unmade(misfit, Unmade::Ended)),
+            })
+        }
+        Some(follow_up) => {
+            let replied = &follow_up.reply;
+            let said = replied.as_ref().or(ping.reply.as_ref());
+            Some(
+                match (
+                    misfit(said, stands, Asked::Again),
+                    replied,
+                    due(follow_up.at),
+                    run,
+                ) {
+                    (_, None, false, Run::Runs) => return None,
+                    (None, ..) => ReplyStep::Settle,
+                    (Some(misfit), None, _, Run::Ended) => {
+                        ReplyStep::Tell(Told::Unmade(misfit, Unmade::EndedAsked))
+                    }
+                    (Some(misfit), ..) => ReplyStep::Tell(Told::Unmade(misfit, Unmade::Asked)),
+                },
+            )
+        }
+    }
+}
+
+impl Stands {
+    /// What of it keeps the repo from being idle, in these words.
+    fn busy(
+        &self,
+        blocked: &str, // newtype: words of a message
+        doing: impl Fn(String) -> String,
+        owes: impl Fn(String) -> String,
+    ) -> Vec<String> {
+        let blocked = self.block.as_ref().map(|_| blocked.to_owned());
+        let doing = (!self.doing.is_empty()).then(|| doing(joined(&self.doing)));
+        let owes = (!self.owes.is_empty()).then(|| owes(joined(&self.owes)));
+        [blocked, doing, owes].into_iter().flatten().collect()
+    }
+}
+
+// newtype: words of a message
+fn joined<T: Display>(items: &[T]) -> String {
+    let items: Vec<_> = items.iter().map(ToString::to_string).collect();
+    items.join(", ")
+}
+
+/// What Ludwig asks the repo, in its message `id`, when what it did with the check `ping`
+/// doesn't fit.
+// newtype: the text of a message, as for the other tellings here
+pub fn follow_up(ping: MessageId, misfit: &Misfit, id: MessageId) -> String {
+    let what = match misfit {
+        Misfit::NoReply => "You took it, but didn't reply.".to_owned(),
+        Misfit::Unknown(word) => format!(
+            "Ludwig doesn't know `{word}`: the reply is one word, working, blocked or idle."
+        ),
+        Misfit::NotDoing => "You said working, but no issue of yours is doing: set the one you \
+             work on to `status: doing` and run `ludwig doing --issue <N>`."
+            .to_owned(),
+        Misfit::NotBlocked => "You said blocked, but no block of yours stands: run `ludwig \
+             blocked --on operator \"<why>\"` or `ludwig blocked --on <repo> \"<why>\"`, or \
+             without `--on` if you wait on something else."
+            .to_owned(),
+        Misfit::WaitsOnUnknown => "You said blocked, but Ludwig doesn't know what your block \
+             waits on: if it waits for the operator's answer, run `ludwig blocked --on operator \
+             \"<why>\"`; if for another repo, `ludwig blocked --on <repo> \"<why>\"`; if for \
+             neither, leave it as it is."
+            .to_owned(),
+        Misfit::NotIdle(stands) => {
+            let busy = stands.busy(
+                "a block of yours stands: run `ludwig unblocked` if you go on",
+                |doing| {
+                    format!("{doing} still doing: set it to `status: open` if you don't work on it")
+                },
+                |owes| {
+                    format!(
+                        "messages {owes} wait for you: take them with `ludwig inbox`, and reply"
+                    )
+                },
+            );
+            format!("You said idle, but {}.", busy.join("; "))
+        }
+    };
+    format!(
+        "About Ludwig's check {ping}: {what} Then reply with one word, what your repo does: \
+         `ludwig reply {id} working`, `ludwig reply {id} blocked` or `ludwig reply {id} idle`."
+    )
+}
+
+/// What the coordinator is told when the repo didn't make what it did with the check
+/// `ping` true.
+// newtype: the text of a message, as for the other tellings here
+pub fn misfit_told(repo: &RepoName, ping: MessageId, told: &Told) -> String {
+    let (misfit, unmade) = match told {
+        Told::Untaken => {
+            return format!(
+                "{repo}, on Ludwig's check {ping}: its session ended before it took the check."
+            );
+        }
+        Told::Unmade(misfit, unmade) => (misfit, unmade),
+    };
+    let what = match misfit {
+        Misfit::NoReply => "it took it, but gave no reply".to_owned(),
+        Misfit::Unknown(word) => format!("it replied `{word}`, none of working, blocked or idle"),
+        Misfit::NotDoing => "it says working, but no issue of it is doing".to_owned(),
+        Misfit::NotBlocked => "it says blocked, but no block of it stands".to_owned(),
+        Misfit::WaitsOnUnknown => "it says blocked, and Ludwig doesn't know what on".to_owned(),
+        Misfit::NotIdle(stands) => {
+            let busy = stands.busy(
+                "a block stands",
+                |doing| format!("{doing} doing"),
+                |owes| format!("messages {owes} wait for it"),
+            );
+            format!("it says idle, but {}", busy.join("; "))
+        }
+    };
+    let unmade = match unmade {
+        Unmade::Asked => "it didn't make that true when Ludwig asked it again",
+        Unmade::Ended => "its session ended before Ludwig could ask again",
+        Unmade::EndedAsked => "its session ended before it replied to Ludwig's follow-up",
+    };
+    format!("{repo}, on Ludwig's check {ping}: {what}; {unmade}.")
 }
 
 /// What the coordinator is told when a repo is not responding.

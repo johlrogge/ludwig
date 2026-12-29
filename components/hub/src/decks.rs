@@ -303,6 +303,19 @@ impl Sources<'_> {
         named.collect()
     }
 
+    /// What of the repo's deck a reply to Ludwig's check is held against: the issues its deck
+    /// shows it on, its block, and what waits for it.
+    pub fn stands_of(&self, repo: &RepoName) -> crate::checks::Stands {
+        let named = self.named_of(repo);
+        let stale = |number: IssueNumber| !named.iter().any(|(named, ..)| *named == number);
+        let doing = on_issues(self.shelves.of(repo), &named, stale);
+        crate::checks::Stands {
+            doing: doing.into_iter().map(|issue| issue.number).collect(),
+            block: self.block_of(repo).map(|block| block.on.clone()),
+            owes: self.bus.owed_by(repo),
+        }
+    }
+
     /// What a session of the repo does now.
     fn doing_of(&self, repo: &RepoName) -> Option<NowDoing> {
         let goes_on = |key: &_, said: &_| self.goes_on(key, said);

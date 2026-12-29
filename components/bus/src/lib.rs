@@ -11,6 +11,7 @@ mod fact;
 mod once;
 mod options;
 mod parts;
+mod pings;
 mod repo;
 mod repo_messages;
 mod restarts;
@@ -40,6 +41,7 @@ pub use parts::{
     Ask, BadParts, Filled, GivenPart, LONGEST_ANSWER, LONGEST_PART, MOST_PARTS, OpenPart, Part,
     PartAnswer, PartNo, Parts,
 };
+pub use pings::{CheckStep, FollowUp, OtherWord, Ping, Said};
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
 pub use repo_messages::{Incoming, Wants};
@@ -168,6 +170,8 @@ pub struct Bus {
     history: Vec<MessageId>,
     /// The repos that can't go on.
     blocks: BTreeMap<RepoName, Block>,
+    /// Ludwig's checks that a repo hears it.
+    pings: pings::Pings,
     /// What each session's sends with a key recorded.
     sent: BTreeMap<(SessionId, SendKey), Recorded>,
     latest: Option<DateTime<Utc>>,
@@ -346,6 +350,10 @@ impl Bus {
             self.fold_block_told(&repo, news);
             return;
         }
+        if let Value::Check { ping, step } = value {
+            self.fold_check(repo, ping, step, source);
+            return;
+        }
         if let Value::Message { id, text, issue } = value {
             let from = match source {
                 Source::Ludwig => Author::Ludwig,
@@ -516,7 +524,8 @@ impl Bus {
             Value::Restarting { .. }
             | Value::Restarted { .. }
             | Value::Overruled
-            | Value::BlockTold { .. } => {}
+            | Value::BlockTold { .. }
+            | Value::Check { .. } => {}
         }
     }
 

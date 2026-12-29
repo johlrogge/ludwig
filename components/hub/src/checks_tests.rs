@@ -149,11 +149,11 @@ impl Checked {
         messages.map(|m| (m.id, m.text.clone())).collect()
     }
 
+    /// Ludwig's checks of utsikt: not its follow-ups.
     fn pings(&self) -> Vec<MessageId> {
-        self.ludwig_wrote("utsikt")
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect()
+        let wrote = self.ludwig_wrote("utsikt").into_iter();
+        let pings = wrote.filter(|(_, text)| text.starts_with("Ludwig checks that you hear it"));
+        pings.map(|(id, _)| id).collect()
     }
 
     fn told_coordinator(&self) -> Vec<String> {
@@ -251,6 +251,9 @@ fn a_ping_that_is_taken_brings_no_restart() {
     assert_eq!(utsikt.not_responding(), None);
     assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
     assert_eq!(utsikt.starts(), [Conversation::New]);
+    // It takes Ludwig's follow-up as well, which would bring a check of its own untaken.
+    let (follow_up, _) = utsikt.follow_up();
+    utsikt.hub.take(&utsikt.session(), follow_up).unwrap();
     utsikt.minutes(15);
     utsikt.check();
     assert_eq!(
@@ -875,4 +878,462 @@ fn news_of_a_block_is_not_told_again_by_a_daemon_that_starts_again() {
     utsikt.minutes(30);
     utsikt.check();
     assert_eq!(utsikt.told_coordinator(), [PUT_OFF, ANSWERED]);
+}
+
+impl Checked {
+    /// utsikt replies to Ludwig's message.
+    fn replies(&self, message: MessageId, text: &str) {
+        let session = self.session();
+        let reply = self.hub.reply_from(&session, message, text.into(), None);
+        reply.unwrap();
+    }
+
+    /// Ludwig's follow-ups to utsikt: not its checks, of which one that is untaken brings
+    /// one more.
+    fn followed_up(&self) -> Vec<(MessageId, String)> {
+        let wrote = self.ludwig_wrote("utsikt").into_iter();
+        let followed = wrote.filter(|(_, text)| text.starts_with("About Ludwig's check"));
+        followed.collect()
+    }
+
+    /// The one follow-up, which the test expects.
+    fn follow_up(&self) -> (MessageId, String) {
+        let followed = self.followed_up();
+        let [follow_up] = &followed[..] else {
+            panic!("{followed:?}");
+        };
+        follow_up.clone()
+    }
+}
+
+/// What Ludwig asks again in its follow-up `id` to the check `ping`.
+fn asked_again(ping: MessageId, what: &str, id: MessageId) -> String {
+    format!(
+        "About Ludwig's check {ping}: {what} Then reply with one word, what your repo \
+         does: `ludwig reply {id} working`, `ludwig reply {id} blocked` or `ludwig reply {id} \
+         idle`."
+    )
+}
+
+const NOT_DOING: &str = "You said working, but no issue of yours is doing: set the one you \
+                         work on to `status: doing` and run `ludwig doing --issue <N>`.";
+
+#[test]
+fn a_reply_that_fits_the_deck_is_no_news() {
+    let (utsikt, ping) = pinged();
+    utsikt.told(Reported::Doing(Doing::Idle));
+    utsikt.replies(ping, " IDLE\n");
+    utsikt.check();
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.followed_up(), []);
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+
+    let (utsikt, ping) = pinged();
+    let session = utsikt.session();
+    let on = WaitsOn::Repo(name("mdma"));
+    let blocked = utsikt
+        .hub
+        .blocked(&session, "No h()".into(), None, on, None);
+    blocked.unwrap();
+    utsikt.replies(ping, "blocked");
+    utsikt.check();
+    // Once settled, what stands later is no matter of the check.
+    assert!(utsikt.hub.unblocked(&session, None, None).unwrap());
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.followed_up(), []);
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+}
+
+#[test]
+fn a_reply_that_does_not_fit_is_asked_again_once_then_told_to_the_coordinator_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.check();
+    let (id, text) = utsikt.follow_up();
+    assert_eq!(text, asked_again(ping, NOT_DOING, id));
+    let incoming = utsikt.hub.next_message(&utsikt.session()).unwrap();
+    assert_eq!((incoming.id, incoming.wants), (id, bus::Wants::Reply));
+    utsikt.minutes(9);
+    utsikt.check();
+    assert_eq!(utsikt.follow_up().0, id, "once");
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+    utsikt.minutes(1);
+    utsikt.check();
+    let told = format!(
+        "utsikt, on Ludwig's check {ping}: it says working, but no issue of it is doing; it \
+         didn't make that true when Ludwig asked it again."
+    );
+    assert_eq!(utsikt.told_coordinator(), std::slice::from_ref(&told));
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [told], "once");
+    assert_eq!(utsikt.follow_up().0, id);
+}
+
+#[test]
+fn a_repo_that_makes_its_reply_true_after_the_follow_up_is_no_news() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "blocked");
+    utsikt.check();
+    let (id, text) = utsikt.follow_up();
+    let what = "You said blocked, but no block of yours stands: run `ludwig blocked --on \
+                operator \"<why>\"` or `ludwig blocked --on <repo> \"<why>\"`, or without \
+                `--on` if you wait on something else.";
+    assert_eq!(text, asked_again(ping, what, id));
+    let session = utsikt.session();
+    let on = WaitsOn::Operator;
+    let blocked = utsikt
+        .hub
+        .blocked(&session, "Which?".into(), None, on, None);
+    blocked.unwrap();
+    utsikt.minutes(10);
+    utsikt.check();
+    utsikt.minutes(10);
+    utsikt.check();
+    let to_coordinator = utsikt.told_coordinator();
+    let about_check = to_coordinator.iter().filter(|text| text.contains("check"));
+    assert_eq!(about_check.count(), 0, "{to_coordinator:?}");
+}
+
+#[test]
+fn the_reply_to_the_follow_up_is_what_counts() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.check();
+    let (id, _) = utsikt.follow_up();
+    utsikt.told(Reported::Doing(Doing::Idle));
+    utsikt.replies(id, "idle");
+    utsikt.check();
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+
+    // One that still doesn't fit is told at once.
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.check();
+    let (id, _) = utsikt.follow_up();
+    utsikt.replies(id, "yes");
+    utsikt.check();
+    let told = format!(
+        "utsikt, on Ludwig's check {ping}: it replied `yes`, none of working, blocked or idle; \
+         it didn't make that true when Ludwig asked it again."
+    );
+    assert_eq!(utsikt.told_coordinator(), [told]);
+}
+
+#[test]
+fn a_reply_that_is_no_known_word_is_asked_again() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "  all good ");
+    utsikt.check();
+    let (id, text) = utsikt.follow_up();
+    let what = "Ludwig doesn't know `all good`: the reply is one word, working, blocked or idle.";
+    assert_eq!(text, asked_again(ping, what, id));
+}
+
+#[test]
+fn idle_does_not_fit_what_waits_for_the_repo() {
+    let (utsikt, ping) = pinged();
+    utsikt.told(Reported::Doing(Doing::Idle));
+    let hello = utsikt.hub.write_to(name("utsikt"), "Hello".into()).unwrap();
+    utsikt.replies(ping, "idle");
+    utsikt.check();
+    let (id, text) = utsikt.follow_up();
+    let what = format!(
+        "You said idle, but messages {hello} wait for you: take them with `ludwig inbox`, and \
+         reply."
+    );
+    assert_eq!(text, asked_again(ping, &what, id));
+}
+
+#[test]
+fn a_daemon_that_starts_again_asks_again_and_tells_nothing_twice() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.check();
+    let follow_up = utsikt.follow_up();
+    let utsikt = utsikt.reopened();
+    utsikt.check();
+    assert_eq!(utsikt.follow_up(), follow_up, "not asked twice");
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator().len(), 1);
+    let utsikt = utsikt.reopened();
+    utsikt.check();
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator().len(), 1, "not told twice");
+}
+
+#[test]
+fn working_fits_an_issue_that_is_doing() {
+    use checks::{Asked, Misfit, Stands, misfit};
+    let said = |word: &str| word.parse::<bus::Said>().unwrap();
+    let doing = Stands {
+        doing: vec!["#4".parse().unwrap()],
+        ..Default::default()
+    };
+    assert_eq!(misfit(Some(&said("Working")), &doing, Asked::Not), None);
+    let idle = misfit(Some(&said("idle")), &doing, Asked::Not);
+    assert_eq!(idle, Some(Misfit::NotIdle(doing.clone())));
+    let nothing = Stands::default();
+    let working = misfit(Some(&said("working")), &nothing, Asked::Not);
+    assert_eq!(working, Some(Misfit::NotDoing));
+    assert_eq!(misfit(Some(&said("idle")), &nothing, Asked::Not), None);
+    assert_eq!(misfit(None, &nothing, Asked::Not), Some(Misfit::NoReply));
+}
+
+impl Checked {
+    /// The checks that Ludwig hasn't settled nor told.
+    fn open_checks(&self) -> usize {
+        self.hub.owner().bus.open_pings().count()
+    }
+
+    /// utsikt is blocked on something that is neither the operator nor a repo.
+    fn blocked_on_something(&self) {
+        let session = self.session();
+        let on = WaitsOn::Something;
+        let blocked = self.hub.blocked(&session, "No net".into(), None, on, None);
+        blocked.unwrap();
+    }
+
+    /// What Ludwig told the coordinator of checks.
+    fn told_of_checks(&self) -> Vec<String> {
+        let told = self.told_coordinator().into_iter();
+        told.filter(|text| text.contains("Ludwig's check"))
+            .collect()
+    }
+}
+
+#[test]
+fn a_check_taken_without_a_reply_is_asked_again_then_told() {
+    let (utsikt, ping) = pinged();
+    utsikt.hub.take(&utsikt.session(), ping).unwrap();
+    utsikt.minutes(9);
+    utsikt.check();
+    assert_eq!(utsikt.followed_up(), []);
+    utsikt.minutes(1);
+    utsikt.check();
+    let (id, text) = utsikt.follow_up();
+    let what = "You took it, but didn't reply.";
+    assert_eq!(text, asked_again(ping, what, id));
+    utsikt.minutes(10);
+    utsikt.check();
+    let told = format!(
+        "utsikt, on Ludwig's check {ping}: it took it, but gave no reply; it didn't make that \
+         true when Ludwig asked it again."
+    );
+    assert_eq!(utsikt.told_coordinator(), [told]);
+    assert_eq!(utsikt.open_checks(), 0);
+}
+
+#[test]
+fn every_check_ends_and_what_comes_after_is_not_read() {
+    // Untaken: not responding, which the coordinator hears of; the check ends.
+    let (utsikt, ping) = pinged();
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.open_checks(), 0);
+    let not_responding = utsikt.told_coordinator();
+    utsikt.replies(ping, "working");
+    utsikt.minutes(1);
+    utsikt.check();
+    assert_eq!(utsikt.followed_up(), [], "a late reply is not read");
+    assert_eq!(utsikt.told_coordinator(), not_responding);
+
+    // Settled: it fits.
+    let (utsikt, ping) = pinged();
+    utsikt.told(Reported::Doing(Doing::Idle));
+    utsikt.replies(ping, "idle");
+    utsikt.check();
+    assert_eq!(utsikt.open_checks(), 0);
+
+    // Told: a reply to the follow-up after that is not read.
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.check();
+    let (id, _) = utsikt.follow_up();
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.open_checks(), 0);
+    let told = utsikt.told_coordinator();
+    utsikt.replies(id, "yes");
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), told);
+}
+
+#[test]
+fn a_session_that_ended_gets_no_follow_up_and_the_coordinator_hears_at_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.minutes(1);
+    let run = RunId("run-1".into());
+    utsikt.hub.stop(&name("utsikt"), &run).unwrap();
+    utsikt.check();
+    assert_eq!(utsikt.followed_up(), []);
+    let told = format!(
+        "utsikt, on Ludwig's check {ping}: it says working, but no issue of it is doing; its \
+         session ended before Ludwig could ask again."
+    );
+    assert_eq!(utsikt.told_coordinator(), [told]);
+    assert_eq!(utsikt.open_checks(), 0);
+}
+
+const WAITS_ON_UNKNOWN: &str = "You said blocked, but Ludwig doesn't know what your block \
+     waits on: if it waits for the operator's answer, run `ludwig blocked --on operator \
+     \"<why>\"`; if for another repo, `ludwig blocked --on <repo> \"<why>\"`; if for neither, \
+     leave it as it is.";
+
+#[test]
+fn a_block_on_something_is_asked_what_it_waits_on_once_and_never_told() {
+    for kept in ["blocked", "other"] {
+        let (utsikt, ping) = pinged();
+        utsikt.blocked_on_something();
+        utsikt.replies(ping, "blocked");
+        utsikt.check();
+        let (id, text) = utsikt.follow_up();
+        assert_eq!(text, asked_again(ping, WAITS_ON_UNKNOWN, id));
+        utsikt.replies(id, kept);
+        utsikt.check();
+        utsikt.minutes(10);
+        utsikt.check();
+        assert_eq!(utsikt.told_of_checks(), Vec::<String>::new(), "{kept}");
+        assert_eq!(utsikt.open_checks(), 0);
+    }
+
+    // Kept without a reply: settled all the same.
+    let (utsikt, ping) = pinged();
+    utsikt.blocked_on_something();
+    utsikt.replies(ping, "blocked");
+    utsikt.check();
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.told_of_checks(), Vec::<String>::new());
+    assert_eq!(utsikt.open_checks(), 0);
+}
+
+impl Checked {
+    /// utsikt's run stops, a minute on.
+    fn run_ends(&self) {
+        self.minutes(1);
+        let run = RunId("run-1".into());
+        self.hub.stop(&name("utsikt"), &run).unwrap();
+    }
+}
+
+#[test]
+fn a_check_whose_session_ended_before_it_was_taken_is_told_at_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.run_ends();
+    utsikt.check();
+    let told =
+        format!("utsikt, on Ludwig's check {ping}: its session ended before it took the check.");
+    assert_eq!(utsikt.told_coordinator(), std::slice::from_ref(&told));
+    assert_eq!(utsikt.open_checks(), 0);
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [told], "once");
+}
+
+#[test]
+fn a_session_that_ends_while_a_follow_up_waits_is_told_at_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.check();
+    utsikt.follow_up();
+    utsikt.run_ends();
+    utsikt.check();
+    let told = format!(
+        "utsikt, on Ludwig's check {ping}: it says working, but no issue of it is doing; its \
+         session ended before it replied to Ludwig's follow-up."
+    );
+    assert_eq!(utsikt.told_coordinator(), [told]);
+    assert_eq!(utsikt.open_checks(), 0);
+}
+
+#[test]
+fn a_daemon_that_starts_again_after_the_session_ended_tells_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.run_ends();
+    let utsikt = utsikt.reopened();
+    utsikt.check();
+    let told =
+        format!("utsikt, on Ludwig's check {ping}: its session ended before it took the check.");
+    assert_eq!(utsikt.told_coordinator(), std::slice::from_ref(&told));
+    let utsikt = utsikt.reopened();
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [told], "once");
+}
+
+#[test]
+fn a_check_s_run_runs_only_while_the_run_that_it_was_for_runs() {
+    use checks::Run;
+    let at = |minute: i64| {
+        Utc.with_ymd_and_hms(2026, 12, 29, 14, 0, 0).unwrap() + TimeDelta::minutes(minute)
+    };
+    let running = |since| runner::Run::Running {
+        id: RunId("run-1".into()),
+        since,
+        usage: Default::default(),
+        dir: "/projects/utsikt".into(),
+        limit: Bytes::gb(8),
+        isolated: true,
+    };
+    let started = running(at(0));
+    assert_eq!(Run::of(Ok(Some(&started)), at(30)), Some(Run::Runs));
+    let newer = running(at(31));
+    assert_eq!(Run::of(Ok(Some(&newer)), at(30)), Some(Run::Ended));
+    assert_eq!(
+        Run::of(Ok(Some(&runner::Run::Stopped)), at(30)),
+        Some(Run::Ended)
+    );
+    assert_eq!(Run::of(Ok(None), at(30)), Some(Run::Ended));
+    assert_eq!(
+        Run::of(Err(crate::runs::Stale), at(30)),
+        None,
+        "can't be told"
+    );
+}
+
+impl Checked {
+    /// The daemon starts again, and hasn't looked at what runs yet.
+    fn reopened_unlooked(self) -> Self {
+        let hub = Self::open(&self.log, &self.full, &self.units, &self.clock);
+        Self { hub, ..self }
+    }
+}
+
+#[test]
+fn a_check_waits_while_no_look_has_read_its_run() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.minutes(1);
+    let utsikt = utsikt.reopened_unlooked();
+    utsikt.hub.check_sessions().unwrap();
+    assert_eq!(
+        utsikt.told_coordinator(),
+        Vec::<String>::new(),
+        "before the first look"
+    );
+    assert_eq!(utsikt.followed_up(), []);
+    assert_eq!(utsikt.open_checks(), 1);
+
+    utsikt
+        .units
+        .fail(Some(runner::UnitsError("no systemd".into())));
+    let utsikt = utsikt.reopened();
+    utsikt.hub.check_sessions().unwrap();
+    assert_eq!(
+        utsikt.told_coordinator(),
+        Vec::<String>::new(),
+        "a failed first look"
+    );
+    assert_eq!(utsikt.open_checks(), 1);
+
+    utsikt.units.fail(None);
+    utsikt.check();
+    assert!(utsikt.follow_up().1.contains("You said working"));
 }
