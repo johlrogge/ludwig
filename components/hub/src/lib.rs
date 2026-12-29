@@ -1544,10 +1544,7 @@ impl Writing<'_> {
         let sources = self.sources();
         let steps = sources.bus.open_pings().filter_map(|ping| {
             let stands = sources.stands_of(ping.repo);
-            let run = match sources.runs.ended_after(ping.repo, ping.at) {
-                true => checks::Run::Ended,
-                false => checks::Run::Runs,
-            };
+            let run = checks::Run::of(sources.runs.run_of(ping.repo), ping.at)?;
             let step = checks::reply_step(&ping, &stands, run, now)?;
             Some((ping.repo.clone(), ping.id, step))
         });
@@ -1565,8 +1562,8 @@ impl Writing<'_> {
                     facts.push(self.bus.ludwig_checks(repo, ping, step, now));
                     facts
                 }
-                ReplyStep::Tell(misfit, unmade) => {
-                    let text = checks::misfit_told(&repo, ping, &misfit, unmade);
+                ReplyStep::Tell(told) => {
+                    let text = checks::misfit_told(&repo, ping, &told);
                     let to = coordinator.clone();
                     let (_, mut facts) = self.bus.ludwig_writes_to(to, |_| text, now)?;
                     facts.push(self.bus.ludwig_checks(repo, ping, CheckStep::Told, now));

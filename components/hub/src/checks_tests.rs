@@ -1253,3 +1253,47 @@ fn a_session_that_ends_while_a_follow_up_waits_is_told_at_once() {
     assert_eq!(utsikt.told_coordinator(), [told]);
     assert_eq!(utsikt.open_checks(), 0);
 }
+
+#[test]
+fn a_daemon_that_starts_again_after_the_session_ended_tells_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.run_ends();
+    let utsikt = utsikt.reopened();
+    utsikt.check();
+    let told =
+        format!("utsikt, on Ludwig's check {ping}: its session ended before it took the check.");
+    assert_eq!(utsikt.told_coordinator(), std::slice::from_ref(&told));
+    let utsikt = utsikt.reopened();
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [told], "once");
+}
+
+#[test]
+fn a_check_s_run_runs_only_while_the_run_that_it_was_for_runs() {
+    use checks::Run;
+    let at = |minute: i64| {
+        Utc.with_ymd_and_hms(2026, 12, 29, 14, 0, 0).unwrap() + TimeDelta::minutes(minute)
+    };
+    let running = |since| runner::Run::Running {
+        id: RunId("run-1".into()),
+        since,
+        usage: Default::default(),
+        dir: "/projects/utsikt".into(),
+        limit: Bytes::gb(8),
+        isolated: true,
+    };
+    let started = running(at(0));
+    assert_eq!(Run::of(Ok(Some(&started)), at(30)), Some(Run::Runs));
+    let newer = running(at(31));
+    assert_eq!(Run::of(Ok(Some(&newer)), at(30)), Some(Run::Ended));
+    assert_eq!(
+        Run::of(Ok(Some(&runner::Run::Stopped)), at(30)),
+        Some(Run::Ended)
+    );
+    assert_eq!(Run::of(Ok(None), at(30)), Some(Run::Ended));
+    assert_eq!(
+        Run::of(Err(crate::runs::Stale), at(30)),
+        None,
+        "can't be told"
+    );
+}
