@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use bus::{Ask, Door, MessageId, Parts, Refusal, RepoName, SendKey, Speaker};
-use checkouts::GitCheckouts;
+use checkouts::{GitBox, GitCheckouts};
 use chrono::{Local, Utc};
 use errand::BoxedErrands;
 use fact_log::FileLog;
@@ -16,6 +16,7 @@ use hicli::{Arg, command};
 use hub::{Hub, HubError};
 use ipc::{Call, Command, Listed, ListedArg, Reply, Request, Responder, RunNow, Sent, Server};
 use program::Program;
+use pushes::GitRefs;
 use repos::{NameError, Private};
 use runner::{Programs, Run, Runner, RunnerError, SystemdUnits};
 use sandbox::{Sandboxes, Tools};
@@ -51,6 +52,9 @@ const CERTIFICATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// How often the hub reads the issues of the listed repos, while the page is open.
 const ISSUES_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How often the hub reads what the listed repos have to push, while the page is open.
+const PUSHES_INTERVAL: Duration = Duration::from_secs(10);
 
 /// How often the hub looks at the free space on the disks, whether or not the page is open:
 /// the coordinator hears of a disk that becomes low.
@@ -140,6 +144,9 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         instance: ctx.paths.instance()?,
     };
     let hub = hub.with_disks(disk::OsDisks, watched);
+    // What the listed repos have to push, from their own .git, by a git in a box of its
+    // own: never fetched.
+    let hub = hub.with_pushes(GitRefs::new(GitBox::new(boxer(&path))));
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port))
         .await
         .map_err(|e| format!("cannot listen on 127.0.0.1:{port}: {e}"))?;
@@ -181,6 +188,7 @@ async fn run(port: u16, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
         tokio::spawn(look_at_runs(hub.clone(), doors)),
         tokio::spawn(look_at_sessions(hub.clone())),
         tokio::spawn(look_at_issues(hub.clone())),
+        tokio::spawn(look_at_pushes(hub.clone())),
         tokio::spawn(check_sessions(hub.clone())),
         tokio::spawn(look_at_space(hub.clone())),
         tokio::spawn(measure_sizes(hub.clone())),
@@ -269,11 +277,15 @@ fn runner(
 
 /// The files that errands run on, read by a git in a box of its own, and kept in `store`.
 fn checkouts(path: &OsStr, store: std::path::PathBuf) -> GitCheckouts {
-    let tools = Tools::find(path);
     let git = Program::find("git", path);
-    let found = ["sh", "stat"].map(|name| Program::find(name, path));
-    let found = [git.clone(), found[0].clone(), found[1].clone()];
-    let boxer: checkouts::Boxer = Box::new(move |git_dir| {
+    GitCheckouts::new(git, GitBox::new(boxer(path)), store)
+}
+
+/// git in a box of its own, for one repo's `.git` at a time.
+fn boxer(path: &OsStr) -> checkouts::Boxer {
+    let tools = Tools::find(path);
+    let found = ["git", "sh", "stat"].map(|name| Program::find(name, path));
+    Box::new(move |git_dir| {
         let programs = found
             .iter()
             .map(|program| program.path().map_err(|e| e.to_string()));
@@ -287,8 +299,7 @@ fn checkouts(path: &OsStr, store: std::path::PathBuf) -> GitCheckouts {
             sh,
             stat,
         })
-    });
-    GitCheckouts::new(git, boxer, store)
+    })
 }
 
 /// Where the repos' secrets come from: each repo's token is read by the daemon alone, and
@@ -402,6 +413,12 @@ async fn look_at_sessions(hub: Hub) {
 async fn look_at_issues(hub: Hub) {
     let given_up = Hub::give_up_refresh_issues;
     look_while_watched(hub, Hub::refresh_issues, given_up, ISSUES_INTERVAL).await;
+}
+
+/// The same for what the repos have to push.
+async fn look_at_pushes(hub: Hub) {
+    let given_up = Hub::give_up_refresh_pushes;
+    look_while_watched(hub, Hub::refresh_pushes, given_up, PUSHES_INTERVAL).await;
 }
 
 async fn look_while_watched(hub: Hub, at: fn(&Hub), give_up: fn(&Hub), interval: Duration) {

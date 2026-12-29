@@ -16,7 +16,7 @@ use std::str::FromStr;
 
 use serde::Deserialize;
 
-pub use git::{Boxed, Boxer, GitCheckouts};
+pub use git::{Boxed, Boxer, GitBox, GitCheckouts, OpenGit};
 pub use memory::MemoryCheckouts;
 
 /// The most of a diff that the operator is shown.

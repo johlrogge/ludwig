@@ -17,3 +17,7 @@ thiserror.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# `GitBox::unboxed`, for the tests of crates that read repos they made themselves.
+test-support = []

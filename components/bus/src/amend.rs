@@ -43,6 +43,7 @@ impl Bus {
             id: notice,
             text: notice_text(item, part, message, given, &text),
             issue: message.issue,
+            replies: crate::Replies::Wanted,
         };
         let amended = Value::Amended {
             item,

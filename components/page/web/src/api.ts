@@ -118,6 +118,34 @@ export interface View {
    * by a session.
    */
   readonly runs: readonly RunCard[];
+  /**
+   * The pushes that wait for the operator, in the order he listed the repos: of a repo
+   * that has master, main, release or hotfix branches or tags that its remote doesn't. One
+   * goes by itself once a look finds it pushed. Never stored.
+   */
+  readonly pushes: readonly Push[];
+}
+
+/**
+ * What a repo has to push, beyond develop, and the command that pushes it: for the
+ * operator to run himself. From what the repo's `.git` last heard of its remote; nothing
+ * is fetched.
+ */
+export interface Push {
+  readonly repo: string;
+  /** Null for a repo that isn't on the operator's list. */
+  readonly color: Color | null;
+  /** "To push to origin: master +1, tag 0.69.1", ready to show. */
+  readonly text: string;
+  /** `git -C <path> push origin master 0.69.1`, to copy and run. */
+  readonly command: string;
+  /** Where the push goes: the remote's url, without a password. */
+  readonly url: string;
+  /**
+   * What the repo's `.git` sets that the push obeys and a session can write, such as a
+   * pre-push hook, ready to show; null if nothing.
+   */
+  readonly warning: string | null;
 }
 
 /**
@@ -522,7 +550,7 @@ export interface Deck {
   readonly notResponding: NotResponding | null;
   /** The ids of its questions that a session of it waits for an answer to now. */
   readonly asking: readonly number[];
-  /** Its questions and documents in `waiting`. */
+  /** Its questions and documents in `waiting`, and its push in `pushes`. */
   readonly forYou: number;
   /** Messages to it that no session has taken. */
   readonly untaken: number;
@@ -551,6 +579,12 @@ export interface Deck {
   readonly ssh: readonly string[];
   /** Its newest runs of commands with a secret, newest first. */
   readonly runs: readonly RunLine[];
+  /**
+   * What it has that its remote doesn't, ready to show: "to push: develop +3, master +1,
+   * tag 0.69.1", "never pushed to origin"; null if all is pushed, and before a look or
+   * after one that failed. Never stored.
+   */
+  readonly toPush: string | null;
   readonly issues: Issues;
   readonly goals: Goals;
   readonly roadmap: Roadmap;

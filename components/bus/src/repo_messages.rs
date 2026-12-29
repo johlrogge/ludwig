@@ -25,6 +25,24 @@ pub(crate) struct RepoMessage {
     pub reply: Option<RepoReply>,
     /// An issue of the sending repo; for the operator's message, of the receiving one.
     pub issue: Option<IssueNumber>,
+    /// Whether a reply is wanted, of a message from the operator or Ludwig.
+    pub replies: Replies,
+}
+
+/// Whether a message from Ludwig wants a reply: one that only tells wants none.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Replies {
+    #[default]
+    Wanted,
+    Unwanted,
+}
+
+impl Replies {
+    // newtype: serde's skip_serializing_if takes a function that answers a bool
+    pub fn is_wanted(&self) -> bool {
+        *self == Replies::Wanted
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -86,6 +104,7 @@ impl RepoMessage {
             taken_by: None,
             reply: None,
             issue,
+            replies: Replies::Wanted,
         }
     }
 
@@ -138,19 +157,18 @@ impl RepoMessage {
 
     /// Whether the receiving repo still owes a reply.
     fn awaits_repo(&self) -> bool {
-        self.reply.is_none() && (self.is_question() || self.from.wants_reply())
+        let wanted = self.from.wants_reply() && self.replies.is_wanted();
+        self.reply.is_none() && (self.is_question() || wanted)
     }
 
     fn incoming(&self, id: MessageId) -> Incoming {
         let wants = match (&self.from, &self.reply) {
-            (Author::Operator | Author::Ludwig, None) => Wants::Reply,
+            (Author::Operator | Author::Ludwig, None) if self.replies.is_wanted() => Wants::Reply,
             (Author::Session { question: true, .. }, None) => Wants::Answer,
             (Author::Session { question: true, .. }, Some(reply)) => {
                 Wants::Answered(reply.text.clone())
             }
-            (Author::Operator | Author::Ludwig, Some(_)) | (Author::Session { .. }, _) => {
-                Wants::Nothing
-            }
+            (Author::Operator | Author::Ludwig, _) | (Author::Session { .. }, _) => Wants::Nothing,
         };
         Incoming {
             id,
@@ -207,7 +225,13 @@ impl Bus {
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
         let text = not_empty(text)?;
         let id = self.next_id();
-        let value = Value::Message { id, text, issue };
+        let replies = Replies::Wanted;
+        let value = Value::Message {
+            id,
+            text,
+            issue,
+            replies,
+        };
         let fact = self.fact(Subject::Repo { repo }, value, now, Source::Operator);
         Ok((id, vec![fact]))
     }
@@ -220,12 +244,34 @@ impl Bus {
         text: impl FnOnce(MessageId) -> String,
         now: DateTime<Utc>,
     ) -> Result<(MessageId, Vec<Fact>), Refusal> {
+        self.ludwig_message(repo, text, Replies::Wanted, now)
+    }
+
+    /// The same for a message from Ludwig that only tells, and wants no reply: it is done
+    /// with once a session has taken it.
+    pub fn ludwig_tells(
+        &self,
+        repo: RepoName,
+        text: impl FnOnce(MessageId) -> String,
+        now: DateTime<Utc>,
+    ) -> Result<(MessageId, Vec<Fact>), Refusal> {
+        self.ludwig_message(repo, text, Replies::Unwanted, now)
+    }
+
+    fn ludwig_message(
+        &self,
+        repo: RepoName,
+        text: impl FnOnce(MessageId) -> String,
+        replies: Replies,
+        now: DateTime<Utc>,
+    ) -> Result<(MessageId, Vec<Fact>), Refusal> {
         let id = self.next_id();
         let text = not_empty(text(id))?;
         let value = Value::Message {
             id,
             text,
             issue: None,
+            replies,
         };
         let fact = self.fact(Subject::Repo { repo }, value, now, Source::Ludwig);
         Ok((id, vec![fact]))
@@ -436,6 +482,35 @@ mod tests {
         assert!(view.sessions.iter().all(|s| s.status.is_none()));
         assert!(view.sessions.iter().all(|s| s.waiting == 0));
         assert_eq!(view.messages.len(), 4);
+    }
+
+    #[test]
+    fn a_message_from_ludwig_that_only_tells_wants_no_reply() {
+        let mut bus = Bus::default();
+        let (told, facts) = bus
+            .ludwig_tells(repo("b"), |_| "Pushed to origin: develop.".into(), at(3))
+            .unwrap();
+        assert_eq!(facts[0].source(), &Source::Ludwig);
+        let line = facts[0].to_line().unwrap();
+        assert!(line.contains(r#""replies":"unwanted""#), "{line}");
+        bus.apply(facts);
+        let incoming: Vec<_> = bus.untaken(&of("b")).collect();
+        let [one] = &incoming[..] else {
+            panic!("{incoming:?}");
+        };
+        assert_eq!((one.id, one.ludwig), (told, true));
+        assert_eq!(one.wants, Wants::Nothing);
+        bus.takes("b", told);
+        assert_eq!(bus.unanswered(&of("b")).count(), 0, "done with once taken");
+
+        let (asks, facts) = bus
+            .ludwig_writes_to(repo("b"), |_| "x".into(), at(4))
+            .unwrap();
+        let line = facts[0].to_line().unwrap();
+        assert!(!line.contains("replies"), "as lines from before: {line}");
+        bus.apply(facts);
+        bus.takes("b", asks);
+        assert_eq!(bus.unanswered(&of("b")).count(), 1);
     }
 
     #[test]

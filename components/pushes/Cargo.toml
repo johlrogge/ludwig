@@ -1,0 +1,20 @@
+[package]
+name = "pushes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "What a repo has that its remote doesn't, read from its own .git, never fetched"
+
+[dependencies]
+checkouts.workspace = true
+program.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+checkouts = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

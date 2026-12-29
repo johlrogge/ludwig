@@ -625,6 +625,8 @@ dependencies = [
  "goals",
  "issue",
  "palette",
+ "program",
+ "pushes",
  "repos",
  "roadmap",
  "runner",
@@ -812,6 +814,7 @@ dependencies = [
  "issue",
  "nng",
  "program",
+ "pushes",
  "repos",
  "runner",
  "rustix",
@@ -1029,6 +1032,17 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "pushes"
+version = "0.1.0"
+dependencies = [
+ "checkouts",
+ "program",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

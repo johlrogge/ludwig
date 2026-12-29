@@ -96,7 +96,7 @@ const isDisabled = (node: FakeElement) =>
 
 Deno.test("the sample view is shown in full, what waits first", () => {
   const { root, shown } = open(arrived());
-  assert.equal(shown.title, "(4) Ludwig");
+  assert.equal(shown.title, "(5) Ludwig");
   assert.deepEqual(texts(root.all("h2")), [
     "Overview",
     "Waiting for you",
@@ -568,7 +568,7 @@ Deno.test("a lost connection shows, and nothing claims to be current", () => {
   assert.match(root.text, /Not connected to the daemon/);
   assert.doesNotMatch(root.text, /Nothing is waiting/);
   dispatch(arrived());
-  assert.equal(shown.title, "(4) Ludwig");
+  assert.equal(shown.title, "(5) Ludwig");
   assert.doesNotMatch(root.text, /Not connected/);
 });
 
@@ -635,6 +635,7 @@ Deno.test("each entry has a band in its repo's color, and its name too, by class
   );
   assert.deepEqual(entries("waiting"), [
     ...sample.runs.map(({ repo, color: c }) => [color(c), [repo]]),
+    ...sample.pushes.map(({ repo, color: c }) => [color(c), [repo]]),
     ...sample.waiting.map(({ session, color: c }) => [color(c), [session]]),
   ]);
   assert.deepEqual(
@@ -714,7 +715,7 @@ Deno.test("what isn't told of a session isn't made up", () => {
 
 Deno.test("a session that is stuck doesn't count as an item in the title", () => {
   const { shown } = open(doing(STUCK, STUCK, STUCK));
-  assert.equal(shown.title, "(4) Ludwig");
+  assert.equal(shown.title, "(5) Ludwig");
 });
 
 Deno.test("ended sessions are folded away until the user opens them", () => {
@@ -1016,7 +1017,7 @@ Deno.test("typing to or about a repo survives sections and messages that come an
 
 Deno.test("only an open message can be answered, and it doesn't wait for the operator", () => {
   const { root, shown, effects } = open(
-    arrived({ ...sample, waiting: [], runs: [] }),
+    arrived({ ...sample, waiting: [], runs: [], pushes: [] }),
   );
   assert.equal(shown.title, "Ludwig");
   assert.match(root.text, /Nothing is waiting for you/);
@@ -1343,6 +1344,8 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "waiting for you: permission prompt",
         "A session runs. Last heard from 21 Dec 12:09",
         "Reaches by SSH: admin@mdma-stage2.local",
+        "to push: develop +3, master +1, tag 0.69.1",
+        "Waiting for you: 1",
         "No issues: no issues directory",
       ],
       buttons: [],
@@ -1352,6 +1355,7 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "beacon",
         "not running · #1 Measure the memory (stale)",
         "No session runs. Never heard from",
+        "never pushed to origin",
         "Messages not taken yet: 1",
         "goals 0/1 done · on: unknown goal spec::Gone",
         "#1 Measure the memory",
@@ -1500,7 +1504,7 @@ Deno.test("only issues being worked on are listed, the rest folded and counted",
     ["Asked mdma, no answer yet", "1 next"],
     ["Messages not taken yet: 1", "1 next"],
     [
-      "Reaches by SSH: admin@mdma-stage2.local",
+      "Waiting for you: 1",
       "No issues: no issues directory",
     ],
     ["Holds up beacon #3 Show the battery", "1 blocked by needs"],
@@ -2379,7 +2383,7 @@ const runCards = (root: FakeElement) =>
 
 Deno.test("a run waits as Ludwig's question for its repo, each argument in a box", () => {
   const { root, shown } = open(arrived());
-  assert.equal(shown.title, "(4) Ludwig");
+  assert.equal(shown.title, "(5) Ludwig");
   const [card, ...more] = runCards(root);
   assert.ok(card);
   assert.deepEqual(more, []);
@@ -2400,6 +2404,62 @@ Deno.test("a run waits as Ludwig's question for its repo, each argument in a box
   const waiting = section(root, "waiting");
   assert.ok(waiting.text.indexOf("Run ci") < waiting.text.indexOf("Is this"));
   assert.ok(!root.all("article").some((a) => a.all("div").includes(card)));
+});
+
+/** The pushes that wait for the operator, as the page shows them. */
+const pushCards = (root: FakeElement) =>
+  section(root, "waiting").all("div").filter((div) =>
+    (div.getAttribute("class") ?? "").split(" ").includes("push")
+  );
+
+Deno.test("a push waits as Ludwig's for its repo, with the command to copy", () => {
+  const { root, shown } = open(arrived());
+  assert.equal(shown.title, "(5) Ludwig", "it counts as waiting");
+  const [card, ...more] = pushCards(root);
+  assert.ok(card);
+  assert.deepEqual(more, []);
+  assert.equal(card.getAttribute("role"), "group");
+  assert.match(card.getAttribute("class")!, /\bitem push band color-sky\b/);
+  assert.deepEqual(texts(linesIn(card)), [
+    "Ludwig for mdma",
+    "To push to origin: master +1, tag 0.69.1",
+    "It goes to git@github.com:n/mdma.git",
+    "Before you push, look at what a session could have set that the push obeys: .git/hooks/pre-push.",
+  ]);
+  assert.deepEqual(
+    card.all("pre").filter((pre) => pre.getAttribute("class") === "command")
+      .map(({ text }) => text),
+    ["git -C /projects/mdma push origin master 0.69.1"],
+  );
+  assert.deepEqual(card.all("button"), [], "he runs it himself");
+  // After the runs, before the sessions' questions, and none of them.
+  const waiting = section(root, "waiting");
+  assert.ok(waiting.text.indexOf("Run ci") < waiting.text.indexOf("To push"));
+  assert.ok(waiting.text.indexOf("To push") < waiting.text.indexOf("Is this"));
+  assert.ok(!root.all("article").some((a) => a.all("div").includes(card)));
+});
+
+Deno.test("a push alone is something waiting, shown as text and never markup", () => {
+  const push = {
+    ...sample.pushes[0]!,
+    command: "git -C '/a <b>b</b>' push origin master",
+    warning: null,
+  };
+  const { root, shown } = open(arrived({ ...withItems([]), pushes: [push] }));
+  assert.equal(shown.title, "(1) Ludwig");
+  assert.doesNotMatch(root.text, /Nothing is waiting/);
+  const [card] = pushCards(root);
+  assert.equal(card!.all("pre")[0]!.text, push.command);
+  assert.deepEqual(card!.all("b"), []);
+  assert.deepEqual(
+    texts(linesIn(card!)),
+    [
+      "Ludwig for mdma",
+      "To push to origin: master +1, tag 0.69.1",
+      "It goes to git@github.com:n/mdma.git",
+    ],
+    "no warning",
+  );
 });
 
 Deno.test("the arguments of a run are shown as they are, none lost, none markup", () => {

@@ -19,6 +19,7 @@ mod held;
 mod issues;
 mod now;
 mod progress;
+mod pushes;
 mod roadmap_tree;
 mod run;
 mod runs;
@@ -72,6 +73,7 @@ use now::Nows;
 pub use now::{Now, RepoNow};
 use progress::Progress;
 pub use progress::{DoingError, LONGEST_DOING, OnIssueError, check_agent_id, check_doing};
+pub use pushes::Push;
 pub use roadmap_tree::{Heading, MOST_ISSUES, Misnamed, Roadmap, Section, Staged, Tied};
 use run::Doers;
 pub use run::{Job, RunError, on_a_thread};
@@ -234,6 +236,9 @@ struct Shared {
     /// walks at once.
     measuring_space: Mutex<()>,
     measuring_sizes: Mutex<()>,
+    /// Outside the owner's lock too: git takes its time.
+    refs: Box<dyn ::pushes::Refs>,
+    looking_at_pushes: Mutex<()>,
     /// Ends the measuring that goes on, when it is given up.
     sizes_stop: Mutex<disk::Stop>,
     /// Tells every look that waits of a new subscriber.
@@ -273,6 +278,8 @@ struct Owner {
     disks: disks::Disks,
     space_turn: Turn,
     sizes_turn: Turn,
+    pushes: pushes::Pushes,
+    pushes_turn: Turn,
     calls: Calls,
     checks: Checks,
     progress: Progress,
@@ -345,6 +352,8 @@ impl Hub {
             disks: disks::Disks::default(),
             space_turn: Turn::default(),
             sizes_turn: Turn::default(),
+            pushes: pushes::Pushes::default(),
+            pushes_turn: Turn::default(),
             calls: Calls::default(),
             checks: Checks::new(opened),
             progress: Progress::default(),
@@ -373,6 +382,8 @@ impl Hub {
             disks: Box::new(disk::MemoryDisks::default()),
             measuring_space: Mutex::new(()),
             measuring_sizes: Mutex::new(()),
+            refs: Box::new(::pushes::MemoryRefs::default()),
+            looking_at_pushes: Mutex::new(()),
             sizes_stop: Mutex::default(),
             visits: Notify::new(),
             doers: Doers::default(),
@@ -568,6 +579,64 @@ impl Hub {
             .stop();
         owner.sizes_turn.give_up();
         owner.disks.give_up_sizes();
+        owner.publish();
+    }
+
+    /// Look at what each listed repo has to push, in `refs`, and show it. Until this,
+    /// nothing is looked at. Only before the hub is cloned.
+    pub fn with_pushes(mut self, refs: impl ::pushes::Refs + 'static) -> Self {
+        let shared = Arc::get_mut(&mut self.0);
+        let shared = shared.expect("the hub is given its refs before it is shared");
+        shared.refs = Box::new(refs);
+        let owner = shared.owner.get_mut().expect("nothing panicked yet");
+        owner.pushes = pushes::Pushes::new(&shared.runner);
+        self
+    }
+
+    /// Look at what each listed repo has to push, and show it if that is something new.
+    /// A repo whose remote has what it had to push at the look before hears so from Ludwig.
+    /// This waits for git, and nothing else waits for it.
+    pub fn refresh_pushes(&self) {
+        let _looking = self.0.looking_at_pushes.lock();
+        let _looking = _looking.expect("a look at the pushes panicked");
+        let (turn, to_look) = {
+            let owner = self.owner();
+            (owner.pushes_turn, owner.pushes.to_look())
+        };
+        let looks = to_look.into_iter().map(|repo| {
+            let look = ::pushes::look(&*self.0.refs, &repo.dir, repo.last.as_ref());
+            (repo.repo, look)
+        });
+        let looks = looks.collect();
+        let pushed = {
+            let mut owner = self.owner();
+            if owner.pushes_turn != turn {
+                return;
+            }
+            let pushed = owner.pushes.take_in(looks);
+            owner.publish();
+            pushed
+        };
+        if pushed.is_empty() {
+            return;
+        }
+        let mut owner = self.writing();
+        for (repo, text) in pushed {
+            let told = owner.tell(repo.clone(), text);
+            if let Err(e) = told {
+                eprintln!("ludwig: cannot tell {repo} what it pushed: {e}");
+            }
+        }
+        owner.publish();
+    }
+
+    /// The same as [`Self::give_up_refresh`], for the look at the pushes.
+    pub fn give_up_refresh_pushes(&self) {
+        let mut owner = self.owner();
+        owner.pushes_turn.give_up();
+        owner
+            .pushes
+            .give_up(::pushes::RefsError(OVERDUE.to_owned()));
         owner.publish();
     }
 
@@ -1582,6 +1651,13 @@ impl Writing<'_> {
         let (_, facts) = self.bus.ludwig_writes_to(coordinator, |_| text, now)?;
         Ok(self.record(facts)?)
     }
+
+    /// A message from Ludwig itself to a repo that only tells, and wants no reply.
+    fn tell(&mut self, repo: RepoName, text: impl std::fmt::Display) -> Result<(), HubError> {
+        let now = (self.now)();
+        let (_, facts) = self.bus.ludwig_tells(repo, |_| text.to_string(), now)?;
+        Ok(self.record(facts)?)
+    }
 }
 
 impl Owner {
@@ -1608,6 +1684,7 @@ impl Owner {
             activities: &self.activities,
             shelves: &self.shelves,
             disks: &self.disks,
+            pushes: &self.pushes,
             calls: &self.calls,
             checks: &self.checks,
             progress: &self.progress,
@@ -2443,6 +2520,29 @@ mod tests {
             warn: Bytes::gb(20),
         };
         let hub = hub.with_disks(disks, watched);
+        // mdma has a release to push, with a hook that a session could have written; beacon
+        // was never pushed; the others have pushed all.
+        let refs = ::pushes::MemoryRefs::default();
+        for of in ["ludwig", "utsikt", "mdma", "beacon", "kiosk"] {
+            let dir = std::path::PathBuf::from(format!("/projects/{of}"));
+            let base = refs.commit(&dir, &[]);
+            refs.remote(&dir, "origin")
+                .head(&dir, "develop", &base, None);
+            if of != "beacon" {
+                refs.tracking(&dir, "origin/develop", &base);
+                refs.tracking(&dir, "origin/master", &base);
+            }
+            if of == "mdma" {
+                let develop = refs.commits(&dir, &base, ::pushes::Commits(3));
+                let master = refs.commit(&dir, &[&base]);
+                refs.head(&dir, "develop", &develop, None);
+                refs.head(&dir, "master", &master, None);
+                refs.tag(&dir, "0.69.1", &master);
+                refs.file(&dir, "hooks/pre-push");
+                refs.setting(&dir, "remote.origin.url", "git@github.com:n/mdma.git");
+            }
+        }
+        let hub = hub.with_pushes(refs);
         for name in [&ludwig, &mdma] {
             hub.0.runner.start(name, Conversation::New).unwrap();
         }
@@ -2487,6 +2587,7 @@ mod tests {
         hub.refresh_issues();
         hub.look_at_space();
         hub.measure_sizes();
+        hub.refresh_pushes();
         // A session of utsikt waits in `ludwig inbox`, and one of ludwig says what it does and
         // waits for its answer to 3.
         let of = |repo: &RepoName, id: &str| {
@@ -3282,6 +3383,8 @@ mod drafts_tests;
 mod on_issue_tests;
 #[cfg(test)]
 mod overview_tests;
+#[cfg(test)]
+mod pushes_tests;
 
 #[cfg(test)]
 mod checks_tests;

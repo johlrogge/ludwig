@@ -25,6 +25,7 @@ import type {
   Now,
   OnIssue,
   Part,
+  Push,
   RoadmapIssue,
   RoadmapSection,
   Run,
@@ -215,7 +216,8 @@ export function page(state: State): Screen {
 }
 
 function title({ view, connection }: State): string {
-  const count = (view?.waiting.length ?? 0) + (view?.runs.length ?? 0);
+  const count = (view?.waiting.length ?? 0) + (view?.runs.length ?? 0) +
+    (view?.pushes.length ?? 0);
   const name = count > 0 ? `(${count}) Ludwig` : "Ludwig";
   return connection === "lost" ? `Not connected: ${name}` : name;
 }
@@ -251,6 +253,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
     moreOnIssues,
     ssh,
     runs,
+    toPush,
   } = deck;
   const id = `deck-${position}`;
   return h(
@@ -273,6 +276,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
       ssh.length === 0
         ? null
         : h("p", { class: "ssh" }, `Reaches by SSH: ${ssh.join(", ")}`),
+      toPush === null ? null : h("p", { class: "to-push" }, toPush),
       forYou === 0
         ? null
         : h("p", { class: "count" }, `Waiting for you: ${forYou}`),
@@ -960,15 +964,16 @@ function stageNote(stage: Stage): View<Action> | null {
   }
 }
 
-function waiting(state: State, { waiting, runs }: Data): View<Action> {
+function waiting(state: State, { waiting, runs, pushes }: Data): View<Action> {
   return h(
     "section",
     { key: "waiting", class: "waiting", "aria-labelledby": "waiting" },
     h("h2", { id: "waiting" }, "Waiting for you"),
-    waiting.length + runs.length === 0
+    waiting.length + runs.length + pushes.length === 0
       ? h("p", { class: "empty" }, NOTHING_WAITING[state.connection])
       : [
         ...runs.map((run) => runCard(state, run)),
+        ...pushes.map(pushCard),
         ...waiting.map((item) => waitingItem(state, item)),
       ],
     unsent(state, ["waiting", "later"], "history"),
@@ -1041,6 +1046,40 @@ function runCard(state: State, run: RunCard): View<Action> {
     ),
     h("div", { class: "acts" }, answer(true, "Run"), answer(false, "Refuse")),
     ...failed,
+  );
+}
+
+/**
+ * What a repo has to push beyond develop, from Ludwig itself, with the command that pushes
+ * it as code to select and copy: the operator runs it himself, and nothing here does. It
+ * goes by itself once a look finds it pushed.
+ */
+function pushCard(
+  { repo, color, text, command, url, warning }: Push,
+): View<Action> {
+  return h(
+    "div",
+    {
+      key: `push-${repo}`,
+      class: `item push ${band(color)}`,
+      role: "group",
+      "aria-label": `Ludwig, for ${repo}: something to push`,
+    },
+    h(
+      "p",
+      { class: "byline" },
+      h("span", { class: "ludwig" }, "Ludwig"),
+      " for ",
+      named(repo),
+    ),
+    h(
+      "div",
+      { class: "content" },
+      h("p", { class: "text" }, text),
+      h("p", { class: "to" }, `It goes to ${url}`),
+      h("pre", { class: "command" }, h("code", {}, command)),
+      warning === null ? null : h("p", { class: "warning" }, warning),
+    ),
   );
 }
 

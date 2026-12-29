@@ -593,6 +593,33 @@ li {
   border-color: var(--action);
 }
 
+/*
+ * What a repo has to push: Ludwig's own, like a run, with the command as code that a click
+ * selects whole.
+ */
+.item.push {
+  border-color: var(--action);
+}
+
+.push .ludwig {
+  padding: 0 0.375rem;
+  background: var(--action);
+  color: var(--action-text);
+  border-radius: 0.25rem;
+  font-weight: 700;
+}
+
+.push .command {
+  margin: 0.5rem 0;
+  padding: 0.375rem 0.5rem;
+  background: var(--field);
+  border: 1px solid var(--line);
+  border-radius: 0.25rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
 .run .ludwig {
   padding: 0 0.375rem;
   background: var(--action);

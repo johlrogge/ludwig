@@ -46,7 +46,7 @@ components/hub/src/run.rs	16
 components/hub/src/runs.rs	5
 components/hub/src/sessions.rs	17
 components/hub/src/store.rs	11
-components/hub/src/view.rs	22
+components/hub/src/view.rs	20
 components/ipc/src/client.rs	19
 components/ipc/src/lib.rs	27
 components/ipc/src/server.rs	7

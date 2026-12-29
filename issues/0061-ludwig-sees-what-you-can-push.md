@@ -11,6 +11,7 @@ The operator (message 1827): "MDMA keeps not sending a message about pushing, it
 
 - A repo's card says what it has that its remote doesn't: `to push: develop +3, master +1, tag 0.69.1`, or `never pushed to origin`.
 - "Waiting for you" gets one item per repo that has master/main, release/*, hotfix/* or tags to push, with the command to run: `git -C <path> push origin master 0.69.1`. It closes by itself when the next look finds nothing. develop ahead shows only on the card (1830 part 2).
+- When a look finds that something the repo had to push is now on its remote (a branch's count went to 0, or a tag is now reachable from a remote ref, compared with the previous look), Ludwig sends that repo one message: "Pushed to origin: develop, master, tag 0.69.1." No reply wanted. Only for changes seen between two looks of the same daemon, in memory, no fact of its own; after a restart the first look tells nothing (operator, message 1831).
 - The item warns when the repo's `.git` sets what a push obeys and a session can write: a `hooks/pre-push`, `core.sshCommand`, `remote.*.pushurl`, `url.*.insteadOf` / `pushInsteadOf` (1830 part 3).
 
 ## Design (architect, 2026-12-29)

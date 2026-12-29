@@ -564,6 +564,7 @@
           }
         }
       ],
+      "toPush": null,
       "issues": {
         "state": "read",
         "cards": [
@@ -758,6 +759,7 @@
       "moreOnIssues": 0,
       "ssh": [],
       "runs": [],
+      "toPush": null,
       "issues": {
         "state": "read",
         "cards": [
@@ -805,7 +807,7 @@
       "listening": false,
       "notResponding": null,
       "asking": [],
-      "forYou": 0,
+      "forYou": 1,
       "untaken": 0,
       "blocked": null,
       "doing": null,
@@ -815,6 +817,7 @@
         "admin@mdma-stage2.local"
       ],
       "runs": [],
+      "toPush": "to push: develop +3, master +1, tag 0.69.1",
       "issues": {
         "state": "none",
         "why": "no issues directory"
@@ -855,6 +858,7 @@
       "moreOnIssues": 0,
       "ssh": [],
       "runs": [],
+      "toPush": "never pushed to origin",
       "issues": {
         "state": "read",
         "cards": [
@@ -984,6 +988,7 @@
       "moreOnIssues": 0,
       "ssh": [],
       "runs": [],
+      "toPush": null,
       "issues": {
         "state": "bad",
         "problem": "issues/0007-screen.md: missing the title"
@@ -1020,6 +1025,16 @@
       "until": "21 Dec 12:42",
       "color": "amber",
       "diff": null
+    }
+  ],
+  "pushes": [
+    {
+      "repo": "mdma",
+      "color": "sky",
+      "text": "To push to origin: master +1, tag 0.69.1",
+      "command": "git -C /projects/mdma push origin master 0.69.1",
+      "url": "git@github.com:n/mdma.git",
+      "warning": "Before you push, look at what a session could have set that the push obeys: .git/hooks/pre-push."
     }
   ]
 }

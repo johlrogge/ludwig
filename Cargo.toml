@@ -30,6 +30,7 @@ nng = "1.0"
 page = { path = "components/page" }
 palette = { path = "components/palette" }
 program = { path = "components/program" }
+pushes = { path = "components/pushes" }
 repos = { path = "components/repos" }
 roadmap = { path = "components/roadmap" }
 runner = { path = "components/runner" }

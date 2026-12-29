@@ -40,7 +40,8 @@ pub struct Deck {
     pub not_responding: Option<NotResponding>,
     /// Its questions that a session of it waits for an answer to now.
     pub asking: Vec<MessageId>,
-    /// Its questions and documents that wait for the operator, not those put off.
+    /// Its questions and documents that wait for the operator, not those put off, and its
+    /// push that waits for him.
     pub for_you: usize,
     /// Messages to it that no session has taken.
     pub untaken: usize,
@@ -59,6 +60,10 @@ pub struct Deck {
     pub ssh: Vec<String>,
     /// Its newest runs of commands with a secret, newest first.
     pub runs: Vec<crate::RunLine>,
+    /// What it has that its remote doesn't, as the last look found: "to push: develop
+    /// +3, master +1, tag 0.69.1", "never pushed to origin"; `None` if all is pushed, and
+    /// before a look or after one that failed.
+    pub to_push: Option<::pushes::Line>,
     pub issues: Issues,
     pub goals: Goals,
     pub roadmap: Roadmap,
@@ -229,6 +234,8 @@ pub struct Sources<'a> {
     pub shelves: &'a Shelves,
     /// The free space on the disks, and what the repos take of it.
     pub disks: &'a crate::disks::Disks,
+    /// What the listed repos have to push.
+    pub pushes: &'a crate::pushes::Pushes,
     pub calls: &'a Calls,
     /// Whether the sessions that Ludwig started still hear it.
     pub checks: &'a Checks,
@@ -429,13 +436,15 @@ where
         listening: calls.listening(repo, *now),
         not_responding: sources.checks.shown(repo, bus.last_restart(repo), zone),
         asking: asking.filter(|item| bus.is_open_question(*item)).collect(),
-        for_you: threads.for_you,
+        // A push of its that waits for the operator is for him too.
+        for_you: threads.for_you + sources.pushes.waiting_of(repo, &sources.runs.colors).len(),
         untaken: threads.untaken,
         doing: sources.doing_of(repo),
         on_issues: on_issues.into_iter().take(MOST_ON_ISSUES).collect(),
         more_on_issues,
         ssh: ssh_hosts(sources, repo),
         runs: sources.errands.recent(repo, zone, *now),
+        to_push: sources.pushes.of(repo),
         blocked,
         issues,
         goals,
