@@ -18,7 +18,13 @@ const site = `${out}/site`;
 await Deno.mkdir(site, { recursive: true });
 await build(site);
 
-const profile = await Deno.makeTempDir({ prefix: "ludwig-verify-" });
+// The browser's profile, under the output: wiped before each run, so that none is left
+// behind, even by a run that was killed.
+const profile = `${out}/profile`;
+await Deno.remove(profile, { recursive: true }).catch((error) => {
+  if (!(error instanceof Deno.errors.NotFound)) throw error;
+});
+await Deno.mkdir(profile);
 const browser = new Deno.Command("chromium", {
   args: [
     "--headless=new",
@@ -27,6 +33,10 @@ const browser = new Deno.Command("chromium", {
     "--no-first-run",
     "--no-default-browser-check",
     "--disable-gpu",
+    "--disable-breakpad",
+    "--disable-crash-reporter",
+    "--disable-component-update",
+    "--disable-background-networking",
     "--hide-scrollbars",
     "about:blank",
   ],
@@ -70,19 +80,42 @@ try {
     cdp.close();
   }
 } finally {
-  try {
-    browser.kill("SIGKILL");
-  } catch {
-    // It has closed already.
-  }
-  await browser.status;
-  await Deno.remove(profile, { recursive: true }).catch(() => {});
+  await closed(browser);
+  await removed(profile);
 }
 if (failed) {
   console.error("verify: layout faults; see above");
   Deno.exit(1);
 }
 console.log("verify: no layout faults");
+
+/** Waits for the browser to exit, as Browser.close asks; kills it if it takes long. */
+async function closed(browser: Deno.ChildProcess): Promise<void> {
+  const timeout = setTimeout(() => {
+    try {
+      browser.kill("SIGKILL");
+    } catch {
+      // It has exited already.
+    }
+  }, 5_000);
+  await browser.status;
+  clearTimeout(timeout);
+}
+
+/**
+ * Removes the profile. The browser's helpers can still be writing to it for a moment
+ * after the browser has exited, so it tries again for a while before it gives up.
+ */
+async function removed(dir: string): Promise<void> {
+  for (let tries = 1;; tries++) {
+    try {
+      return await Deno.remove(dir, { recursive: true });
+    } catch (error) {
+      if (tries === 50) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+}
 
 function describe({ path, what }: Fault): string {
   return path === "" ? what : `${path}: ${what}`;

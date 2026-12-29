@@ -9,7 +9,8 @@ export interface Fault {
 
 /**
  * The document if it scrolls sideways, and every element that sticks out of its parent
- * on the left or the right where the parent neither scrolls nor clips.
+ * on the left or the right where the parent neither scrolls nor clips. Elements placed
+ * absolutely or fixed are out of the flow, and left out.
  */
 export function faults(): Fault[] {
   const found: Fault[] = [];
@@ -53,7 +54,7 @@ export function faults(): Fault[] {
   const widener = (el: Element, column: number): string => {
     let deepest: Element | null = null;
     for (const inner of el.querySelectorAll<HTMLElement>("*")) {
-      if (getComputedStyle(inner).display.startsWith("inline")) continue;
+      if (getComputedStyle(inner).display === "inline") continue;
       if (least(inner) <= column + 0.5) continue;
       if (deepest === null || depth(inner) > depth(deepest)) deepest = inner;
     }
@@ -62,6 +63,8 @@ export function faults(): Fault[] {
   for (const el of document.body.querySelectorAll("*")) {
     const parent = el.parentElement!;
     if (getComputedStyle(parent).overflowX !== "visible") continue;
+    const { position } = getComputedStyle(el);
+    if (position === "absolute" || position === "fixed") continue;
     const box = el.getBoundingClientRect();
     if (box.width === 0 && box.height === 0) continue;
     const column = parent.getBoundingClientRect();
