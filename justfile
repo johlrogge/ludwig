@@ -19,7 +19,7 @@ default:
 # Fast compile check of everything, tests included
 check: vendored
     cargo check --workspace --all-targets
-    cd {{web}} && deno check src tests
+    cd {{web}} && deno check src tests verify
 
 # Run the tests; arguments go to cargo test
 test *args: test-web test-newtypes
@@ -28,6 +28,22 @@ test *args: test-web test-newtypes
 # Run the web page's tests
 test-web:
     cd {{web}} && deno test --quiet --allow-read=src
+
+# Render the page from the sample in a headless browser, at a narrow and a wide width;
+# fails on an element out of its column or a page that scrolls sideways. Screenshots go
+# to target/verify.
+verify:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out=target/verify
+    mkdir -p "$out"
+    out=$(realpath "$out")
+    cd {{web}}
+    # Deno won't spawn a program with an LD_* variable set; devenv's LD_FOR_BUILD names a
+    # linker, which neither esbuild nor chromium uses.
+    env -u LD_FOR_BUILD deno run --quiet --allow-run=chromium,esbuild \
+        --allow-read=.,"$out" --allow-write="$out" --allow-net=127.0.0.1 \
+        verify/verify.ts "$out"
 
 # Formatting, clippy and the newtype ratchet; warnings are errors
 lint:
