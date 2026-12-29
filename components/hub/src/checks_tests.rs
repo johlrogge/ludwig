@@ -159,8 +159,12 @@ fn pinged() -> (Checked, MessageId) {
 #[test]
 fn a_session_that_works_with_no_hook_for_half_an_hour_is_pinged_once() {
     let (utsikt, ping) = pinged();
-    let text =
-        format!("Ludwig checks that you hear it: reply to this with `ludwig reply {ping} ok`.");
+    let text = format!(
+        "Ludwig checks that you hear it. First make your issues true: what you work on is \
+             doing, what waits names its needs, and if you can't go on, run `ludwig blocked`. Then \
+             reply with one word, what your repo does: `ludwig reply {ping} working`, `ludwig reply \
+             {ping} blocked` or `ludwig reply {ping} idle`."
+    );
     assert_eq!(utsikt.ludwig_wrote("utsikt"), [(ping, text)]);
     let incoming: Vec<_> = utsikt
         .hub
