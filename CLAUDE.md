@@ -21,7 +21,7 @@ Joakim's tool for coordinating Claude Code work across his repos: a bus (agents 
 
 ## Commands
 
-Work goes through `just` recipes, the same for humans and agents: `just check`, `just test`, `just lint`, `just issues`, `just serve`, `just probe-sandbox`. Outside the devenv shell: `devenv shell -- just check`. A new recurring task gets a recipe.
+Work goes through `just` recipes, the same for humans and agents: `just check`, `just test`, `just lint`, `just issues`, `just serve`, `just probe-sandbox`, `just verify` (renders the page headless at 400px and 1400px and fails on layout faults; run it for page changes). Outside the devenv shell: `devenv shell -- just check`. A new recurring task gets a recipe.
 
 Entering the devenv shell starts the daemon and its page, http://127.0.0.1:5839/, as a background process; it does not for agents or in a worktree. `devenv processes restart ludwig` puts new code to use, `devenv processes logs ludwig` shows its output and `devenv down` stops it. Agents never start or restart it themselves. For trying things out: `just serve --port N`, with `XDG_DATA_HOME`, `XDG_RUNTIME_DIR` and `XDG_CONFIG_HOME` in temporary directories. Such a daemon has systemd units of its own and can't reach the real one's, but `ludwig` inside a session that it starts talks to the real daemon.
 
