@@ -500,7 +500,15 @@
         "reason": "The sandbox has no network, so the probe can't run",
         "at": "21 Dec 12:11",
         "issue": 13,
-        "proven": true
+        "proven": true,
+        "waits": {
+          "kind": "operator",
+          "awaited": [
+            { "id": 3, "kind": "question" },
+            { "id": 5, "kind": "document" },
+            { "id": 11, "kind": "question" }
+          ]
+        }
       },
       "doing": {
         "text": "Writing the probe",

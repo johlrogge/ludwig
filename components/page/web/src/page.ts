@@ -4,6 +4,8 @@
 import type {
   Activity,
   Amended,
+  Awaited,
+  Blocked,
   Card,
   Color,
   Deck,
@@ -257,14 +259,7 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
     h(
       "div",
       { class: "headline" },
-      blocked === null ? null : blockedLine(
-        [
-          blocked.issue === null ? "" : ` on #${blocked.issue}`,
-          ` since ${blocked.at}`,
-        ].join(""),
-        blocked.reason,
-        blocked.proven,
-      ),
+      ...(blocked === null ? [] : deckBlock(blocked)),
       notResponding === null ? null : notRespondingLine(notResponding),
       h("p", { id, class: "repo named" }, repo),
       stateLine(now, onIssuesOf(onIssues, moreOnIssues)),
@@ -295,14 +290,60 @@ function blockedLine(
   about: string,
   reason: string,
   proven = true,
+  flag = "BLOCKED",
 ): View<Action> {
   return h(
     "p",
     { class: "blocked" },
-    h("span", { class: "flag" }, "BLOCKED"),
+    h("span", { class: "flag" }, flag),
     proven ? null : h("span", { class: "claimed" }, " (not verified)"),
     `${about}: ${reason}`,
   );
+}
+
+/**
+ * A deck's block, and what it waits on below it. One that waits for the operator's answer
+ * to open questions says so, and links them.
+ */
+function deckBlock(
+  { reason, at, issue, proven, waits }: Blocked,
+): View<Action>[] {
+  const about = `${issue === null ? "" : ` on #${issue}`} since ${at}`;
+  switch (waits.kind) {
+    case "something":
+      return [blockedLine(about, reason, proven)];
+    case "repo":
+      return [
+        blockedLine(about, reason, proven),
+        h("p", { class: "waits" }, `Waits for ${waits.repo}`),
+      ];
+    case "operator":
+      return waits.awaited.length === 0
+        ? [
+          blockedLine(about, reason, proven),
+          h(
+            "p",
+            { class: "waits" },
+            "Says it waits for your answer, but has no question or document open to you",
+          ),
+        ]
+        : [
+          blockedLine(about, reason, proven, "WAITS FOR YOUR ANSWER"),
+          h(
+            "p",
+            { class: "waits" },
+            "To ",
+            ...waits.awaited.flatMap((awaited, i) => [
+              i === 0 ? "" : ", ",
+              awaitedLink(awaited),
+            ]),
+          ),
+        ];
+  }
+}
+
+function awaitedLink({ id, kind }: Awaited): View<Action> {
+  return h("a", { href: `#item-${id}` }, `${kind} ${id}`);
 }
 
 /** Its session didn't take Ludwig's check in time; why a restart failed is text. */

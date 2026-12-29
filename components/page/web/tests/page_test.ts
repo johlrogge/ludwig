@@ -6,6 +6,7 @@ import type {
   RepoNow,
   RestartShown,
   RunLine,
+  Waits,
 } from "../src/api.ts";
 import { start } from "../src/app.ts";
 import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
@@ -408,6 +409,9 @@ Deno.test("a picture is shown in its link, which opens in a new tab", () => {
       ]),
     ]),
     [
+      ["question 3", "#item-3", null, []],
+      ["document 5", "#item-5", null, []],
+      ["question 11", "#item-11", null, []],
       ["shots/dark.png", "/files/5/0", "_blank", [
         ["/files/5/0", "shots/dark.png"],
       ]],
@@ -1294,7 +1298,8 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
   assert.deepEqual(decks(root), [
     {
       lines: [
-        "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
+        "WAITS FOR YOUR ANSWER on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
+        "To question 3, document 5, question 11",
         "ludwig",
         "working · 0 min · 2 questions for you · #13 Overview of decks and cards",
         "Waits for an answer. Last heard from 21 Dec 12:12",
@@ -1380,7 +1385,13 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
   const cards = sample.decks.find(({ repo }) => repo === "beacon")!.issues;
   const { root } = open(
     arrived(withDeck({
-      blocked: { reason, at: "21 Dec 12:20", issue: 2, proven: true },
+      blocked: {
+        reason,
+        at: "21 Dec 12:20",
+        issue: 2,
+        proven: true,
+        waits: { kind: "something" },
+      },
       issues: cards.state === "read"
         ? {
           ...cards,
@@ -1404,7 +1415,13 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
     ["title", "blocked", "title"],
   );
 
-  const claimed = { reason, at: "21 Dec 12:20", issue: null, proven: false };
+  const claimed = {
+    reason,
+    at: "21 Dec 12:20",
+    issue: null,
+    proven: false,
+    waits: { kind: "something" } as const,
+  };
   const { root: unproven } = open(arrived(withDeck({ blocked: claimed })));
   const said = section(unproven, "overview").all("p")[0]!;
   assert.equal(
@@ -1415,6 +1432,50 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
   const { root: unblocked } = open(arrived(withDeck({ blocked: null })));
   const line = section(unblocked, "overview").all("p")[0]!;
   assert.equal(line.text, "beacon");
+});
+
+Deno.test("a block says what it waits on, and links the operator's open questions", () => {
+  const blocked = (waits: Waits) => ({
+    reason: "Which board?",
+    at: "21 Dec 12:20",
+    issue: null,
+    proven: true,
+    waits,
+  });
+  const lines = (waits: Waits) => {
+    const { root } = open(arrived(withDeck({ blocked: blocked(waits) })));
+    return section(root, "overview").all("section")[0]!.all("p").slice(0, 2);
+  };
+
+  const awaited = [
+    { id: 3, kind: "question" },
+    { id: 5, kind: "document" },
+  ] as const;
+  const [flag, to] = lines({ kind: "operator", awaited });
+  assert.equal(
+    flag!.text,
+    "WAITS FOR YOUR ANSWER since 21 Dec 12:20: Which board?",
+  );
+  assert.equal(to!.text, "To question 3, document 5");
+  assert.deepEqual(
+    to!.all("a").map((a) => a.getAttribute("href")),
+    ["#item-3", "#item-5"],
+  );
+
+  const [unheld, says] = lines({ kind: "operator", awaited: [] });
+  assert.equal(unheld!.text, "BLOCKED since 21 Dec 12:20: Which board?");
+  assert.equal(
+    says!.text,
+    "Says it waits for your answer, but has no question or document open to you",
+  );
+
+  const [onRepo, repo] = lines({ kind: "repo", repo: "utsikt" });
+  assert.equal(onRepo!.text, "BLOCKED since 21 Dec 12:20: Which board?");
+  assert.equal(repo!.text, "Waits for utsikt");
+
+  const [something, next] = lines({ kind: "something" });
+  assert.equal(something!.text, "BLOCKED since 21 Dec 12:20: Which board?");
+  assert.equal(next!.getAttribute("class"), "repo named");
 });
 
 Deno.test("only issues being worked on are listed, the rest folded and counted", () => {

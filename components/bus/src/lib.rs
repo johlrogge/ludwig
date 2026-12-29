@@ -26,7 +26,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-pub use blocks::Block;
+pub use blocks::{Awaited, AwaitedKind, Block, WaitsOn};
 pub use door::{Door, Speaker};
 pub use errands::{Asked, RunResult};
 pub use fact::{

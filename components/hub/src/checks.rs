@@ -29,9 +29,9 @@ pub const RESTARTS: TimeDelta = TimeDelta::hours(1);
 pub fn ping(id: MessageId) -> String {
     format!(
         "Ludwig checks that you hear it. First make your issues true: what you work on is \
-         doing, what waits names its needs, and if you can't go on, run `ludwig blocked`. Then \
-         reply with one word, what your repo does: `ludwig reply {id} working`, `ludwig reply \
-         {id} blocked` or `ludwig reply {id} idle`."
+         doing, what waits names its needs, and if you can't go on, run `ludwig blocked`, with \
+         `--on` what you wait on. Then reply with one word, what your repo does: `ludwig reply \
+         {id} working`, `ludwig reply {id} blocked` or `ludwig reply {id} idle`."
     )
 }
 

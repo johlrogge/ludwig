@@ -1,10 +1,71 @@
-//! A repo whose session can't go on: what it said, until it goes on. The coordinator hears
-//! of it at once, as a message from that repo.
+//! A repo whose session can't go on: what it said, and what it waits on, until it goes on.
+//! The coordinator hears of it at once, as a message from that repo, unless it waits for the
+//! operator's answer to an open question or document.
+
+use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use issue::IssueNumber;
+use serde::{Deserialize, Serialize};
 
-use crate::{Bus, Fact, Refusal, RepoName, Speaker, Value, not_empty};
+use crate::{Bus, Fact, Kind, MessageId, Refusal, RepoName, Speaker, State, Value, not_empty};
+
+/// What a block waits on. Lines from before it say nothing, which is [`Self::Something`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WaitsOn {
+    /// Anything that is neither the operator nor a repo.
+    #[default]
+    Something,
+    /// The operator's answer to a question or a document of the repo.
+    Operator,
+    /// Another repo.
+    Repo(RepoName),
+}
+
+impl WaitsOn {
+    // newtype: a predicate, for serde's skip_serializing_if
+    pub fn is_something(&self) -> bool {
+        *self == Self::Something
+    }
+}
+
+/// `operator`, or the name of a repo.
+impl FromStr for WaitsOn {
+    type Err = crate::BadRepoName;
+
+    fn from_str(on: &str) -> Result<Self, Self::Err> {
+        match on {
+            "operator" => Ok(Self::Operator),
+            repo => repo.parse().map(Self::Repo),
+        }
+    }
+}
+
+impl fmt::Display for WaitsOn {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Something => f.write_str("something"),
+            Self::Operator => f.write_str("operator"),
+            Self::Repo(repo) => repo.fmt(f),
+        }
+    }
+}
+
+/// A question or a document to the operator that is open, put off or not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Awaited {
+    pub id: MessageId,
+    pub kind: AwaitedKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AwaitedKind {
+    Question,
+    Document,
+}
 
 /// The latest block of a repo that no session of it ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,6 +74,7 @@ pub struct Block {
     pub at: DateTime<Utc>,
     /// An issue of the repo.
     pub issue: Option<IssueNumber>,
+    pub on: WaitsOn,
     /// Whether it is proven that a session of the repo said it, and not only what the session
     /// says: it came through the repo's own door.
     pub proven: bool,
@@ -27,33 +89,77 @@ impl Block {
 
 impl Bus {
     /// The facts that record that the speaker's repo can't go on, and a message from it to
-    /// the `coordinator` that says so. A coordinator that is blocked itself gets none: only
-    /// the operator sees it then.
+    /// the `coordinator` that says so and what of its claim holds. None if it waits for the
+    /// operator and has a question or a document open to them: the operator sees it then,
+    /// as does a coordinator that is blocked itself.
     pub fn blocked(
         &self,
         speaker: &Speaker,
         reason: String,
         issue: Option<IssueNumber>,
+        on: WaitsOn,
         coordinator: &RepoName,
         now: DateTime<Utc>,
     ) -> Result<Vec<Fact>, Refusal> {
         let reason = not_empty(reason)?;
-        let told = (speaker.repo() != coordinator).then(|| Value::Status {
-            id: self.next_id(),
-            text: match issue {
-                Some(issue) => format!("blocked on {issue}: {reason}"),
-                None => format!("blocked: {reason}"),
-            },
-            to: Some(coordinator.clone()),
-            issue,
-            key: None,
-        });
+        let repo = speaker.repo();
+        let held = match &on {
+            WaitsOn::Something => Some(String::new()),
+            WaitsOn::Operator if self.awaited(repo).is_empty() => Some(
+                " (it says it waits for the operator, but has no open question to them)".into(),
+            ),
+            WaitsOn::Operator => None,
+            WaitsOn::Repo(other) if self.has_asked(repo, other) => Some(format!(
+                " (it waits for {other}, and has an open question to it)"
+            )),
+            WaitsOn::Repo(other) => Some(format!(
+                " (it waits for {other}, but has no open question to it)"
+            )),
+        };
+        let told = held
+            .filter(|_| repo != coordinator)
+            .map(|held| Value::Status {
+                id: self.next_id(),
+                text: match issue {
+                    Some(issue) => format!("blocked on {issue}: {reason}{held}"),
+                    None => format!("blocked: {reason}{held}"),
+                },
+                to: Some(coordinator.clone()),
+                issue,
+                key: None,
+            });
         let block = Value::Blocked {
             reason,
             issue,
+            on,
             key: None,
         };
         Ok(self.by_session(speaker, [block].into_iter().chain(told), now))
+    }
+
+    /// The repo's questions and documents to the operator that are open, put off or not,
+    /// oldest first.
+    pub fn awaited(&self, repo: &RepoName) -> Vec<Awaited> {
+        let open = |(id, message): (&MessageId, &crate::Message)| {
+            let kind = match message.kind {
+                Kind::Question { .. } => AwaitedKind::Question,
+                Kind::Document { .. } => AwaitedKind::Document,
+                Kind::Status => return None,
+            };
+            let open = matches!(message.kind.state(), Some(State::Open { .. }));
+            let id = *id;
+            (open && self.repo_of(message) == Some(repo)).then_some(Awaited { id, kind })
+        };
+        self.messages.iter().filter_map(open).collect()
+    }
+
+    /// Whether `repo` has a question to `other` that has no answer.
+    // newtype: a predicate
+    pub fn has_asked(&self, repo: &RepoName, other: &RepoName) -> bool {
+        let asked = |message: &crate::RepoMessage| {
+            message.to == *other && message.is_open() && message.sender() == Some(repo)
+        };
+        self.repo_messages.values().any(asked)
     }
 
     /// The facts that record that the speaker's repo goes on: none if it isn't blocked.
@@ -91,13 +197,14 @@ impl Bus {
     ) {
         let Some(repo) = repo else { return };
         match value {
-            Value::Blocked { reason, issue, .. } => {
-                let reason = reason.clone();
-                let issue = *issue;
+            Value::Blocked {
+                reason, issue, on, ..
+            } => {
                 let block = Block {
-                    reason,
+                    reason: reason.clone(),
                     at,
-                    issue,
+                    issue: *issue,
+                    on: on.clone(),
                     proven,
                 };
                 self.blocks.insert(repo.clone(), block);
@@ -118,7 +225,7 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Door, Sender, Wants};
+    use crate::{Ask, Door, Sender, Wants};
     use chrono::TimeZone;
 
     fn at(minute: u32) -> DateTime<Utc> {
@@ -143,9 +250,102 @@ mod tests {
     }
 
     fn block(bus: &mut Bus, name: &str, reason: &str, about: Option<IssueNumber>, minute: u32) {
+        block_on(bus, name, reason, about, WaitsOn::Something, minute);
+    }
+
+    fn block_on(
+        bus: &mut Bus,
+        name: &str,
+        reason: &str,
+        about: Option<IssueNumber>,
+        on: WaitsOn,
+        minute: u32,
+    ) {
         let ludwig = repo("ludwig");
-        let facts = bus.blocked(&of(name), reason.into(), about, &ludwig, at(minute));
+        let facts = bus.blocked(&of(name), reason.into(), about, on, &ludwig, at(minute));
         bus.apply(facts.unwrap());
+    }
+
+    fn told(bus: &Bus) -> Vec<String> {
+        bus.untaken(&of("ludwig")).map(|m| m.text).collect()
+    }
+
+    fn ask(bus: &mut Bus, name: &str, to: Option<RepoName>, minute: u32) -> MessageId {
+        let (id, facts) = bus
+            .ask(&of(name), Ask::new(to, "Which?"), vec![], at(minute))
+            .unwrap();
+        bus.apply(facts);
+        id
+    }
+
+    #[test]
+    fn a_block_on_the_operator_with_an_open_question_tells_the_coordinator_nothing() {
+        let mut bus = Bus::default();
+        let question = ask(&mut bus, "mdma", None, 0);
+        block_on(
+            &mut bus,
+            "mdma",
+            "Which board?",
+            issue("4"),
+            WaitsOn::Operator,
+            1,
+        );
+        assert_eq!(told(&bus), Vec::<String>::new());
+        let shown = bus.block_of(&repo("mdma")).unwrap();
+        assert_eq!(shown.on, WaitsOn::Operator);
+        let awaited = Awaited {
+            id: question,
+            kind: AwaitedKind::Question,
+        };
+        assert_eq!(bus.awaited(&repo("mdma")), [awaited]);
+
+        // The answer leaves the block: the repo says when it goes on.
+        bus.apply(bus.reply(question, "That".into(), at(2)).unwrap());
+        assert_eq!(bus.awaited(&repo("mdma")), []);
+        assert!(bus.block_of(&repo("mdma")).is_some());
+    }
+
+    #[test]
+    fn a_block_on_the_operator_without_an_open_question_tells_the_coordinator_so() {
+        let mut bus = Bus::default();
+        // Another repo's question is not this one's.
+        ask(&mut bus, "utsikt", None, 0);
+        // Nor is one to a repo.
+        ask(&mut bus, "mdma", Some(repo("utsikt")), 0);
+        block_on(&mut bus, "mdma", "Which board?", None, WaitsOn::Operator, 1);
+        assert_eq!(
+            told(&bus),
+            [
+                "blocked: Which board? (it says it waits for the operator, but has no open \
+              question to them)"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_on_a_repo_tells_the_coordinator_whether_it_asked_that_repo() {
+        let mut bus = Bus::default();
+        let utsikt = WaitsOn::Repo(repo("utsikt"));
+        block_on(&mut bus, "mdma", "No h()", None, utsikt.clone(), 0);
+        ask(&mut bus, "mdma", Some(repo("utsikt")), 1);
+        block_on(&mut bus, "mdma", "No h()", issue("4"), utsikt, 2);
+        assert_eq!(
+            told(&bus),
+            [
+                "blocked: No h() (it waits for utsikt, but has no open question to it)",
+                "blocked on #4: No h() (it waits for utsikt, and has an open question to it)",
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_block_waits_on_is_operator_or_a_repo() {
+        assert_eq!("operator".parse(), Ok(WaitsOn::Operator));
+        assert_eq!("utsikt".parse(), Ok(WaitsOn::Repo(repo("utsikt"))));
+        assert!("a/b".parse::<WaitsOn>().is_err());
+        for on in [WaitsOn::Operator, WaitsOn::Repo(repo("utsikt"))] {
+            assert_eq!(on.to_string().parse(), Ok(on));
+        }
     }
 
     #[test]
@@ -153,6 +353,8 @@ mod tests {
         for line in [
             r#"["s",{"t":"Blocked","v":{"reason":"No network","issue":13}},"2026-12-22T11:00:00Z","started","Assert"]"#,
             r#"["s",{"t":"Blocked","v":{"reason":"No network"}},"2026-12-22T11:00:00Z","session","Assert"]"#,
+            r#"["s",{"t":"Blocked","v":{"reason":"Which?","on":"operator"}},"2026-12-22T11:00:00Z","session","Assert"]"#,
+            r#"["s",{"t":"Blocked","v":{"reason":"No h()","on":{"repo":"utsikt"}}},"2026-12-22T11:00:00Z","session","Assert"]"#,
             r#"["s",{"t":"Unblocked","v":{"issue":13}},"2026-12-22T11:00:00Z","session","Assert"]"#,
             r#"["s",{"t":"Unblocked","v":{}},"2026-12-22T11:00:00Z","session","Assert"]"#,
         ] {
@@ -205,7 +407,8 @@ mod tests {
     #[test]
     fn a_block_needs_a_reason() {
         let bus = Bus::default();
-        let refused = bus.blocked(&of("mdma"), " ".into(), None, &repo("ludwig"), at(0));
+        let on = WaitsOn::Something;
+        let refused = bus.blocked(&of("mdma"), " ".into(), None, on, &repo("ludwig"), at(0));
         assert_eq!(refused, Err(Refusal::EmptyText));
     }
 
@@ -274,7 +477,8 @@ mod tests {
             repo: repo("utsikt"),
         };
         let utsikt = Door::Of(repo("utsikt")).admit(claim, &bus).unwrap();
-        let facts = bus.blocked(&utsikt, "Stuck".into(), None, &repo("ludwig"), at(1));
+        let on = WaitsOn::Something;
+        let facts = bus.blocked(&utsikt, "Stuck".into(), None, on, &repo("ludwig"), at(1));
         bus.apply(facts.unwrap());
         assert!(bus.block_of(&repo("utsikt")).unwrap().proven);
     }

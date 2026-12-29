@@ -34,7 +34,7 @@ use ::sessions::{Doing, Missed, Reported, SessionsError, Watch};
 use attachment::{Attachment, File, FileKind, Unfit};
 use bus::{
     Answer, Ask, Bus, Door, Fact, Filled, Incoming, MessageId, Once, PartNo, Refusal, RepoName,
-    SendKey, Sender, SessionId, Speaker,
+    SendKey, Sender, SessionId, Speaker, WaitsOn,
 };
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use devices::{
@@ -51,7 +51,9 @@ use tokio::sync::{Notify, watch};
 use calls::Calls;
 pub use checks::{ANSWER, NotResponding, RESTARTS, RestartShown, SILENT, UNTAKEN};
 use checks::{Checks, Decided, Joined, Seen, Step};
-pub use decks::{Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage};
+pub use decks::{
+    Blocked, Card, Deck, Issues, MOST_ON_ISSUES, NowDoing, OnIssue, Presence, Stage, Waits,
+};
 use decks::{Sources, presence};
 pub use disks::{DiskView, MARGIN, Watched};
 use drafts::Keeper;
@@ -1014,17 +1016,26 @@ impl Hub {
         })
     }
 
-    /// The speaker's repo can't go on, and why; the coordinator hears of it at once.
+    /// The speaker's repo can't go on, why, and what it waits on; the coordinator hears of
+    /// it at once, unless it waits for the operator's answer to an open question.
     pub fn blocked(
         &self,
         speaker: &Speaker,
         reason: String,
         issue: Option<IssueNumber>,
+        on: WaitsOn,
         key: Option<SendKey>,
     ) -> Result<(), HubError> {
         let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
         self.settle_once(speaker, key, |bus, now| {
-            bus.blocked(speaker, reason.clone(), issue, &coordinator, now)
+            bus.blocked(
+                speaker,
+                reason.clone(),
+                issue,
+                on.clone(),
+                &coordinator,
+                now,
+            )
         })?;
         self.done_doing(speaker);
         Ok(())
@@ -1781,8 +1792,14 @@ mod tests {
         for _ in 0..2 {
             let reply = hub.reply_from(&sender(), message, "Merged".into(), Some(key(5)));
             reply.unwrap();
-            hub.blocked(&sender(), "Stuck".into(), None, Some(key(6)))
-                .unwrap();
+            hub.blocked(
+                &sender(),
+                "Stuck".into(),
+                None,
+                WaitsOn::Something,
+                Some(key(6)),
+            )
+            .unwrap();
         }
         assert_eq!((logged(&log, "Reply"), logged(&log, "Blocked")), (1, 1));
         let unblocked = || hub.unblocked(&sender(), None, Some(key(7))).unwrap();
@@ -2895,8 +2912,14 @@ mod tests {
         let refused = hub.doing(&claimed, "Nothing".into());
         assert!(matches!(refused, Err(HubError::Doing(DoingError::Proven))));
         hub.say(&claimed, None, "Done".into(), None, None).unwrap();
-        hub.blocked(&claimed, "No network".into(), None, None)
-            .unwrap();
+        hub.blocked(
+            &claimed,
+            "No network".into(),
+            None,
+            WaitsOn::Something,
+            None,
+        )
+        .unwrap();
         assert_eq!(doing_of(&hub, "ludwig"), Some(("Writing".into(), true)));
         hub.doing(&proven, "Testing".into()).unwrap();
         assert_eq!(doing_of(&hub, "ludwig"), Some(("Testing".into(), true)));
@@ -2961,7 +2984,8 @@ mod tests {
         assert_eq!(doing(&hub), said("Testing", 0), "not a status");
         hub.say(&b, None, "Tested".into(), None, None).unwrap();
         assert_eq!(doing(&hub), said("Writing the guide", 3));
-        hub.blocked(&a, "No network".into(), None, None).unwrap();
+        hub.blocked(&a, "No network".into(), None, WaitsOn::Something, None)
+            .unwrap();
         assert_eq!(doing(&hub), None);
 
         hub.doing(&a, "Waiting for the network".into()).unwrap();

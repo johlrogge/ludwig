@@ -5,7 +5,7 @@
 use std::fmt::Display;
 
 use bus::view::show_time;
-use bus::{Bus, MessageId, RepoName};
+use bus::{Awaited, Bus, MessageId, RepoName, WaitsOn};
 use chrono::{DateTime, TimeZone, Utc};
 use issue::{Issue, IssueNumber, Shelf, Status};
 use palette::Color;
@@ -74,6 +74,35 @@ pub struct Blocked {
     /// Whether it is proven that a session of the repo said it: it came through the socket
     /// that only that repo's session has.
     pub proven: bool,
+    pub waits: Waits,
+}
+
+/// What a block waits on, as the page shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Waits {
+    /// Neither the operator nor a repo.
+    Something,
+    /// The operator's answer: to these questions and documents of the repo that are open
+    /// now, oldest first. None if it said so without one, or the operator answered them.
+    Operator {
+        awaited: Vec<Awaited>,
+    },
+    Repo {
+        repo: RepoName,
+    },
+}
+
+impl Waits {
+    fn of(bus: &Bus, repo: &RepoName, on: &WaitsOn) -> Self {
+        match on {
+            WaitsOn::Something => Self::Something,
+            WaitsOn::Operator => Self::Operator {
+                awaited: bus.awaited(repo),
+            },
+            WaitsOn::Repo(repo) => Self::Repo { repo: repo.clone() },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -374,6 +403,7 @@ where
             at: show_time(block.at, zone),
             issue: block.issue,
             proven: block.proven,
+            waits: Waits::of(bus, repo, &block.on),
         }),
         issues,
         goals,

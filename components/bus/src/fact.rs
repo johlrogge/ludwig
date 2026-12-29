@@ -7,7 +7,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-use crate::{Options, Part, PartAnswer, PartNo, RepoName, SendKey};
+use crate::{Options, Part, PartAnswer, PartNo, RepoName, SendKey, WaitsOn};
 
 /// One line of the log.
 pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
@@ -93,6 +93,9 @@ pub enum Value {
         /// An issue of the repo that the fact is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueNumber>,
+        /// What it waits on: something else in lines from before it was said.
+        #[serde(default, skip_serializing_if = "WaitsOn::is_something")]
+        on: WaitsOn,
         /// The key of the session's send, if it gave one: none in lines from before keys.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<SendKey>,

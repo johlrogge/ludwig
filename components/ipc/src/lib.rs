@@ -6,7 +6,7 @@ mod client;
 mod server;
 
 use attachment::{File, LIMIT};
-use bus::{Answer, ErrandId, Incoming, MessageId, RepoName, RunResult, SendKey, Sender};
+use bus::{Answer, ErrandId, Incoming, MessageId, RepoName, RunResult, SendKey, Sender, WaitsOn};
 use issue::IssueNumber;
 use runner::{Conversation, RunId};
 use serde::{Deserialize, Serialize};
@@ -119,10 +119,12 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<SendKey>,
     },
-    /// The session's repo can't go on, and why.
+    /// The session's repo can't go on, why, and what it waits on.
     Blocked {
         reason: String,
         issue: Option<IssueNumber>,
+        #[serde(default, skip_serializing_if = "WaitsOn::is_something")]
+        on: WaitsOn,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<SendKey>,
     },
@@ -422,9 +424,12 @@ mod tests {
             Request::Unblocked { issue, .. } => Reply::Unblocked {
                 ended: issue.is_some(),
             },
-            Request::Blocked { reason, issue, key } => {
-                Reply::Refused(format!("no: {reason} {issue:?} {key:?}"))
-            }
+            Request::Blocked {
+                reason,
+                issue,
+                on,
+                key,
+            } => Reply::Refused(format!("no: {reason} {issue:?} {on} {key:?}")),
             Request::Reply { text, .. } => Reply::Refused(format!("no: {text}")),
             Request::Run { .. } => Reply::RunStarted("1".parse().unwrap()),
             Request::RunResult(_) => Reply::RunResult(RunResult::Open),
@@ -531,12 +536,16 @@ mod tests {
                     .to_string()
                     .starts_with("no: (Ended, 4, Some(Missed")
             );
+            let on = WaitsOn::Repo("utsikt".parse().unwrap());
             let refused = client
-                .blocked(sender(), "No network".into(), issue, key())
+                .blocked(sender(), "No network".into(), issue, on, key())
                 .unwrap_err();
             assert_eq!(
                 refused.to_string(),
-                format!("no: No network Some(IssueNumber(13)) Some({:?})", key())
+                format!(
+                    "no: No network Some(IssueNumber(13)) utsikt Some({:?})",
+                    key()
+                )
             );
             assert!(!client.unblocked(sender(), None, key()).unwrap());
             assert!(client.unblocked(sender(), issue, key()).unwrap());

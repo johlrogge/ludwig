@@ -623,6 +623,26 @@ export interface Blocked {
    * only that repo's session has. Otherwise any session may have claimed the repo.
    */
   readonly proven: boolean;
+  /** What it waits on, as the repo said with `ludwig blocked --on`. */
+  readonly waits: Waits;
+}
+
+/** What a block waits on. */
+export type Waits =
+  /** Neither the operator nor a repo. */
+  | { readonly kind: "something" }
+  /**
+   * The operator's answer: to these questions and documents of the repo that are open now,
+   * oldest first. Empty if it said so without one, or the operator answered them.
+   */
+  | { readonly kind: "operator"; readonly awaited: readonly Awaited[] }
+  /** Another repo. */
+  | { readonly kind: "repo"; readonly repo: string };
+
+/** A question or a document of a repo that is open for the operator. */
+export interface Awaited {
+  readonly id: number;
+  readonly kind: "question" | "document";
 }
 
 /** What is known of a repo's issues. */

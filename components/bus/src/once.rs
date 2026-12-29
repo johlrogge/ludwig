@@ -168,7 +168,7 @@ impl Bus {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Ask, Door, RepoName, Sender};
+    use crate::{Ask, Door, RepoName, Sender, WaitsOn};
     use chrono::{DateTime, TimeZone, Utc};
 
     fn at(minute: u32) -> DateTime<Utc> {
@@ -278,7 +278,14 @@ mod tests {
         }
         let blocked = |bus: &Bus| {
             bus.once(&mdma, Some(&key(2)), || {
-                let facts = bus.blocked(&mdma, "Stuck".into(), None, &coordinator, at(2));
+                let facts = bus.blocked(
+                    &mdma,
+                    "Stuck".into(),
+                    None,
+                    WaitsOn::Something,
+                    &coordinator,
+                    at(2),
+                );
                 facts.map(|facts| ((), facts))
             })
         };
