@@ -4,11 +4,14 @@
 //! again does none of it twice. Checks from before these facts are not known as such.
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
+use std::fmt;
+use std::str::FromStr;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{Bus, Fact, MessageId, RepoName, Source, Subject, Value};
+use crate::{Bus, Fact, MessageId, RepoName, SessionId, Source, Subject, Value};
 
 /// What Ludwig did with one of its checks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,17 +42,58 @@ pub(crate) struct CheckFold {
 pub struct Ping<'a> {
     pub id: MessageId,
     pub repo: &'a RepoName,
+    /// When Ludwig sent it.
+    pub at: DateTime<Utc>,
+    /// The session that took it, if one has.
+    pub taken_by: Option<&'a SessionId>,
     /// The repo's reply, if it gave one.
-    pub reply: Option<&'a str>, // newtype: the repo's own text, as it gave it
-    pub follow_up: Option<FollowUp<'a>>,
+    pub reply: Option<Said>,
+    pub follow_up: Option<FollowUp>,
 }
 
 /// Ludwig's message that asked the repo again.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FollowUp<'a> {
+pub struct FollowUp {
     pub id: MessageId,
     pub at: DateTime<Utc>,
-    pub reply: Option<&'a str>, // newtype: the repo's own text, as it gave it
+    pub reply: Option<Said>,
+}
+
+/// What a repo said that it does, in its reply to a check: one word, trimmed, in any case.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    Working,
+    Blocked,
+    Idle,
+    /// None of the words.
+    Other(OtherWord),
+}
+
+/// A reply that is none of the words, trimmed, cut to [`SHOWN_WORD`] characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherWord(String);
+
+/// How much of a reply that is none of the words is kept.
+const SHOWN_WORD: usize = 80;
+
+impl FromStr for Said {
+    type Err = Infallible;
+
+    fn from_str(reply: &str) -> Result<Self, Self::Err> {
+        let reply = reply.trim();
+        Ok(match reply.to_lowercase().as_str() {
+            "working" => Self::Working,
+            "blocked" => Self::Blocked,
+            "idle" => Self::Idle,
+            _ => Self::Other(OtherWord(reply.chars().take(SHOWN_WORD).collect())),
+        })
+    }
+}
+
+impl fmt::Display for OtherWord {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 impl Bus {
@@ -67,9 +111,13 @@ impl Bus {
 
     /// Ludwig's checks that it hasn't settled nor told, oldest first.
     pub fn open_pings(&self) -> impl Iterator<Item = Ping<'_>> {
-        self.pings.iter().map(|(id, check)| Ping {
+        let pings = self.pings.iter();
+        let pings = pings.filter_map(|(id, check)| Some((id, check, self.repo_messages.get(id)?)));
+        pings.map(|(id, check, ping)| Ping {
             id: *id,
             repo: &check.repo,
+            at: ping.at,
+            taken_by: ping.taken_by.as_ref(),
             reply: self.reply_to(*id),
             follow_up: check.follow_up.and_then(|id| {
                 let message = self.repo_messages.get(&id)?;
@@ -82,10 +130,15 @@ impl Bus {
         })
     }
 
-    // newtype: the repo's own text, as it gave it
-    fn reply_to(&self, message: MessageId) -> Option<&str> {
+    fn reply_to(&self, message: MessageId) -> Option<Said> {
         let message = self.repo_messages.get(&message)?;
-        message.reply.as_ref().map(|reply| reply.text.as_str())
+        let reply = message.reply.as_ref()?;
+        Some(
+            reply
+                .text
+                .parse()
+                .unwrap_or_else(|never: Infallible| match never {}),
+        )
     }
 
     /// Only Ludwig's own steps count. A check that is settled or told is no longer kept.
@@ -162,10 +215,13 @@ mod tests {
         );
         let open: Vec<_> = bus.open_pings().collect();
         let mdma = repo("mdma");
+        let session: SessionId = "session-mdma".parse().unwrap();
         let shown = Ping {
             id: ping,
             repo: &mdma,
-            reply: Some(" Working "),
+            at: at(0),
+            taken_by: Some(&session),
+            reply: Some(Said::Working),
             follow_up: None,
         };
         assert_eq!(open, [shown], "only checks");
@@ -184,12 +240,22 @@ mod tests {
         let follow_up = FollowUp {
             id: again,
             at: at(2),
-            reply: Some("idle"),
+            reply: Some(Said::Idle),
         };
         assert_eq!(open[0].follow_up, Some(follow_up));
 
         bus.apply([bus.ludwig_checks(mdma, ping, CheckStep::Told, at(4))]);
         assert_eq!(bus.open_pings().count(), 0);
+    }
+
+    #[test]
+    fn a_reply_is_one_word_trimmed_in_any_case() {
+        assert_eq!(" IDLE\n".parse(), Ok(Said::Idle));
+        assert_eq!("Blocked".parse(), Ok(Said::Blocked));
+        let other = Said::Other(OtherWord("all good".into()));
+        assert_eq!("  all good ".parse(), Ok(other));
+        let long = "x".repeat(100).parse::<Said>().unwrap();
+        assert_eq!(long, Said::Other(OtherWord("x".repeat(SHOWN_WORD))));
     }
 
     #[test]

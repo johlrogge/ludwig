@@ -41,7 +41,7 @@ pub use parts::{
     Ask, BadParts, Filled, GivenPart, LONGEST_ANSWER, LONGEST_PART, MOST_PARTS, OpenPart, Part,
     PartAnswer, PartNo, Parts,
 };
-pub use pings::{CheckStep, FollowUp, Ping};
+pub use pings::{CheckStep, FollowUp, OtherWord, Ping, Said};
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
 pub use repo_messages::{Incoming, Wants};

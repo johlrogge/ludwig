@@ -1535,15 +1535,20 @@ impl Writing<'_> {
     }
 
     /// Hold each reply to a check against the repo's deck, as [`checks::reply_step`] decides:
-    /// settle one that fits, ask the repo again once when it doesn't, and tell the
-    /// coordinator once if it still doesn't. Each step is stored with its message, so a
+    /// settle one that fits, ask the repo again once when it doesn't, or took the check and
+    /// didn't reply, and tell the coordinator once if it still doesn't, or its session ended
+    /// first. Every check ends so, and what comes after is not read. Each step is stored with its message, so a
     /// failed one is tried again at the next check and none is made twice.
     fn read_replies(&mut self, now: DateTime<Utc>) -> Result<(), HubError> {
         let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
         let sources = self.sources();
         let steps = sources.bus.open_pings().filter_map(|ping| {
             let stands = sources.stands_of(ping.repo);
-            let step = checks::reply_step(&ping, &stands, now)?;
+            let run = match sources.runs.ended_after(ping.repo, ping.at) {
+                true => checks::Run::Ended,
+                false => checks::Run::Runs,
+            };
+            let step = checks::reply_step(&ping, &stands, run, now)?;
             Some((ping.repo.clone(), ping.id, step))
         });
         let steps: Vec<_> = steps.collect();
@@ -1560,8 +1565,8 @@ impl Writing<'_> {
                     facts.push(self.bus.ludwig_checks(repo, ping, step, now));
                     facts
                 }
-                ReplyStep::Tell(misfit) => {
-                    let text = checks::misfit_told(&repo, ping, &misfit);
+                ReplyStep::Tell(misfit, unmade) => {
+                    let text = checks::misfit_told(&repo, ping, &misfit, unmade);
                     let to = coordinator.clone();
                     let (_, mut facts) = self.bus.ludwig_writes_to(to, |_| text, now)?;
                     facts.push(self.bus.ludwig_checks(repo, ping, CheckStep::Told, now));

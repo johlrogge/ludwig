@@ -311,7 +311,7 @@ impl Sources<'_> {
         let doing = on_issues(self.shelves.of(repo), &named, stale);
         crate::checks::Stands {
             doing: doing.into_iter().map(|issue| issue.number).collect(),
-            blocked: self.block_of(repo).is_some(),
+            block: self.block_of(repo).map(|block| block.on.clone()),
             owes: self.bus.owed_by(repo),
         }
     }
