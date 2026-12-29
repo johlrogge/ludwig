@@ -2,7 +2,8 @@
 //! for long, or leaves a message to its repo untaken, gets a message from Ludwig itself that
 //! wants a reply; one that doesn't take that in time is not responding, and is restarted
 //! with its conversation, at most once an hour. Never a fact: the messages are, and so are
-//! the restarts, which the bus folds; the rest begins again when the daemon restarts.
+//! the restarts and the news of a block told to the coordinator, which the bus folds; the
+//! rest begins again when the daemon restarts.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
