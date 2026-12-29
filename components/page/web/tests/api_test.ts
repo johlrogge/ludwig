@@ -15,8 +15,17 @@ type Widened<T> = T extends readonly (infer E)[] ? readonly Widened<E>[]
   : T;
 
 Deno.test("the sample view has the shape the page expects", () => {
-  const { waiting, later, history, messages, managed, sessions, decks, runs }:
-    Widened<View> = sample;
+  const {
+    waiting,
+    later,
+    history,
+    messages,
+    managed,
+    sessions,
+    decks,
+    runs,
+    pushes,
+  }: Widened<View> = sample;
   const items = [...waiting, ...later];
   const files = [...items, ...history, ...messages]
     .flatMap((entry) => entry.files);
@@ -59,6 +68,21 @@ Deno.test("the sample view has the shape the page expects", () => {
       ["beacon", "none", "read"],
       ["kiosk", "unknown", "bad"],
     ],
+  );
+  assert.deepEqual(
+    decks.map(({ toPush }) => toPush),
+    [
+      null,
+      null,
+      "to push: develop +3, master +1, tag 0.69.1",
+      "never pushed to origin",
+      null,
+    ],
+  );
+  assert.deepEqual(
+    pushes.map(({ repo, warning }) => [repo, warning !== null]),
+    [["mdma", true]],
+    "one push waits, with a warning",
   );
   assert.deepEqual(
     decks.map(({ roadmap }) => roadmap.state),
