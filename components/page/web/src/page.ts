@@ -4,6 +4,8 @@
 import type {
   Activity,
   Amended,
+  Awaited,
+  Blocked,
   Card,
   Color,
   Deck,
@@ -257,14 +259,12 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
     h(
       "div",
       { class: "headline" },
-      blocked === null ? null : blockedLine(
-        [
-          blocked.issue === null ? "" : ` on #${blocked.issue}`,
-          ` since ${blocked.at}`,
-        ].join(""),
-        blocked.reason,
-        blocked.proven,
-      ),
+      ...(blocked === null ? [] : blockLines(
+        `${
+          blocked.issue === null ? "" : ` on #${blocked.issue}`
+        } since ${blocked.at}`,
+        blocked,
+      )),
       notResponding === null ? null : notRespondingLine(notResponding),
       h("p", { id, class: "repo named" }, repo),
       stateLine(now, onIssuesOf(onIssues, moreOnIssues)),
@@ -295,14 +295,61 @@ function blockedLine(
   about: string,
   reason: string,
   proven = true,
+  flag = "BLOCKED",
 ): View<Action> {
   return h(
     "p",
     { class: "blocked" },
-    h("span", { class: "flag" }, "BLOCKED"),
+    h("span", { class: "flag" }, flag),
     proven ? null : h("span", { class: "claimed" }, " (not verified)"),
     `${about}: ${reason}`,
   );
+}
+
+/**
+ * A block, on a deck or a card, and what it waits on below it, as the daemon says it
+ * stands. One that waits for the operator's answer to open questions says so, and links
+ * them.
+ */
+function blockLines(
+  about: string,
+  { reason, proven, waits }: Blocked,
+): View<Action>[] {
+  const blocked = blockedLine(about, reason, proven);
+  const below = (...said: (string | View<Action>)[]) =>
+    h("p", { class: "waits" }, ...said);
+  switch (waits.kind) {
+    case "something":
+      return [blocked];
+    case "repo":
+      return [blocked, below(`Waits for ${waits.repo}`)];
+    case "held":
+      return [
+        blockedLine(about, reason, proven, "WAITS FOR YOUR ANSWER"),
+        below("To ", ...awaitedLinks(waits.awaited)),
+      ];
+    case "putOff":
+      return [
+        blocked,
+        below("Waits on what you put off: ", ...awaitedLinks(waits.awaited)),
+      ];
+    case "answered":
+      return [blocked, below("You answered; it hasn't gone on yet")];
+    case "unasked":
+      return [
+        blocked,
+        below("Says it waits for your answer, but asked nothing"),
+      ];
+  }
+}
+
+/** "question 3, document 5", each a link to its item. */
+function awaitedLinks(awaited: readonly Awaited[]): (string | View<Action>)[] {
+  return awaited.flatMap((one, i) => [i === 0 ? "" : ", ", awaitedLink(one)]);
+}
+
+function awaitedLink({ id, kind }: Awaited): View<Action> {
+  return h("a", { href: `#item-${id}` }, `${kind} ${id}`);
 }
 
 /** Its session didn't take Ludwig's check in time; why a restart failed is text. */
@@ -804,7 +851,7 @@ function cardOf(
   return h(
     "li",
     { key: number, class: "card", "data-stage": stage.state },
-    blocked === null ? null : blockedLine("", blocked),
+    ...(blocked === null ? [] : blockLines("", blocked)),
     h("span", { class: "stage" }, STAGES[stage.state]),
     h(
       "div",

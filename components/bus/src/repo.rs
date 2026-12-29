@@ -11,16 +11,24 @@ use crate::text::is_unprintable;
 pub struct RepoName(String);
 
 /// Control characters are out so that a name can't break or rewrite the line that says who
-/// a message is from.
+/// a message is from. `operator` is the operator's, so that `ludwig blocked --on operator`
+/// names him and no repo.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("a repo's name must not be blank, or contain a slash or a control character")]
+#[error(
+    "a repo's name must not be blank or \"operator\", or contain a slash or a control character"
+)]
 pub struct BadRepoName;
+
+/// The name that is the operator's, never a repo's.
+pub const OPERATOR: &str = "operator";
 
 impl TryFrom<String> for RepoName {
     type Error = BadRepoName;
 
     fn try_from(name: String) -> Result<Self, BadRepoName> {
-        if name.trim().is_empty() || name.contains(|c| matches!(c, '/' | '\t') || is_unprintable(c))
+        if name.trim().is_empty()
+            || name == OPERATOR
+            || name.contains(|c| matches!(c, '/' | '\t') || is_unprintable(c))
         {
             return Err(BadRepoName);
         }
@@ -67,6 +75,7 @@ mod tests {
             "\u{1b}[2Ka",
             "a\u{2028}b",
             "\u{202e}a",
+            "operator",
         ] {
             assert_eq!(name.parse::<RepoName>(), Err(BadRepoName), "{name:?}");
         }

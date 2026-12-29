@@ -126,6 +126,7 @@ mod tests {
             "--option",
             "ludwig show",
             "ludwig blocked",
+            "--on operator",
             "ludwig unblocked",
             "ludwig inbox",
             "ludwig reply",

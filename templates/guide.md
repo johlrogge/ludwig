@@ -15,7 +15,13 @@ Ludwig is the operator's bus between sessions, repos and him, and a page, http:/
 
 ## When you can't go on
 
-Run `ludwig blocked "why"` (`--issue N` for an issue) instead of waiting silently or asking in your terminal. Your deck shows BLOCKED, and the coordinator hears of it. `ludwig unblocked` when you go on; a status with `ludwig say` ends the block too.
+Run `ludwig blocked "why"` (`--issue N` for an issue) instead of waiting silently or asking in your terminal. Your deck shows BLOCKED. Say what you wait on with `--on`:
+
+- `--on operator` when you wait for the operator's answer to your `ask` or `show`: ask first. While one is open and not put off, only the operator hears of it: your deck shows WAITS FOR YOUR ANSWER with your open questions. Without one, or with only ones he put off, the coordinator hears of it.
+- `--on <repo>` when you wait for another repo, best after `ludwig ask --to <repo>`: the coordinator hears which repo, and whether you asked it.
+- Nothing else waits on anything: the coordinator hears of it, to unblock you.
+
+An answer doesn't end the block: `ludwig unblocked` when you go on; a status with `ludwig say` ends the block too. The coordinator hears of a block once the operator puts off what it waits for, and of one still standing 15 minutes after he answered.
 
 ## Other repos
 

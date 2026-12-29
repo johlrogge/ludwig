@@ -763,7 +763,10 @@ fn what_runs_and_who_waits_are_no_facts() {
 impl Overview {
     fn blocked_cards(&self) -> Vec<(IssueNumber, Option<String>)> {
         let cards = self.cards().into_iter();
-        cards.map(|card| (card.number, card.blocked)).collect()
+        let reason = |blocked: Option<Blocked>| blocked.map(|blocked| blocked.reason);
+        cards
+            .map(|card| (card.number, reason(card.blocked)))
+            .collect()
     }
 }
 
@@ -773,13 +776,20 @@ fn a_block_shows_on_the_deck_and_on_the_card_of_its_issue_until_it_ends() {
     let ludwig = overview.door("session-a");
     let reason = "Can't push: the auto mode check denies it";
     let hub = &overview.hub;
-    hub.blocked(&ludwig, reason.into(), Some(number("11")), None)
-        .unwrap();
+    hub.blocked(
+        &ludwig,
+        reason.into(),
+        Some(number("11")),
+        WaitsOn::Something,
+        None,
+    )
+    .unwrap();
     let shown = Some(Blocked {
         reason: reason.into(),
         at: "21 Dec 11:03".into(),
         issue: Some(number("11")),
         proven: true,
+        waits: Waits::Something,
     });
     assert_eq!(overview.deck().blocked, shown);
     let cards = vec![(number("11"), Some(reason.into())), (number("10"), None)];
@@ -792,7 +802,7 @@ fn a_block_shows_on_the_deck_and_on_the_card_of_its_issue_until_it_ends() {
 
     overview.tick(60);
     hub.refresh_issues();
-    hub.blocked(&ludwig, "No network".into(), None, None)
+    hub.blocked(&ludwig, "No network".into(), None, WaitsOn::Something, None)
         .unwrap();
     let blocked = overview.deck().blocked.unwrap();
     assert_eq!((blocked.at.as_str(), blocked.issue), ("21 Dec 11:04", None));
@@ -812,8 +822,14 @@ fn the_coordinator_hears_of_a_block_at_once() {
     };
     let mdma = overview.hub.admit(&Door::Shared, claim).unwrap();
     let hub = &overview.hub;
-    hub.blocked(&mdma, "Stuck on a prompt".into(), Some(number("4")), None)
-        .unwrap();
+    hub.blocked(
+        &mdma,
+        "Stuck on a prompt".into(),
+        Some(number("4")),
+        WaitsOn::Something,
+        None,
+    )
+    .unwrap();
     let view = hub.subscribe().unwrap().borrow().clone();
     let deck = view.decks.iter().find(|deck| deck.repo == name("mdma"));
     let blocked = deck.unwrap().blocked.clone().unwrap();
@@ -823,6 +839,134 @@ fn the_coordinator_hears_of_a_block_at_once() {
     let told = hub.next_message(&overview.door("session-a")).unwrap();
     assert_eq!(told.from, Some(name("mdma")));
     assert_eq!(told.text, "blocked on #4: Stuck on a prompt");
+}
+
+impl Overview {
+    fn mdma(&self) -> Speaker {
+        let claim = Sender {
+            id: "session-m".parse().unwrap(),
+            dir: "/projects/mdma".into(),
+            repo: name("mdma"),
+        };
+        self.hub.admit(&Door::Shared, claim).unwrap()
+    }
+
+    fn blocked_of(&self, repo: &str) -> Blocked {
+        let view = self.hub.subscribe().unwrap().borrow().clone();
+        let deck = view.decks.iter().find(|deck| deck.repo == name(repo));
+        deck.unwrap().blocked.clone().unwrap()
+    }
+}
+
+#[test]
+fn a_block_on_the_operator_with_an_open_question_reaches_only_the_operator() {
+    let overview = Overview::new();
+    let (hub, mdma) = (&overview.hub, overview.mdma());
+    let question = hub.ask(&mdma, Ask::new(None, "Which board?"), vec![], None);
+    let question = question.unwrap();
+    hub.blocked(&mdma, "Which board?".into(), None, WaitsOn::Operator, None)
+        .unwrap();
+    let coordinator = overview.door("session-a");
+    assert_eq!(hub.next_message(&coordinator), None);
+    let awaited = vec![bus::Awaited {
+        id: question,
+        kind: bus::AwaitedKind::Question,
+    }];
+    assert_eq!(overview.blocked_of("mdma").waits, Waits::Held { awaited });
+
+    hub.reply(question, "The blue one".into()).unwrap();
+    let blocked = overview.blocked_of("mdma");
+    assert_eq!(blocked.waits, Waits::Answered, "until it goes on");
+}
+
+#[test]
+fn a_block_on_a_question_put_off_reaches_the_coordinator() {
+    let overview = Overview::new();
+    let (hub, mdma) = (&overview.hub, overview.mdma());
+    let question = hub.ask(&mdma, Ask::new(None, "Which board?"), vec![], None);
+    let question = question.unwrap();
+    hub.later(question, true).unwrap();
+    hub.blocked(&mdma, "Which board?".into(), None, WaitsOn::Operator, None)
+        .unwrap();
+    let told = hub.next_message(&overview.door("session-a")).unwrap();
+    assert_eq!(
+        told.text,
+        "blocked: Which board? (it waits on a question the operator put off)"
+    );
+    let awaited = vec![bus::Awaited {
+        id: question,
+        kind: bus::AwaitedKind::Question,
+    }];
+    assert_eq!(overview.blocked_of("mdma").waits, Waits::PutOff { awaited });
+}
+
+#[test]
+fn the_card_of_a_blocks_issue_shows_the_block_as_its_deck_does() {
+    let overview = Overview::new();
+    let (hub, ludwig) = (&overview.hub, overview.door("session-a"));
+    let ask = Ask::new(None, "Which way?");
+    let question = hub.ask(&ludwig, ask, vec![], None).unwrap();
+    let operator = WaitsOn::Operator;
+    hub.blocked(
+        &ludwig,
+        "Which way?".into(),
+        Some(number("11")),
+        operator,
+        None,
+    )
+    .unwrap();
+    let shown = overview.deck().blocked;
+    let awaited = vec![bus::Awaited {
+        id: question,
+        kind: bus::AwaitedKind::Question,
+    }];
+    assert_eq!(shown.clone().unwrap().waits, Waits::Held { awaited });
+    let card = overview
+        .cards()
+        .into_iter()
+        .find(|c| c.number == number("11"));
+    assert_eq!(card.unwrap().blocked, shown);
+
+    hub.reply(question, "Left".into()).unwrap();
+    let shown = overview.deck().blocked;
+    assert_eq!(shown.clone().unwrap().waits, Waits::Answered);
+    let card = overview
+        .cards()
+        .into_iter()
+        .find(|c| c.number == number("11"));
+    assert_eq!(card.unwrap().blocked, shown);
+}
+
+#[test]
+fn a_block_on_the_operator_without_an_open_question_reaches_the_coordinator() {
+    let overview = Overview::new();
+    let (hub, mdma) = (&overview.hub, overview.mdma());
+    hub.blocked(&mdma, "Which board?".into(), None, WaitsOn::Operator, None)
+        .unwrap();
+    let told = hub.next_message(&overview.door("session-a")).unwrap();
+    assert_eq!(told.from, Some(name("mdma")));
+    assert_eq!(
+        told.text,
+        "blocked: Which board? (it says it waits for the operator, but has no open question \
+         to them)"
+    );
+    assert_eq!(overview.blocked_of("mdma").waits, Waits::Unasked);
+}
+
+#[test]
+fn a_block_on_a_repo_reaches_the_coordinator_naming_it() {
+    let overview = Overview::new();
+    let (hub, mdma) = (&overview.hub, overview.mdma());
+    let utsikt = WaitsOn::Repo(name("utsikt"));
+    hub.blocked(&mdma, "No h()".into(), None, utsikt, None)
+        .unwrap();
+    let told = hub.next_message(&overview.door("session-a")).unwrap();
+    assert_eq!(
+        told.text,
+        "blocked: No h() (it waits for utsikt, but has no open question to it)"
+    );
+    let repo = name("utsikt");
+    assert_eq!(overview.blocked_of("mdma").waits, Waits::Repo { repo });
 }
 
 #[test]
@@ -836,8 +980,14 @@ fn a_block_ends_with_the_run_of_the_session_that_said_it() {
     };
     hub.start(&ludwig, Conversation::New).unwrap();
     overview.tick(60);
-    hub.blocked(&overview.door("a"), "Stuck".into(), None, None)
-        .unwrap();
+    hub.blocked(
+        &overview.door("a"),
+        "Stuck".into(),
+        None,
+        WaitsOn::Something,
+        None,
+    )
+    .unwrap();
     hub.refresh();
     assert!(overview.deck().blocked.is_some());
     overview.tick(1);
@@ -847,8 +997,14 @@ fn a_block_ends_with_the_run_of_the_session_that_said_it() {
     overview.tick(60);
     hub.start(&ludwig, Conversation::New).unwrap();
     overview.tick(60);
-    hub.blocked(&overview.door("b"), "Stuck".into(), None, None)
-        .unwrap();
+    hub.blocked(
+        &overview.door("b"),
+        "Stuck".into(),
+        None,
+        WaitsOn::Something,
+        None,
+    )
+    .unwrap();
     let failed = Run::Failed {
         at: None,
         why: Why::Lost,
@@ -862,8 +1018,14 @@ fn a_block_ends_with_the_run_of_the_session_that_said_it() {
 
     // A session that Ludwig didn't start, after the run ended.
     overview.tick(60);
-    hub.blocked(&overview.door("c"), "Stuck".into(), None, None)
-        .unwrap();
+    hub.blocked(
+        &overview.door("c"),
+        "Stuck".into(),
+        None,
+        WaitsOn::Something,
+        None,
+    )
+    .unwrap();
     hub.refresh();
     assert!(overview.deck().blocked.is_some(), "opened by hand");
     overview.tick(60);
@@ -883,8 +1045,14 @@ fn going_on_says_whether_a_block_ended() {
     );
     assert_eq!(overview.log.read().unwrap(), [], "nothing to record");
 
-    hub.blocked(&a, "Stuck".into(), Some(number("11")), None)
-        .unwrap();
+    hub.blocked(
+        &a,
+        "Stuck".into(),
+        Some(number("11")),
+        WaitsOn::Something,
+        None,
+    )
+    .unwrap();
     let refused = hub.unblocked(&a, wrong, None).unwrap_err();
     assert!(matches!(
         refused,
@@ -897,8 +1065,14 @@ fn going_on_says_whether_a_block_ended() {
     let ludwig = name("ludwig");
     hub.start(&ludwig, Conversation::New).unwrap();
     overview.tick(60);
-    hub.blocked(&a, "Stuck".into(), Some(number("11")), None)
-        .unwrap();
+    hub.blocked(
+        &a,
+        "Stuck".into(),
+        Some(number("11")),
+        WaitsOn::Something,
+        None,
+    )
+    .unwrap();
     overview.tick(1);
     let Run::Running { id, .. } = hub.run_of(&ludwig).unwrap() else {
         panic!("it doesn't run");

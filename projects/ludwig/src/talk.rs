@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use bus::{
     Answer, Ask, GivenPart, KEY_BYTES, MessageId, OpenPart, Parts, RepoName, SendKey, Sender,
-    SessionId,
+    SessionId, WaitsOn,
 };
 use hicli::bpaf::{Parser, construct, long};
 use hicli::{Arg, Success, command};
@@ -188,16 +188,32 @@ pub fn doing(
 #[arg(positional = "WHY")]
 pub struct Why(pub String);
 
+/// What the block waits on: `operator` for the operator's answer to a question or document
+/// of this repo, or a repo by the name of its directory; something else unless given
+#[derive(Debug, Clone, Arg)]
+#[arg(long = "on", metavar = "WHO")]
+pub struct On(Option<WaitsOn>);
+
 /// Say that this repo can't go on, and why, instead of waiting
 ///
 /// Its deck on the page, and the card of the issue if one is named, show BLOCKED with the
 /// reason until `ludwig unblocked`, or a status with `ludwig say`. The coordinator, the
-/// session of the repo ludwig, gets it as a message at once.
+/// session of the repo ludwig, gets it as a message at once, saying what holds of `--on`:
+/// whether this repo has an open question to the repo it waits on. With `--on operator` it
+/// gets none while this repo has a question or document open to the operator, and the deck
+/// lists those as what the block waits for; an answer doesn't end the block.
 #[command]
-pub fn blocked(session: Session, about: About, why: Why, ctx: &Ctx) -> Result<(), Box<dyn Error>> {
+pub fn blocked(
+    session: Session,
+    about: About,
+    on: On,
+    why: Why,
+    ctx: &Ctx,
+) -> Result<(), Box<dyn Error>> {
     let (client, sender) = (client(ctx)?, sender(session)?);
+    let on = on.0.unwrap_or_default();
     Ok(send_once(|key| {
-        client.blocked(sender.clone(), why.0.clone(), about.0, key)
+        client.blocked(sender.clone(), why.0.clone(), about.0, on.clone(), key)
     })?)
 }
 
@@ -1038,6 +1054,8 @@ mod tests {
             app().parse(cli! { show --session a --issue "#13" "a.md" }),
             app().parse(cli! { blocked --session a --issue "#13" "No network" }),
             app().parse(cli! { blocked --session a "No network" }),
+            app().parse(cli! { blocked --session a --on operator "Which board?" }),
+            app().parse(cli! { blocked --session a --on utsikt --issue "13" "No h()" }),
             app().parse(cli! { unblocked --session a --issue "13" }),
             app().parse(cli! { unblocked --session a }),
         ] {
@@ -1045,6 +1063,8 @@ mod tests {
         }
         let parsed = app().parse(cli! { say --session a --issue x hello });
         assert!(matches!(parsed, Err(Stop::Usage(_))));
+        let parsed = app().parse(cli! { blocked --session a --on "a/b" "No h()" });
+        assert!(matches!(parsed, Err(Stop::Usage(_))), "a repo's name");
     }
 
     #[test]

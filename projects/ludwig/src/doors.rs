@@ -191,7 +191,13 @@ mod tests {
             say("ludwig").unwrap();
             let utsikt = through(root.path(), "utsikt");
             utsikt
-                .blocked(sender("utsikt"), "Stuck".into(), None, send_key())
+                .blocked(
+                    sender("utsikt"),
+                    "Stuck".into(),
+                    None,
+                    Default::default(),
+                    send_key(),
+                )
                 .unwrap();
             utsikt
                 .unblocked(sender("utsikt"), None, send_key())
@@ -242,7 +248,7 @@ mod tests {
                 client
                     .say(who(), None, "Hi".into(), None, send_key())
                     .map(drop),
-                client.blocked(who(), "Stuck".into(), None, send_key()),
+                client.blocked(who(), "Stuck".into(), None, Default::default(), send_key()),
                 client.unblocked(who(), None, send_key()).map(drop),
                 client
                     .ask(who(), Ask::new(None, "?"), vec![], send_key())

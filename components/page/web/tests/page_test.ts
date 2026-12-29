@@ -6,6 +6,7 @@ import type {
   RepoNow,
   RestartShown,
   RunLine,
+  Waits,
 } from "../src/api.ts";
 import { start } from "../src/app.ts";
 import { page, SHOWN_BYTES, startOf } from "../src/page.ts";
@@ -408,6 +409,12 @@ Deno.test("a picture is shown in its link, which opens in a new tab", () => {
       ]),
     ]),
     [
+      ["question 3", "#item-3", null, []],
+      ["document 5", "#item-5", null, []],
+      ["question 11", "#item-11", null, []],
+      ["question 3", "#item-3", null, []],
+      ["document 5", "#item-5", null, []],
+      ["question 11", "#item-11", null, []],
       ["shots/dark.png", "/files/5/0", "_blank", [
         ["/files/5/0", "shots/dark.png"],
       ]],
@@ -1294,7 +1301,8 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
   assert.deepEqual(decks(root), [
     {
       lines: [
-        "BLOCKED on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
+        "WAITS FOR YOUR ANSWER on #13 since 21 Dec 12:11: The sandbox has no network, so the probe can't run",
+        "To question 3, document 5, question 11",
         "ludwig",
         "working · 0 min · 2 questions for you · #13 Overview of decks and cards",
         "Waits for an answer. Last heard from 21 Dec 12:12",
@@ -1306,7 +1314,8 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
         "roadmap 2 sections · 1/2 done · 1 not tied",
         "goals 1/3 done · on: Decks show work",
         "not fresh: no source (tests/spec.goals)",
-        "BLOCKED: The sandbox has no network, so the probe can't run",
+        "WAITS FOR YOUR ANSWER: The sandbox has no network, so the probe can't run",
+        "To question 3, document 5, question 11",
         "#13 Overview of decks and cards",
         "Waiting for you: 1",
         "Asked mdma, no answer yet",
@@ -1377,19 +1386,8 @@ Deno.test("the decks come first and show what goes on, and what waits for whom",
 
 Deno.test("a block comes first on its deck and card, the reason as text", () => {
   const reason = "<b>No</b> network & <img src=x onerror=alert(1)>";
-  const cards = sample.decks.find(({ repo }) => repo === "beacon")!.issues;
   const { root } = open(
-    arrived(withDeck({
-      blocked: { reason, at: "21 Dec 12:20", issue: 2, proven: true },
-      issues: cards.state === "read"
-        ? {
-          ...cards,
-          cards: cards.cards.map((card) =>
-            card.number === 2 ? { ...card, blocked: reason } : card
-          ),
-        }
-        : cards,
-    })),
+    arrived(blockedOn({ kind: "something" }, reason)),
     ...unfold("beacon"),
   );
   const deck = section(root, "overview").all("section")[0]!;
@@ -1404,7 +1402,13 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
     ["title", "blocked", "title"],
   );
 
-  const claimed = { reason, at: "21 Dec 12:20", issue: null, proven: false };
+  const claimed = {
+    reason,
+    at: "21 Dec 12:20",
+    issue: null,
+    proven: false,
+    waits: { kind: "something" } as const,
+  };
   const { root: unproven } = open(arrived(withDeck({ blocked: claimed })));
   const said = section(unproven, "overview").all("p")[0]!;
   assert.equal(
@@ -1415,6 +1419,78 @@ Deno.test("a block comes first on its deck and card, the reason as text", () => 
   const { root: unblocked } = open(arrived(withDeck({ blocked: null })));
   const line = section(unblocked, "overview").all("p")[0]!;
   assert.equal(line.text, "beacon");
+});
+
+/** The sample with beacon blocked on its issue 2, waiting on `waits`. */
+function blockedOn(
+  waits: Waits,
+  reason = "Which board?",
+): ReturnType<typeof withDeck> {
+  const blocked = {
+    reason,
+    at: "21 Dec 12:20",
+    issue: 2,
+    proven: true,
+    waits,
+  };
+  const cards = sample.decks.find(({ repo }) => repo === "beacon")!.issues;
+  return withDeck({
+    blocked,
+    issues: cards.state === "read"
+      ? {
+        ...cards,
+        cards: cards.cards.map((card) =>
+          card.number === 2 ? { ...card, blocked } : card
+        ),
+      }
+      : cards,
+  });
+}
+
+Deno.test("a block says what it waits on as the daemon says, on its deck and card", () => {
+  const lines = (waits: Waits) => {
+    const { root } = open(arrived(blockedOn(waits)), ...unfold("beacon"));
+    const deck = section(root, "overview").all("section")[0]!;
+    const card = deck.all("li")[1]!;
+    return [deck.all("p").slice(0, 2), card.all("p").slice(0, 2)].map((ps) =>
+      ps.map((p) => p.text)
+    );
+  };
+  const awaited = [
+    { id: 3, kind: "question" },
+    { id: 5, kind: "document" },
+  ] as const;
+  const shown = (flag: string, below: string) => [
+    [`${flag} on #2 since 21 Dec 12:20: Which board?`, below],
+    [`${flag}: Which board?`, below],
+  ];
+  assert.deepEqual(
+    lines({ kind: "held", awaited }),
+    shown("WAITS FOR YOUR ANSWER", "To question 3, document 5"),
+  );
+  assert.deepEqual(
+    lines({ kind: "putOff", awaited: [awaited[0]] }),
+    shown("BLOCKED", "Waits on what you put off: question 3"),
+  );
+  assert.deepEqual(
+    lines({ kind: "answered" }),
+    shown("BLOCKED", "You answered; it hasn't gone on yet"),
+  );
+  assert.deepEqual(
+    lines({ kind: "unasked" }),
+    shown("BLOCKED", "Says it waits for your answer, but asked nothing"),
+  );
+  assert.deepEqual(
+    lines({ kind: "repo", repo: "utsikt" }),
+    shown("BLOCKED", "Waits for utsikt"),
+  );
+
+  const { root } = open(arrived(blockedOn({ kind: "held", awaited })));
+  const to = section(root, "overview").all("section")[0]!.all("p")[1]!;
+  assert.deepEqual(
+    to.all("a").map((a) => a.getAttribute("href")),
+    ["#item-3", "#item-5"],
+  );
 });
 
 Deno.test("only issues being worked on are listed, the rest folded and counted", () => {
@@ -1528,7 +1604,13 @@ Deno.test("a card waiting for the operator, or blocked, stays out of the fold", 
       state: "read",
       cards: [
         { ...doing!, number: 4, stage: next, title: "Plain" },
-        { ...doing!, number: 5, stage: next, title: "Blocked", blocked: "No" },
+        {
+          ...doing!,
+          number: 5,
+          stage: next,
+          title: "Blocked",
+          blocked: sample.decks[0]!.blocked,
+        },
         { ...waiting!, number: 6, title: "Asks", forYou: 1 },
       ],
     },
@@ -1683,7 +1765,8 @@ Deno.test("a card opens to show its text as markdown, and stays open", () => {
   const fold = () => card().all("details")[0]!;
   assert.equal(fold().getAttribute("open"), null);
   assert.deepEqual(texts(linesIn(card())), [
-    "BLOCKED: The sandbox has no network, so the probe can't run",
+    "WAITS FOR YOUR ANSWER: The sandbox has no network, so the probe can't run",
+    "To question 3, document 5, question 11",
     "#13 Overview of decks and cards",
     "Waiting for you: 1",
     "Asked mdma, no answer yet",
@@ -1724,6 +1807,7 @@ Deno.test("an issue's markdown is rendered below the page's own headings", () =>
           ...sample.decks[0]!.issues.state === "read"
             ? sample.decks[0]!.issues.cards[0]!
             : assert.fail(),
+          blocked: null,
           body,
         }],
       },

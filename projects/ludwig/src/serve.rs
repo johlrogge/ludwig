@@ -532,7 +532,12 @@ fn answer(hub: &Hub, speaker: &Speaker, request: Request) -> Result<Reply, HubEr
             issue,
             key,
         } => Reply::Posted(hub.show(speaker, text, files, issue, key)?),
-        Request::Blocked { reason, issue, key } => done(hub.blocked(speaker, reason, issue, key)?),
+        Request::Blocked {
+            reason,
+            issue,
+            on,
+            key,
+        } => done(hub.blocked(speaker, reason, issue, on, key)?),
         Request::Unblocked { issue, key } => Reply::Unblocked {
             ended: hub.unblocked(speaker, issue, key)?,
         },
@@ -796,6 +801,7 @@ mod tests {
         let blocked = |reason: &str| Request::Blocked {
             reason: reason.into(),
             issue: Some("13".parse().unwrap()),
+            on: bus::WaitsOn::Something,
             key: None,
         };
         let unblocked = |issue: &str| Request::Unblocked {

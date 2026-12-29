@@ -3,14 +3,35 @@
 
 use super::*;
 use ::sessions::MemorySessions;
-use fact_log::MemoryLog;
+use fact_log::{LogError, MemoryLog};
 use file_store::MemoryStorage;
 use issue::MemoryFiles;
 use repos::{Bytes, Repo};
 use runner::MemoryUnits;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 fn name(name: &str) -> RepoName {
     name.parse().unwrap()
+}
+
+/// Stores facts unless the test says that it is full.
+#[derive(Clone)]
+struct FillingLog {
+    log: MemoryLog,
+    full: Arc<AtomicBool>,
+}
+
+impl Log for FillingLog {
+    fn read(&self) -> Result<Vec<Fact>, LogError> {
+        self.log.read()
+    }
+
+    fn append(&mut self, facts: &[Fact]) -> Result<(), LogError> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(LogError::Broken);
+        }
+        self.log.append(facts)
+    }
 }
 
 /// A hub that manages utsikt, whose session Ludwig started at 14:00, and mdma, whose
@@ -18,6 +39,8 @@ fn name(name: &str) -> RepoName {
 struct Checked {
     hub: Hub,
     log: MemoryLog,
+    /// Whether the log refuses what is appended.
+    full: Arc<AtomicBool>,
     units: MemoryUnits,
     clock: Arc<Mutex<DateTime<Utc>>>,
     sequence: Mutex<u64>,
@@ -29,11 +52,13 @@ impl Checked {
         let read = clock.clone();
         let units = MemoryUnits::new(move || *read.lock().unwrap());
         let log = MemoryLog::default();
-        let hub = Self::open(&log, &units, &clock);
+        let full = Arc::new(AtomicBool::new(false));
+        let hub = Self::open(&log, &full, &units, &clock);
         hub.start(&name("utsikt"), Conversation::New).unwrap();
         Self {
             hub,
             log,
+            full,
             units,
             clock,
             sequence: Mutex::new(0),
@@ -41,7 +66,12 @@ impl Checked {
     }
 
     /// A daemon on the log and the units, as one that starts again has them.
-    fn open(log: &MemoryLog, units: &MemoryUnits, clock: &Arc<Mutex<DateTime<Utc>>>) -> Hub {
+    fn open(
+        log: &MemoryLog,
+        full: &Arc<AtomicBool>,
+        units: &MemoryUnits,
+        clock: &Arc<Mutex<DateTime<Utc>>>,
+    ) -> Hub {
         let read = clock.clone();
         let now = move || *read.lock().unwrap();
         let repo = |repo: &str| Repo {
@@ -54,8 +84,12 @@ impl Checked {
             commands: Default::default(),
         };
         let watch = Watch::new(MemorySessions::default(), |_| Ok(None));
+        let log = FillingLog {
+            log: log.clone(),
+            full: full.clone(),
+        };
         Hub::open(
-            log.clone(),
+            log,
             FileStore::new(MemoryStorage::default()),
             now,
             Utc,
@@ -71,7 +105,7 @@ impl Checked {
 
     /// The daemon starts again: all that it kept in memory is gone.
     fn reopened(self) -> Self {
-        let hub = Self::open(&self.log, &self.units, &self.clock);
+        let hub = Self::open(&self.log, &self.full, &self.units, &self.clock);
         hub.refresh();
         Self { hub, ..self }
     }
@@ -161,9 +195,9 @@ fn a_session_that_works_with_no_hook_for_half_an_hour_is_pinged_once() {
     let (utsikt, ping) = pinged();
     let text = format!(
         "Ludwig checks that you hear it. First make your issues true: what you work on is \
-             doing, what waits names its needs, and if you can't go on, run `ludwig blocked`. Then \
-             reply with one word, what your repo does: `ludwig reply {ping} working`, `ludwig reply \
-             {ping} blocked` or `ludwig reply {ping} idle`."
+             doing, what waits names its needs, and if you can't go on, run `ludwig blocked`, with \
+             `--on` what you wait on. Then reply with one word, what your repo does: `ludwig reply \
+             {ping} working`, `ludwig reply {ping} blocked` or `ludwig reply {ping} idle`."
     );
     assert_eq!(utsikt.ludwig_wrote("utsikt"), [(ping, text)]);
     let incoming: Vec<_> = utsikt
@@ -689,4 +723,156 @@ fn a_ping_taken_before_a_waiting_restart_is_due_wins() {
     utsikt.check();
     assert_eq!(utsikt.starts(), [Conversation::New]);
     assert_eq!(utsikt.not_responding(), None);
+}
+
+impl Checked {
+    /// utsikt asks the operator, and is blocked on his answer.
+    fn blocked_on_a_question(&self) -> MessageId {
+        let session = self.session();
+        let question = self
+            .hub
+            .ask(&session, Ask::new(None, "Which?"), vec![], None);
+        let question = question.unwrap();
+        let operator = WaitsOn::Operator;
+        self.hub
+            .blocked(&session, "Which?".into(), None, operator, None)
+            .unwrap();
+        question
+    }
+
+    /// utsikt asks the operator, and is blocked on his answer, which he gives a minute later.
+    fn answered_while_blocked(&self) {
+        let question = self.blocked_on_a_question();
+        self.minutes(1);
+        self.hub.reply(question, "That".into()).unwrap();
+    }
+}
+
+#[test]
+fn a_block_that_stands_15_minutes_after_the_answer_reaches_the_coordinator_once() {
+    let utsikt = Checked::new();
+    utsikt.answered_while_blocked();
+    utsikt.minutes(14);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+    utsikt.minutes(1);
+    utsikt.check();
+    let told = "utsikt is blocked: Which? (the operator answered; still blocked after 15 min)";
+    assert_eq!(utsikt.told_coordinator(), [told]);
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [told], "once per block");
+}
+
+#[test]
+fn a_repo_that_goes_on_after_the_answer_is_no_news() {
+    let utsikt = Checked::new();
+    utsikt.answered_while_blocked();
+    utsikt.minutes(5);
+    assert!(utsikt.hub.unblocked(&utsikt.session(), None, None).unwrap());
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+}
+
+#[test]
+fn a_block_whose_run_ended_after_the_answer_is_no_news() {
+    let utsikt = Checked::new();
+    utsikt.answered_while_blocked();
+    utsikt.check();
+    let run = RunId("run-1".into());
+    utsikt.hub.stop(&name("utsikt"), &run).unwrap();
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+}
+
+const PUT_OFF: &str = "utsikt is blocked: Which? (the operator put off what it waits on)";
+const ANSWERED: &str =
+    "utsikt is blocked: Which? (the operator answered; still blocked after 15 min)";
+
+#[test]
+fn a_block_whose_question_is_put_off_after_reaches_the_coordinator_at_the_next_check() {
+    let utsikt = Checked::new();
+    let question = utsikt.blocked_on_a_question();
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new(), "held");
+    utsikt.minutes(1);
+    utsikt.hub.later(question, true).unwrap();
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [PUT_OFF]);
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [PUT_OFF], "once per block");
+
+    // Answered after all: that is news of its own, after the same wait.
+    utsikt.hub.reply(question, "That".into()).unwrap();
+    utsikt.minutes(14);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [PUT_OFF]);
+    utsikt.minutes(1);
+    utsikt.check();
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [PUT_OFF, ANSWERED]);
+}
+
+#[test]
+fn news_of_a_block_that_could_not_be_told_is_told_at_the_next_check() {
+    let utsikt = Checked::new();
+    utsikt.answered_while_blocked();
+    utsikt.minutes(15);
+    utsikt.hub.refresh();
+    utsikt.full.store(true, Ordering::SeqCst);
+    assert!(utsikt.hub.check_sessions().is_err());
+    utsikt.full.store(false, Ordering::SeqCst);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [ANSWERED]);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [ANSWERED]);
+}
+
+#[test]
+fn a_block_said_on_a_question_already_put_off_is_told_once_by_the_repo() {
+    let utsikt = Checked::new();
+    let session = utsikt.session();
+    let question = utsikt
+        .hub
+        .ask(&session, Ask::new(None, "Which?"), vec![], None);
+    let question = question.unwrap();
+    utsikt.hub.later(question, true).unwrap();
+    utsikt.minutes(1);
+    let operator = WaitsOn::Operator;
+    utsikt
+        .hub
+        .blocked(&session, "Which?".into(), None, operator, None)
+        .unwrap();
+    utsikt.check();
+    utsikt.minutes(30);
+    utsikt.check();
+    let view = utsikt.view();
+    let to_coordinator = view.bus.messages.iter().filter(|m| m.to == name("ludwig"));
+    let told: Vec<_> = to_coordinator
+        .map(|m| (m.ludwig, m.text.as_str()))
+        .collect();
+    let said = "blocked: Which? (it waits on a question the operator put off)";
+    assert_eq!(told, [(false, said)], "only the repo's own");
+}
+
+#[test]
+fn news_of_a_block_is_not_told_again_by_a_daemon_that_starts_again() {
+    let utsikt = Checked::new();
+    let question = utsikt.blocked_on_a_question();
+    utsikt.minutes(1);
+    utsikt.hub.later(question, true).unwrap();
+    utsikt.check();
+    utsikt.hub.reply(question, "That".into()).unwrap();
+    utsikt.minutes(15);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [PUT_OFF, ANSWERED]);
+    let utsikt = utsikt.reopened();
+    utsikt.check();
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [PUT_OFF, ANSWERED]);
 }

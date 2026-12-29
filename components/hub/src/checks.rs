@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Display;
 
 use bus::view::show_time;
-use bus::{Ended, MessageId, RepoName};
+use bus::{Awaiting, BlockNews, Ended, MessageId, RepoName};
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 use runner::RunId;
 use serde::Serialize;
@@ -29,9 +29,9 @@ pub const RESTARTS: TimeDelta = TimeDelta::hours(1);
 pub fn ping(id: MessageId) -> String {
     format!(
         "Ludwig checks that you hear it. First make your issues true: what you work on is \
-         doing, what waits names its needs, and if you can't go on, run `ludwig blocked`. Then \
-         reply with one word, what your repo does: `ludwig reply {id} working`, `ludwig reply \
-         {id} blocked` or `ludwig reply {id} idle`."
+         doing, what waits names its needs, and if you can't go on, run `ludwig blocked`, with \
+         `--on` what you wait on. Then reply with one word, what your repo does: `ludwig reply \
+         {id} working`, `ludwig reply {id} blocked` or `ludwig reply {id} idle`."
     )
 }
 
@@ -322,6 +322,45 @@ impl Checks {
             restart,
         })
     }
+}
+
+/// What the coordinator hasn't heard yet of a standing block on the operator, where it
+/// stands as `awaiting`: that the operator put off all it waits for after it was said, at
+/// the next check; or that it still stands [`UNTAKEN`] after he answered all, as the repo
+/// normally goes on once it has read the answer. Nothing while it is held, nor when the repo
+/// asked nothing, as the coordinator heard of that when it was said. What it heard is a
+/// fact, so a daemon that starts again doesn't tell it again.
+pub fn block_news(
+    block: &bus::Block,
+    awaiting: &Awaiting,
+    now: DateTime<Utc>,
+) -> Option<BlockNews> {
+    let news = match awaiting {
+        Awaiting::PutOff { at, .. } if *at > block.at => BlockNews::PutOff,
+        Awaiting::Answered { at } if now - *at >= UNTAKEN => BlockNews::Answered,
+        Awaiting::PutOff { .. }
+        | Awaiting::Answered { .. }
+        | Awaiting::Held(_)
+        | Awaiting::Unasked => return None,
+    };
+    (!block.told.contains(&news)).then_some(news)
+}
+
+/// What the coordinator is told of a repo's standing block on the operator.
+// newtype: the text of a message, as for the other tellings here
+pub fn block_told(repo: &RepoName, block: &bus::Block, news: BlockNews) -> String {
+    let about = block
+        .issue
+        .map(|issue| format!(" on {issue}"))
+        .unwrap_or_default();
+    let news = match news {
+        BlockNews::PutOff => "the operator put off what it waits on".to_owned(),
+        BlockNews::Answered => format!(
+            "the operator answered; still blocked after {} min",
+            UNTAKEN.num_minutes()
+        ),
+    };
+    format!("{repo} is blocked{about}: {} ({news})", block.reason)
 }
 
 /// What the coordinator is told when a repo is not responding.

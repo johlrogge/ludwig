@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use attachment::File;
-use bus::{Answer, Ask, ErrandId, Incoming, MessageId, RepoName, RunResult, SendKey, Sender};
+use bus::{
+    Answer, Ask, ErrandId, Incoming, MessageId, RepoName, RunResult, SendKey, Sender, WaitsOn,
+};
 use issue::IssueNumber;
 use nng::options::protocol::reqrep::ResendTime;
 use nng::options::{Options, RecvMaxSize, RecvTimeout, SendTimeout};
@@ -168,16 +170,23 @@ impl Client {
         }
     }
 
-    /// The session's repo can't go on, and why.
+    /// The session's repo can't go on, why, and what it waits on.
     pub fn blocked(
         &self,
         sender: Sender,
         reason: String,
         issue: Option<IssueNumber>,
+        on: WaitsOn,
         key: SendKey,
     ) -> Result<(), ClientError> {
         let key = Some(key);
-        done(self.request(sender, Request::Blocked { reason, issue, key })?)
+        let blocked = Request::Blocked {
+            reason,
+            issue,
+            on,
+            key,
+        };
+        done(self.request(sender, blocked)?)
     }
 
     /// The session's repo goes on: whether it was blocked, so that the block ended.
