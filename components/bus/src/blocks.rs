@@ -37,7 +37,7 @@ impl FromStr for WaitsOn {
 
     fn from_str(on: &str) -> Result<Self, Self::Err> {
         match on {
-            "operator" => Ok(Self::Operator),
+            crate::repo::OPERATOR => Ok(Self::Operator),
             repo => repo.parse().map(Self::Repo),
         }
     }
@@ -47,13 +47,13 @@ impl fmt::Display for WaitsOn {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Something => f.write_str("something"),
-            Self::Operator => f.write_str("operator"),
+            Self::Operator => f.write_str(crate::repo::OPERATOR),
             Self::Repo(repo) => repo.fmt(f),
         }
     }
 }
 
-/// A question or a document to the operator that is open, put off or not.
+/// A question or a document to the operator that is open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Awaited {
     pub id: MessageId,
@@ -65,6 +65,20 @@ pub struct Awaited {
 pub enum AwaitedKind {
     Question,
     Document,
+}
+
+/// Where a block on the operator stands, from the repo's questions and documents to them.
+/// Only one that is open and not put off holds the block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Awaiting {
+    /// These are open and not put off, oldest first.
+    Held(Vec<Awaited>),
+    /// Only these are open, and the operator put them off.
+    PutOff(Vec<Awaited>),
+    /// None is open, and the operator closed the last at `at`, since the block was said.
+    Answered { at: DateTime<Utc> },
+    /// None is open, and none was closed since the block was said.
+    Unasked,
 }
 
 /// The latest block of a repo that no session of it ended.
@@ -103,12 +117,16 @@ impl Bus {
     ) -> Result<Vec<Fact>, Refusal> {
         let reason = not_empty(reason)?;
         let repo = speaker.repo();
+        let unheld = " (it says it waits for the operator, but has no open question to them)";
         let held = match &on {
             WaitsOn::Something => Some(String::new()),
-            WaitsOn::Operator if self.awaited(repo).is_empty() => Some(
-                " (it says it waits for the operator, but has no open question to them)".into(),
-            ),
-            WaitsOn::Operator => None,
+            WaitsOn::Operator => match self.awaiting(repo, now) {
+                Awaiting::Held(_) => None,
+                Awaiting::PutOff(_) => {
+                    Some(" (it waits on a question the operator put off)".into())
+                }
+                Awaiting::Answered { .. } | Awaiting::Unasked => Some(unheld.into()),
+            },
             WaitsOn::Repo(other) if self.has_asked(repo, other) => Some(format!(
                 " (it waits for {other}, and has an open question to it)"
             )),
@@ -137,20 +155,32 @@ impl Bus {
         Ok(self.by_session(speaker, [block].into_iter().chain(told), now))
     }
 
-    /// The repo's questions and documents to the operator that are open, put off or not,
-    /// oldest first.
-    pub fn awaited(&self, repo: &RepoName) -> Vec<Awaited> {
-        let open = |(id, message): (&MessageId, &crate::Message)| {
+    /// Where a block of the repo on the operator, said at `since`, stands.
+    pub fn awaiting(&self, repo: &RepoName, since: DateTime<Utc>) -> Awaiting {
+        let (mut held, mut put_off, mut answered) = (Vec::new(), Vec::new(), None);
+        for (id, message) in &self.messages {
             let kind = match message.kind {
                 Kind::Question { .. } => AwaitedKind::Question,
                 Kind::Document { .. } => AwaitedKind::Document,
-                Kind::Status => return None,
+                Kind::Status => continue,
             };
-            let open = matches!(message.kind.state(), Some(State::Open { .. }));
-            let id = *id;
-            (open && self.repo_of(message) == Some(repo)).then_some(Awaited { id, kind })
-        };
-        self.messages.iter().filter_map(open).collect()
+            if self.repo_of(message) != Some(repo) {
+                continue;
+            }
+            let awaited = Awaited { id: *id, kind };
+            match message.kind.state() {
+                Some(State::Open { later: false }) => held.push(awaited),
+                Some(State::Open { later: true }) => put_off.push(awaited),
+                Some(State::Closed { at, .. }) if at >= since => answered = answered.max(Some(at)),
+                Some(State::Closed { .. }) | None => {}
+            }
+        }
+        match (held.is_empty(), put_off.is_empty(), answered) {
+            (false, _, _) => Awaiting::Held(held),
+            (true, false, _) => Awaiting::PutOff(put_off),
+            (true, true, Some(at)) => Awaiting::Answered { at },
+            (true, true, None) => Awaiting::Unasked,
+        }
     }
 
     /// Whether `repo` has a question to `other` that has no answer.
@@ -179,6 +209,11 @@ impl Bus {
             return Err(Refusal::NotBlockedOn { repo, issue });
         }
         Ok(self.by_session(speaker, [Value::Unblocked { issue, key: None }], now))
+    }
+
+    /// Every repo's block.
+    pub fn blocks(&self) -> impl Iterator<Item = (&RepoName, &Block)> {
+        self.blocks.iter()
     }
 
     /// The repo's block, if it has one.
@@ -297,12 +332,32 @@ mod tests {
             id: question,
             kind: AwaitedKind::Question,
         };
-        assert_eq!(bus.awaited(&repo("mdma")), [awaited]);
+        let awaiting = |bus: &Bus| bus.awaiting(&repo("mdma"), at(1));
+        assert_eq!(awaiting(&bus), Awaiting::Held(vec![awaited]));
 
         // The answer leaves the block: the repo says when it goes on.
         bus.apply(bus.reply(question, "That".into(), at(2)).unwrap());
-        assert_eq!(bus.awaited(&repo("mdma")), []);
+        assert_eq!(awaiting(&bus), Awaiting::Answered { at: at(2) });
         assert!(bus.block_of(&repo("mdma")).is_some());
+        assert_eq!(bus.awaiting(&repo("mdma"), at(3)), Awaiting::Unasked);
+    }
+
+    #[test]
+    fn a_question_put_off_holds_no_block() {
+        let mut bus = Bus::default();
+        let question = ask(&mut bus, "mdma", None, 0);
+        bus.apply(bus.later(question, true, at(1)).unwrap());
+        block_on(&mut bus, "mdma", "Which board?", None, WaitsOn::Operator, 2);
+        assert_eq!(
+            told(&bus),
+            ["blocked: Which board? (it waits on a question the operator put off)"]
+        );
+        let awaited = Awaited {
+            id: question,
+            kind: AwaitedKind::Question,
+        };
+        let awaiting = bus.awaiting(&repo("mdma"), at(2));
+        assert_eq!(awaiting, Awaiting::PutOff(vec![awaited]));
     }
 
     #[test]

@@ -502,11 +502,20 @@
         "issue": 13,
         "proven": true,
         "waits": {
-          "kind": "operator",
+          "kind": "held",
           "awaited": [
-            { "id": 3, "kind": "question" },
-            { "id": 5, "kind": "document" },
-            { "id": 11, "kind": "question" }
+            {
+              "id": 3,
+              "kind": "question"
+            },
+            {
+              "id": 5,
+              "kind": "document"
+            },
+            {
+              "id": 11,
+              "kind": "question"
+            }
           ]
         }
       },
@@ -571,7 +580,29 @@
             "waitsFor": [
               "mdma"
             ],
-            "blocked": "The sandbox has no network, so the probe can't run",
+            "blocked": {
+              "reason": "The sandbox has no network, so the probe can't run",
+              "at": "21 Dec 12:11",
+              "issue": 13,
+              "proven": true,
+              "waits": {
+                "kind": "held",
+                "awaited": [
+                  {
+                    "id": 3,
+                    "kind": "question"
+                  },
+                  {
+                    "id": 5,
+                    "kind": "document"
+                  },
+                  {
+                    "id": 11,
+                    "kind": "question"
+                  }
+                ]
+              }
+            },
             "needs": [],
             "holdsUp": [],
             "cycle": false

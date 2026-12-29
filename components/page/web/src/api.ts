@@ -627,15 +627,18 @@ export interface Blocked {
   readonly waits: Waits;
 }
 
-/** What a block waits on. */
+/** What a block waits on, and where that stands; the page only shows it. */
 export type Waits =
   /** Neither the operator nor a repo. */
   | { readonly kind: "something" }
-  /**
-   * The operator's answer: to these questions and documents of the repo that are open now,
-   * oldest first. Empty if it said so without one, or the operator answered them.
-   */
-  | { readonly kind: "operator"; readonly awaited: readonly Awaited[] }
+  /** The operator's answer to these, open and not put off, oldest first. */
+  | { readonly kind: "held"; readonly awaited: readonly Awaited[] }
+  /** The operator's answer, but he put off all that is open of the repo: these. */
+  | { readonly kind: "putOff"; readonly awaited: readonly Awaited[] }
+  /** The operator's answer, and he answered all; it hasn't gone on yet. */
+  | { readonly kind: "answered" }
+  /** The operator's answer, but the repo asked him nothing since. */
+  | { readonly kind: "unasked" }
   /** Another repo. */
   | { readonly kind: "repo"; readonly repo: string };
 
@@ -798,8 +801,8 @@ export interface Card {
   readonly forYou: number;
   /** Repos with an unanswered question from this repo that names it. */
   readonly waitsFor: readonly string[];
-  /** The reason of the repo's block, if the block names this issue; otherwise null. */
-  readonly blocked: string | null;
+  /** The repo's block, as its deck shows it, if the block names this issue; otherwise null. */
+  readonly blocked: Blocked | null;
   /** The issues it waits for, as its file's `needs:` lists them. */
   readonly needs: readonly Need[];
   /** The issues, not done, of the listed repos that wait for it: by repo, then number. */

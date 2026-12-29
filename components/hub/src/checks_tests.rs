@@ -690,3 +690,59 @@ fn a_ping_taken_before_a_waiting_restart_is_due_wins() {
     assert_eq!(utsikt.starts(), [Conversation::New]);
     assert_eq!(utsikt.not_responding(), None);
 }
+
+impl Checked {
+    /// utsikt asks the operator, and is blocked on his answer, which he gives.
+    fn answered_while_blocked(&self) {
+        let session = self.session();
+        let question = self
+            .hub
+            .ask(&session, Ask::new(None, "Which?"), vec![], None);
+        let question = question.unwrap();
+        let operator = WaitsOn::Operator;
+        self.hub
+            .blocked(&session, "Which?".into(), None, operator, None)
+            .unwrap();
+        self.minutes(1);
+        self.hub.reply(question, "That".into()).unwrap();
+    }
+}
+
+#[test]
+fn a_block_that_stands_15_minutes_after_the_answer_reaches_the_coordinator_once() {
+    let utsikt = Checked::new();
+    utsikt.answered_while_blocked();
+    utsikt.minutes(14);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+    utsikt.minutes(1);
+    utsikt.check();
+    let told = "utsikt is blocked: Which? (the operator answered; still blocked after 15 min)";
+    assert_eq!(utsikt.told_coordinator(), [told]);
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [told], "once per block");
+}
+
+#[test]
+fn a_repo_that_goes_on_after_the_answer_is_no_news() {
+    let utsikt = Checked::new();
+    utsikt.answered_while_blocked();
+    utsikt.minutes(5);
+    assert!(utsikt.hub.unblocked(&utsikt.session(), None, None).unwrap());
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+}
+
+#[test]
+fn a_block_whose_run_ended_after_the_answer_is_no_news() {
+    let utsikt = Checked::new();
+    utsikt.answered_while_blocked();
+    utsikt.check();
+    let run = RunId("run-1".into());
+    utsikt.hub.stop(&name("utsikt"), &run).unwrap();
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), Vec::<String>::new());
+}

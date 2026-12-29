@@ -863,7 +863,8 @@ li {
   overflow-wrap: anywhere;
 }
 
-.card .blocked {
+.card .blocked,
+.card .waits {
   flex: 1 1 100%;
   margin: 0;
 }

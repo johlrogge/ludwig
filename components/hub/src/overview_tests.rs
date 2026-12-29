@@ -763,7 +763,10 @@ fn what_runs_and_who_waits_are_no_facts() {
 impl Overview {
     fn blocked_cards(&self) -> Vec<(IssueNumber, Option<String>)> {
         let cards = self.cards().into_iter();
-        cards.map(|card| (card.number, card.blocked)).collect()
+        let reason = |blocked: Option<Blocked>| blocked.map(|blocked| blocked.reason);
+        cards
+            .map(|card| (card.number, reason(card.blocked)))
+            .collect()
     }
 }
 
@@ -869,19 +872,69 @@ fn a_block_on_the_operator_with_an_open_question_reaches_only_the_operator() {
         id: question,
         kind: bus::AwaitedKind::Question,
     }];
-    assert_eq!(
-        overview.blocked_of("mdma").waits,
-        Waits::Operator { awaited }
-    );
+    assert_eq!(overview.blocked_of("mdma").waits, Waits::Held { awaited });
 
     hub.reply(question, "The blue one".into()).unwrap();
     let blocked = overview.blocked_of("mdma");
-    let awaited = vec![];
+    assert_eq!(blocked.waits, Waits::Answered, "until it goes on");
+}
+
+#[test]
+fn a_block_on_a_question_put_off_reaches_the_coordinator() {
+    let overview = Overview::new();
+    let (hub, mdma) = (&overview.hub, overview.mdma());
+    let question = hub.ask(&mdma, Ask::new(None, "Which board?"), vec![], None);
+    let question = question.unwrap();
+    hub.later(question, true).unwrap();
+    hub.blocked(&mdma, "Which board?".into(), None, WaitsOn::Operator, None)
+        .unwrap();
+    let told = hub.next_message(&overview.door("session-a")).unwrap();
     assert_eq!(
-        blocked.waits,
-        Waits::Operator { awaited },
-        "until it goes on"
+        told.text,
+        "blocked: Which board? (it waits on a question the operator put off)"
     );
+    let awaited = vec![bus::Awaited {
+        id: question,
+        kind: bus::AwaitedKind::Question,
+    }];
+    assert_eq!(overview.blocked_of("mdma").waits, Waits::PutOff { awaited });
+}
+
+#[test]
+fn the_card_of_a_blocks_issue_shows_the_block_as_its_deck_does() {
+    let overview = Overview::new();
+    let (hub, ludwig) = (&overview.hub, overview.door("session-a"));
+    let ask = Ask::new(None, "Which way?");
+    let question = hub.ask(&ludwig, ask, vec![], None).unwrap();
+    let operator = WaitsOn::Operator;
+    hub.blocked(
+        &ludwig,
+        "Which way?".into(),
+        Some(number("11")),
+        operator,
+        None,
+    )
+    .unwrap();
+    let shown = overview.deck().blocked;
+    let awaited = vec![bus::Awaited {
+        id: question,
+        kind: bus::AwaitedKind::Question,
+    }];
+    assert_eq!(shown.clone().unwrap().waits, Waits::Held { awaited });
+    let card = overview
+        .cards()
+        .into_iter()
+        .find(|c| c.number == number("11"));
+    assert_eq!(card.unwrap().blocked, shown);
+
+    hub.reply(question, "Left".into()).unwrap();
+    let shown = overview.deck().blocked;
+    assert_eq!(shown.clone().unwrap().waits, Waits::Answered);
+    let card = overview
+        .cards()
+        .into_iter()
+        .find(|c| c.number == number("11"));
+    assert_eq!(card.unwrap().blocked, shown);
 }
 
 #[test]
@@ -897,11 +950,7 @@ fn a_block_on_the_operator_without_an_open_question_reaches_the_coordinator() {
         "blocked: Which board? (it says it waits for the operator, but has no open question \
          to them)"
     );
-    let awaited = vec![];
-    assert_eq!(
-        overview.blocked_of("mdma").waits,
-        Waits::Operator { awaited }
-    );
+    assert_eq!(overview.blocked_of("mdma").waits, Waits::Unasked);
 }
 
 #[test]

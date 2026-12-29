@@ -259,7 +259,12 @@ function deckOf(state: State, deck: Deck, position: number): View<Action> {
     h(
       "div",
       { class: "headline" },
-      ...(blocked === null ? [] : deckBlock(blocked)),
+      ...(blocked === null ? [] : blockLines(
+        `${
+          blocked.issue === null ? "" : ` on #${blocked.issue}`
+        } since ${blocked.at}`,
+        blocked,
+      )),
       notResponding === null ? null : notRespondingLine(notResponding),
       h("p", { id, class: "repo named" }, repo),
       stateLine(now, onIssuesOf(onIssues, moreOnIssues)),
@@ -302,44 +307,45 @@ function blockedLine(
 }
 
 /**
- * A deck's block, and what it waits on below it. One that waits for the operator's answer
- * to open questions says so, and links them.
+ * A block, on a deck or a card, and what it waits on below it, as the daemon says it
+ * stands. One that waits for the operator's answer to open questions says so, and links
+ * them.
  */
-function deckBlock(
-  { reason, at, issue, proven, waits }: Blocked,
+function blockLines(
+  about: string,
+  { reason, proven, waits }: Blocked,
 ): View<Action>[] {
-  const about = `${issue === null ? "" : ` on #${issue}`} since ${at}`;
+  const blocked = blockedLine(about, reason, proven);
+  const below = (...said: (string | View<Action>)[]) =>
+    h("p", { class: "waits" }, ...said);
   switch (waits.kind) {
     case "something":
-      return [blockedLine(about, reason, proven)];
+      return [blocked];
     case "repo":
+      return [blocked, below(`Waits for ${waits.repo}`)];
+    case "held":
       return [
-        blockedLine(about, reason, proven),
-        h("p", { class: "waits" }, `Waits for ${waits.repo}`),
+        blockedLine(about, reason, proven, "WAITS FOR YOUR ANSWER"),
+        below("To ", ...awaitedLinks(waits.awaited)),
       ];
-    case "operator":
-      return waits.awaited.length === 0
-        ? [
-          blockedLine(about, reason, proven),
-          h(
-            "p",
-            { class: "waits" },
-            "Says it waits for your answer, but has no question or document open to you",
-          ),
-        ]
-        : [
-          blockedLine(about, reason, proven, "WAITS FOR YOUR ANSWER"),
-          h(
-            "p",
-            { class: "waits" },
-            "To ",
-            ...waits.awaited.flatMap((awaited, i) => [
-              i === 0 ? "" : ", ",
-              awaitedLink(awaited),
-            ]),
-          ),
-        ];
+    case "putOff":
+      return [
+        blocked,
+        below("Waits on what you put off: ", ...awaitedLinks(waits.awaited)),
+      ];
+    case "answered":
+      return [blocked, below("You answered; it hasn't gone on yet")];
+    case "unasked":
+      return [
+        blocked,
+        below("Says it waits for your answer, but asked nothing"),
+      ];
   }
+}
+
+/** "question 3, document 5", each a link to its item. */
+function awaitedLinks(awaited: readonly Awaited[]): (string | View<Action>)[] {
+  return awaited.flatMap((one, i) => [i === 0 ? "" : ", ", awaitedLink(one)]);
 }
 
 function awaitedLink({ id, kind }: Awaited): View<Action> {
@@ -845,7 +851,7 @@ function cardOf(
   return h(
     "li",
     { key: number, class: "card", "data-stage": stage.state },
-    blocked === null ? null : blockedLine("", blocked),
+    ...(blocked === null ? [] : blockLines("", blocked)),
     h("span", { class: "stage" }, STAGES[stage.state]),
     h(
       "div",

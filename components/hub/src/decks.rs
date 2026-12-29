@@ -5,7 +5,7 @@
 use std::fmt::Display;
 
 use bus::view::show_time;
-use bus::{Awaited, Bus, MessageId, RepoName, WaitsOn};
+use bus::{Awaited, Awaiting, Bus, MessageId, RepoName, WaitsOn};
 use chrono::{DateTime, TimeZone, Utc};
 use issue::{Issue, IssueNumber, Shelf, Status};
 use palette::Color;
@@ -77,28 +77,40 @@ pub struct Blocked {
     pub waits: Waits,
 }
 
-/// What a block waits on, as the page shows it.
+/// What a block waits on, and where that stands, as the page shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Waits {
     /// Neither the operator nor a repo.
     Something,
-    /// The operator's answer: to these questions and documents of the repo that are open
-    /// now, oldest first. None if it said so without one, or the operator answered them.
-    Operator {
+    /// The operator's answer to these questions and documents of the repo, open and not
+    /// put off, oldest first.
+    Held {
         awaited: Vec<Awaited>,
     },
+    /// The operator's answer, but he put off all that is open of the repo: these.
+    PutOff {
+        awaited: Vec<Awaited>,
+    },
+    /// The operator's answer, and he answered all since the block was said; it hasn't gone
+    /// on yet.
+    Answered,
+    /// The operator's answer, but the repo asked him nothing since the block was said.
+    Unasked,
     Repo {
         repo: RepoName,
     },
 }
 
 impl Waits {
-    fn of(bus: &Bus, repo: &RepoName, on: &WaitsOn) -> Self {
-        match on {
+    fn of(bus: &Bus, repo: &RepoName, block: &bus::Block) -> Self {
+        match &block.on {
             WaitsOn::Something => Self::Something,
-            WaitsOn::Operator => Self::Operator {
-                awaited: bus.awaited(repo),
+            WaitsOn::Operator => match bus.awaiting(repo, block.at) {
+                Awaiting::Held(awaited) => Self::Held { awaited },
+                Awaiting::PutOff(awaited) => Self::PutOff { awaited },
+                Awaiting::Answered { .. } => Self::Answered,
+                Awaiting::Unasked => Self::Unasked,
             },
             WaitsOn::Repo(repo) => Self::Repo { repo: repo.clone() },
         }
@@ -173,8 +185,8 @@ pub struct Card {
     pub for_you: usize,
     /// Repos with an unanswered question from this repo about it.
     pub waits_for: Vec<RepoName>,
-    /// The reason of the repo's block, if the block is about it.
-    pub blocked: Option<String>,
+    /// The repo's block, as its deck shows it, if the block is about it.
+    pub blocked: Option<Blocked>,
     /// The issues it waits for, as its `needs:` lists them.
     pub needs: Vec<Need>,
     /// The issues, not done, of the listed repos that wait for it.
@@ -332,7 +344,13 @@ where
     let session = presence(sources, repo);
     let threads = bus.threads(repo);
     let asking = calls.asking(repo, *now).into_iter();
-    let block = sources.block_of(repo);
+    let blocked = sources.block_of(repo).map(|block| Blocked {
+        reason: block.reason.clone(),
+        at: show_time(block.at, zone),
+        issue: block.issue,
+        proven: block.proven,
+        waits: Waits::of(bus, repo, block),
+    });
     let shelf = sources.shelves.of(repo);
     let named = sources.named_of(repo);
     let stale = |number: IssueNumber| !named.iter().any(|(named, ..)| *named == number);
@@ -359,7 +377,14 @@ where
                 .iter()
                 .filter_map(|issue| {
                     let stale = stale(issue.number);
-                    card(repo, issue, graph, &threads, (session, stale), block)
+                    card(
+                        repo,
+                        issue,
+                        graph,
+                        &threads,
+                        (session, stale),
+                        blocked.as_ref(),
+                    )
                 })
                 .collect();
             cards.sort_by_key(|card| (card.stage.rank(), card.number));
@@ -398,13 +423,7 @@ where
         more_on_issues,
         ssh: ssh_hosts(sources, repo),
         runs: sources.errands.recent(repo, zone, *now),
-        blocked: block.map(|block| Blocked {
-            reason: block.reason.clone(),
-            at: show_time(block.at, zone),
-            issue: block.issue,
-            proven: block.proven,
-            waits: Waits::of(bus, repo, &block.on),
-        }),
+        blocked,
         issues,
         goals,
         roadmap,
@@ -478,7 +497,7 @@ fn card(
     graph: &Graph,
     threads: &bus::Threads,
     (session, stale): (Presence, bool),
-    block: Option<&bus::Block>,
+    block: Option<&Blocked>,
 ) -> Option<Card> {
     let thread = threads
         .issues
@@ -501,7 +520,7 @@ fn card(
         waits_for: thread.waits_for.into_iter().collect(),
         blocked: block
             .filter(|block| block.issue == Some(issue.number))
-            .map(|block| block.reason.clone()),
+            .cloned(),
         needs: graph.needs(repo, issue.number).to_vec(),
         holds_up: graph.holds_up(repo, issue.number).to_vec(),
         cycle: graph.in_cycle(repo, issue.number),

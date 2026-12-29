@@ -1451,6 +1451,7 @@ impl Writing<'_> {
                 }
             }
         }
+        self.tell_still_blocked(now)?;
         self.publish();
         Ok(restarts)
     }
@@ -1503,6 +1504,30 @@ impl Writing<'_> {
     }
 
     /// A message from Ludwig itself to the coordinator's repo.
+    /// Tell the coordinator of each block on the operator that still stands [`UNTAKEN`]
+    /// after he answered all it waited for; once per block.
+    fn tell_still_blocked(&mut self, now: DateTime<Utc>) -> Result<(), HubError> {
+        let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
+        let sources = self.sources();
+        let answered = sources.bus.blocks().filter_map(|(repo, block)| {
+            let standing = sources.block_of(repo).is_some() && *repo != coordinator;
+            let on_operator = block.on == WaitsOn::Operator;
+            match sources.bus.awaiting(repo, block.at) {
+                bus::Awaiting::Answered { at } if standing && on_operator => {
+                    Some((repo.clone(), block.clone(), at))
+                }
+                _ => None,
+            }
+        });
+        let answered: Vec<_> = answered.collect();
+        for (repo, block, at) in answered {
+            if self.checks.still_blocked(&repo, block.at, at, now) {
+                self.tell_coordinator(checks::still_blocked(&repo, &block))?;
+            }
+        }
+        Ok(())
+    }
+
     fn tell_coordinator(&mut self, text: String) -> Result<(), HubError> {
         let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
         let now = (self.now)();

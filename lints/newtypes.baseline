@@ -30,7 +30,7 @@ components/goals/src/files.rs	2
 components/goals/src/lib.rs	23
 components/hub/src/calls.rs	2
 components/hub/src/checks.rs	17
-components/hub/src/decks.rs	29
+components/hub/src/decks.rs	28
 components/hub/src/disks.rs	26
 components/hub/src/drafts.rs	4
 components/hub/src/errands.rs	25

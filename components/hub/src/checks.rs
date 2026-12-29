@@ -101,6 +101,9 @@ pub struct Checks {
     of: BTreeMap<RepoName, Check>,
     /// The latest check of each repo: silence before it was checked.
     pinged: BTreeMap<RepoName, DateTime<Utc>>,
+    /// When the block was said of each repo whose block the coordinator heard still stands
+    /// after the operator answered.
+    still_blocked: BTreeMap<RepoName, DateTime<Utc>>,
 }
 
 /// A check that wasn't taken yet.
@@ -204,7 +207,28 @@ impl Checks {
             opened,
             of: BTreeMap::new(),
             pinged: BTreeMap::new(),
+            still_blocked: BTreeMap::new(),
         }
+    }
+
+    /// Whether the coordinator is to hear that the repo's block, said at `said`, still
+    /// stands [`UNTAKEN`] after the operator `answered` all that it waited for: once per
+    /// block. The repo normally goes on once it has read the answer.
+    pub fn still_blocked(
+        &mut self,
+        repo: &RepoName,
+        said: DateTime<Utc>,
+        answered: DateTime<Utc>,
+        now: DateTime<Utc>,
+        // newtype: a decision, whether to tell
+    ) -> bool {
+        let due = now - answered >= UNTAKEN;
+        let told = self.still_blocked.get(repo) == Some(&said);
+        let tell = due && !told;
+        if tell {
+            self.still_blocked.insert(repo.clone(), said);
+        }
+        tell
     }
 
     /// What to do about a repo whose run Ludwig started and that runs, given what it does,
@@ -322,6 +346,21 @@ impl Checks {
             restart,
         })
     }
+}
+
+/// What the coordinator is told when a repo's block on the operator still stands
+/// [`UNTAKEN`] after he answered.
+// newtype: the text of a message, as for the other tellings here
+pub fn still_blocked(repo: &RepoName, block: &bus::Block) -> String {
+    let about = block
+        .issue
+        .map(|issue| format!(" on {issue}"))
+        .unwrap_or_default();
+    format!(
+        "{repo} is blocked{about}: {} (the operator answered; still blocked after {} min)",
+        block.reason,
+        UNTAKEN.num_minutes()
+    )
 }
 
 /// What the coordinator is told when a repo is not responding.
