@@ -1504,26 +1504,28 @@ impl Writing<'_> {
     }
 
     /// Tell the coordinator what it hasn't heard yet of each standing block on the
-    /// operator: that he put off all it waits for, or that it still stands [`UNTAKEN`]
-    /// after he answered. Each once per block, marked only once it is told, so that a
-    /// failed send is tried again at the next check.
+    /// operator, as [`checks::block_news`] decides, each once per block. The message and
+    /// the fact that it was told are stored together, so that a failed send is tried again
+    /// at the next check, and a daemon that starts again doesn't tell it again.
     fn tell_still_blocked(&mut self, now: DateTime<Utc>) -> Result<(), HubError> {
         let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
         let sources = self.sources();
-        let heard = &self.checks;
         let on_operator = sources.bus.blocks().filter(|(repo, block)| {
             let standing = sources.block_of(repo).is_some() && **repo != coordinator;
             standing && block.on == WaitsOn::Operator
         });
         let news = on_operator.filter_map(|(repo, block)| {
             let awaiting = sources.bus.awaiting(repo, block.at);
-            let news = heard.block_news(repo, block.at, &awaiting, now)?;
-            Some((repo.clone(), block.clone(), news))
+            let news = checks::block_news(block, &awaiting, now)?;
+            Some((repo.clone(), checks::block_told(repo, block, news), news))
         });
         let news: Vec<_> = news.collect();
-        for (repo, block, news) in news {
-            self.tell_coordinator(checks::block_news(&repo, &block, news))?;
-            self.checks.told_block(&repo, block.at, news);
+        for (repo, text, news) in news {
+            let (_, mut facts) = self
+                .bus
+                .ludwig_writes_to(coordinator.clone(), |_| text, now)?;
+            facts.push(self.bus.ludwig_told_block(repo, news, now));
+            self.record(facts)?;
         }
         Ok(())
     }

@@ -26,7 +26,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-pub use blocks::{Awaited, AwaitedKind, Awaiting, Block, WaitsOn};
+pub use blocks::{Awaited, AwaitedKind, Awaiting, Block, BlockNews, WaitsOn};
 pub use door::{Door, Speaker};
 pub use errands::{Asked, RunResult};
 pub use fact::{
@@ -209,6 +209,8 @@ struct Message {
     kind: Kind,
     /// An issue of the repo it is from.
     issue: Option<IssueNumber>,
+    /// When the operator last put it off, if he did and hasn't taken it back.
+    put_off: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -340,6 +342,10 @@ impl Bus {
             self.fold_restart(repo, value, at, source);
             return;
         }
+        if let Value::BlockTold { news } = value {
+            self.fold_block_told(&repo, news);
+            return;
+        }
         if let Value::Message { id, text, issue } = value {
             let from = match source {
                 Source::Ludwig => Author::Ludwig,
@@ -369,6 +375,7 @@ impl Bus {
             text,
             kind,
             issue,
+            put_off: None,
         };
         match value {
             // Folded in above.
@@ -490,10 +497,13 @@ impl Bus {
                 Kind::Document { state, .. } => state.close(at, None),
             }),
             Value::Later { item, later } => {
-                match self.messages.get_mut(&item).map(|m| &mut m.kind) {
-                    Some(Kind::Question { asked, .. }) => asked.put_off(later),
-                    Some(Kind::Document { state, .. }) => state.put_off(later),
-                    Some(Kind::Status) | None => {}
+                if let Some(message) = self.messages.get_mut(&item) {
+                    message.put_off = later.then_some(at);
+                    match &mut message.kind {
+                        Kind::Question { asked, .. } => asked.put_off(later),
+                        Kind::Document { state, .. } => state.put_off(later),
+                        Kind::Status => {}
+                    }
                 }
             }
             // Folded in above.
@@ -503,7 +513,10 @@ impl Bus {
             // Folded by the hub.
             Value::RunAsked { .. } | Value::RunAnswered { .. } | Value::RunEnded { .. } => {}
             // Only of a repo.
-            Value::Restarting { .. } | Value::Restarted { .. } | Value::Overruled => {}
+            Value::Restarting { .. }
+            | Value::Restarted { .. }
+            | Value::Overruled
+            | Value::BlockTold { .. } => {}
         }
     }
 

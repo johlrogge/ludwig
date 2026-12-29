@@ -797,6 +797,7 @@ fn a_block_whose_question_is_put_off_after_reaches_the_coordinator_at_the_next_c
     let question = utsikt.blocked_on_a_question();
     utsikt.check();
     assert_eq!(utsikt.told_coordinator(), Vec::<String>::new(), "held");
+    utsikt.minutes(1);
     utsikt.hub.later(question, true).unwrap();
     utsikt.check();
     assert_eq!(utsikt.told_coordinator(), [PUT_OFF]);
@@ -829,4 +830,49 @@ fn news_of_a_block_that_could_not_be_told_is_told_at_the_next_check() {
     assert_eq!(utsikt.told_coordinator(), [ANSWERED]);
     utsikt.check();
     assert_eq!(utsikt.told_coordinator(), [ANSWERED]);
+}
+
+#[test]
+fn a_block_said_on_a_question_already_put_off_is_told_once_by_the_repo() {
+    let utsikt = Checked::new();
+    let session = utsikt.session();
+    let question = utsikt
+        .hub
+        .ask(&session, Ask::new(None, "Which?"), vec![], None);
+    let question = question.unwrap();
+    utsikt.hub.later(question, true).unwrap();
+    utsikt.minutes(1);
+    let operator = WaitsOn::Operator;
+    utsikt
+        .hub
+        .blocked(&session, "Which?".into(), None, operator, None)
+        .unwrap();
+    utsikt.check();
+    utsikt.minutes(30);
+    utsikt.check();
+    let view = utsikt.view();
+    let to_coordinator = view.bus.messages.iter().filter(|m| m.to == name("ludwig"));
+    let told: Vec<_> = to_coordinator
+        .map(|m| (m.ludwig, m.text.as_str()))
+        .collect();
+    let said = "blocked: Which? (it waits on a question the operator put off)";
+    assert_eq!(told, [(false, said)], "only the repo's own");
+}
+
+#[test]
+fn news_of_a_block_is_not_told_again_by_a_daemon_that_starts_again() {
+    let utsikt = Checked::new();
+    let question = utsikt.blocked_on_a_question();
+    utsikt.minutes(1);
+    utsikt.hub.later(question, true).unwrap();
+    utsikt.check();
+    utsikt.hub.reply(question, "That".into()).unwrap();
+    utsikt.minutes(15);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [PUT_OFF, ANSWERED]);
+    let utsikt = utsikt.reopened();
+    utsikt.check();
+    utsikt.minutes(30);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [PUT_OFF, ANSWERED]);
 }

@@ -108,7 +108,7 @@ impl Waits {
             WaitsOn::Something => Self::Something,
             WaitsOn::Operator => match bus.awaiting(repo, block.at) {
                 Awaiting::Held(awaited) => Self::Held { awaited },
-                Awaiting::PutOff(awaited) => Self::PutOff { awaited },
+                Awaiting::PutOff { awaited, .. } => Self::PutOff { awaited },
                 Awaiting::Answered { .. } => Self::Answered,
                 Awaiting::Unasked => Self::Unasked,
             },

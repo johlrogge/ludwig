@@ -7,7 +7,7 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-use crate::{Options, Part, PartAnswer, PartNo, RepoName, SendKey, WaitsOn};
+use crate::{BlockNews, Options, Part, PartAnswer, PartNo, RepoName, SendKey, WaitsOn};
 
 /// One line of the log.
 pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
@@ -171,6 +171,9 @@ pub enum Value {
     /// From the operator: he starts or stops the session of the repo that the fact is
     /// about himself, which ends a restart of Ludwig's that hadn't ended.
     Overruled,
+    /// From Ludwig itself: it told the coordinator this news of the block of the repo that
+    /// the fact is about, which it tells once per block.
+    BlockTold { news: BlockNews },
 }
 
 /// How a run that Ludwig began ended. Never its output, which stays in memory.

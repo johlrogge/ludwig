@@ -2,6 +2,7 @@
 //! The coordinator hears of it at once, as a message from that repo, unless it waits for the
 //! operator's answer to an open question or document.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::str::FromStr;
 
@@ -9,7 +10,10 @@ use chrono::{DateTime, Utc};
 use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 
-use crate::{Bus, Fact, Kind, MessageId, Refusal, RepoName, Speaker, State, Value, not_empty};
+use crate::{
+    Bus, Fact, Kind, MessageId, Refusal, RepoName, Source, Speaker, State, Subject, Value,
+    not_empty,
+};
 
 /// What a block waits on. Lines from before it say nothing, which is [`Self::Something`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,12 +77,26 @@ pub enum AwaitedKind {
 pub enum Awaiting {
     /// These are open and not put off, oldest first.
     Held(Vec<Awaited>),
-    /// Only these are open, and the operator put them off.
-    PutOff(Vec<Awaited>),
+    /// Only these are open, and the operator put them off, the last at `at`.
+    PutOff {
+        awaited: Vec<Awaited>,
+        at: DateTime<Utc>,
+    },
     /// None is open, and the operator closed the last at `at`, since the block was said.
     Answered { at: DateTime<Utc> },
     /// None is open, and none was closed since the block was said.
     Unasked,
+}
+
+/// What Ludwig tells the coordinator of a standing block on the operator, once per block
+/// each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockNews {
+    /// The operator put off all that it waits for, after it was said.
+    PutOff,
+    /// The operator answered all that it waited for, and it still stands a while after.
+    Answered,
 }
 
 /// The latest block of a repo that no session of it ended.
@@ -92,6 +110,8 @@ pub struct Block {
     /// Whether it is proven that a session of the repo said it, and not only what the session
     /// says: it came through the repo's own door.
     pub proven: bool,
+    /// What Ludwig told the coordinator of it.
+    pub told: BTreeSet<BlockNews>,
 }
 
 impl Block {
@@ -122,7 +142,7 @@ impl Bus {
             WaitsOn::Something => Some(String::new()),
             WaitsOn::Operator => match self.awaiting(repo, now) {
                 Awaiting::Held(_) => None,
-                Awaiting::PutOff(_) => {
+                Awaiting::PutOff { .. } => {
                     Some(" (it waits on a question the operator put off)".into())
                 }
                 Awaiting::Answered { .. } | Awaiting::Unasked => Some(unheld.into()),
@@ -158,6 +178,7 @@ impl Bus {
     /// Where a block of the repo on the operator, said at `since`, stands.
     pub fn awaiting(&self, repo: &RepoName, since: DateTime<Utc>) -> Awaiting {
         let (mut held, mut put_off, mut answered) = (Vec::new(), Vec::new(), None);
+        let mut put_off_at = None;
         for (id, message) in &self.messages {
             let kind = match message.kind {
                 Kind::Question { .. } => AwaitedKind::Question,
@@ -170,16 +191,22 @@ impl Bus {
             let awaited = Awaited { id: *id, kind };
             match message.kind.state() {
                 Some(State::Open { later: false }) => held.push(awaited),
-                Some(State::Open { later: true }) => put_off.push(awaited),
+                Some(State::Open { later: true }) => {
+                    put_off.push(awaited);
+                    put_off_at = put_off_at.max(message.put_off);
+                }
                 Some(State::Closed { at, .. }) if at >= since => answered = answered.max(Some(at)),
                 Some(State::Closed { .. }) | None => {}
             }
         }
-        match (held.is_empty(), put_off.is_empty(), answered) {
+        match (held.is_empty(), put_off_at, answered) {
             (false, _, _) => Awaiting::Held(held),
-            (true, false, _) => Awaiting::PutOff(put_off),
-            (true, true, Some(at)) => Awaiting::Answered { at },
-            (true, true, None) => Awaiting::Unasked,
+            (true, Some(at), _) => Awaiting::PutOff {
+                awaited: put_off,
+                at,
+            },
+            (true, None, Some(at)) => Awaiting::Answered { at },
+            (true, None, None) => Awaiting::Unasked,
         }
     }
 
@@ -209,6 +236,18 @@ impl Bus {
             return Err(Refusal::NotBlockedOn { repo, issue });
         }
         Ok(self.by_session(speaker, [Value::Unblocked { issue, key: None }], now))
+    }
+
+    /// The fact that records that Ludwig told the coordinator this news of the repo's block.
+    pub fn ludwig_told_block(&self, repo: RepoName, news: BlockNews, now: DateTime<Utc>) -> Fact {
+        let value = Value::BlockTold { news };
+        self.fact(Subject::Repo { repo }, value, now, Source::Ludwig)
+    }
+
+    pub(crate) fn fold_block_told(&mut self, repo: &RepoName, news: BlockNews) {
+        if let Some(block) = self.blocks.get_mut(repo) {
+            block.told.insert(news);
+        }
     }
 
     /// Every repo's block.
@@ -241,6 +280,7 @@ impl Bus {
                     issue: *issue,
                     on: on.clone(),
                     proven,
+                    told: BTreeSet::new(),
                 };
                 self.blocks.insert(repo.clone(), block);
             }
@@ -357,7 +397,14 @@ mod tests {
             kind: AwaitedKind::Question,
         };
         let awaiting = bus.awaiting(&repo("mdma"), at(2));
-        assert_eq!(awaiting, Awaiting::PutOff(vec![awaited]));
+        let at = at(1);
+        assert_eq!(
+            awaiting,
+            Awaiting::PutOff {
+                awaited: vec![awaited],
+                at
+            }
+        );
     }
 
     #[test]
@@ -410,6 +457,7 @@ mod tests {
             r#"["s",{"t":"Blocked","v":{"reason":"No network"}},"2026-12-22T11:00:00Z","session","Assert"]"#,
             r#"["s",{"t":"Blocked","v":{"reason":"Which?","on":"operator"}},"2026-12-22T11:00:00Z","session","Assert"]"#,
             r#"["s",{"t":"Blocked","v":{"reason":"No h()","on":{"repo":"utsikt"}}},"2026-12-22T11:00:00Z","session","Assert"]"#,
+            r#"[{"repo":"mdma"},{"t":"BlockTold","v":{"news":"put_off"}},"2026-12-22T11:00:00Z","ludwig","Assert"]"#,
             r#"["s",{"t":"Unblocked","v":{"issue":13}},"2026-12-22T11:00:00Z","session","Assert"]"#,
             r#"["s",{"t":"Unblocked","v":{}},"2026-12-22T11:00:00Z","session","Assert"]"#,
         ] {
