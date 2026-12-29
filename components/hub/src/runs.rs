@@ -199,6 +199,16 @@ impl Runs {
         Ok(known.run.as_ref())
     }
 
+    /// As [`Self::run_of`], but a listed repo that no look has read yet, before the first or
+    /// after failed ones, can't be told either: for what must not take "not read yet" for
+    /// "not running", as the page may.
+    pub fn read_run_of(&self, repo: &RepoName) -> Result<Option<&Run>, Stale> {
+        match self.known.iter().find(|known| known.name == *repo) {
+            Some(Known { run: None, .. }) => Err(Stale),
+            _ => self.run_of(repo),
+        }
+    }
+
     pub fn problems(&self) -> impl Iterator<Item = String> {
         let now = self.doors.iter().chain(&self.latest);
         self.lasting.iter().chain(now).cloned()

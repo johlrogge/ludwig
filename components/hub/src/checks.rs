@@ -425,7 +425,8 @@ pub fn misfit(said: Option<&Said>, stands: &Stands, asked: Asked) -> Option<Misf
 }
 
 /// What Ludwig does with a check. Every check ends in [`Settle`](Self::Settle) or
-/// [`Tell`](Self::Tell), within twice [`ANSWER`].
+/// [`Tell`](Self::Tell), within twice [`ANSWER`] while Ludwig can tell what runs; while it
+/// can't, the check waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReplyStep {
     /// It fits, or was made to, or the coordinator heard that it is not responding: nobody
@@ -467,7 +468,8 @@ pub enum Run {
 impl Run {
     /// From what runs for the repo now, as the last look found it, for a check sent `at`:
     /// it runs while a run that started by then runs; anything else, a newer run included,
-    /// is an end. Nothing while the look failed: it can't be told.
+    /// is an end. Nothing while what runs can't be told, as
+    /// [`Runs::read_run_of`](crate::runs::Runs::read_run_of) has it.
     pub fn of(now: Result<Option<&runner::Run>, Stale>, at: DateTime<Utc>) -> Option<Self> {
         match now {
             Ok(Some(runner::Run::Running { since, .. })) if *since <= at => Some(Self::Runs),

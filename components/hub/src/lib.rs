@@ -1544,7 +1544,7 @@ impl Writing<'_> {
         let sources = self.sources();
         let steps = sources.bus.open_pings().filter_map(|ping| {
             let stands = sources.stands_of(ping.repo);
-            let run = checks::Run::of(sources.runs.run_of(ping.repo), ping.at)?;
+            let run = checks::Run::of(sources.runs.read_run_of(ping.repo), ping.at)?;
             let step = checks::reply_step(&ping, &stands, run, now)?;
             Some((ping.repo.clone(), ping.id, step))
         });

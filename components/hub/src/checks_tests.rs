@@ -1297,3 +1297,43 @@ fn a_check_s_run_runs_only_while_the_run_that_it_was_for_runs() {
         "can't be told"
     );
 }
+
+impl Checked {
+    /// The daemon starts again, and hasn't looked at what runs yet.
+    fn reopened_unlooked(self) -> Self {
+        let hub = Self::open(&self.log, &self.full, &self.units, &self.clock);
+        Self { hub, ..self }
+    }
+}
+
+#[test]
+fn a_check_waits_while_no_look_has_read_its_run() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.minutes(1);
+    let utsikt = utsikt.reopened_unlooked();
+    utsikt.hub.check_sessions().unwrap();
+    assert_eq!(
+        utsikt.told_coordinator(),
+        Vec::<String>::new(),
+        "before the first look"
+    );
+    assert_eq!(utsikt.followed_up(), []);
+    assert_eq!(utsikt.open_checks(), 1);
+
+    utsikt
+        .units
+        .fail(Some(runner::UnitsError("no systemd".into())));
+    let utsikt = utsikt.reopened();
+    utsikt.hub.check_sessions().unwrap();
+    assert_eq!(
+        utsikt.told_coordinator(),
+        Vec::<String>::new(),
+        "a failed first look"
+    );
+    assert_eq!(utsikt.open_checks(), 1);
+
+    utsikt.units.fail(None);
+    utsikt.check();
+    assert!(utsikt.follow_up().1.contains("You said working"));
+}

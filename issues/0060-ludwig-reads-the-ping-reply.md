@@ -17,7 +17,7 @@ Design:
 - When it doesn't fit, or the word is unknown, Ludwig first asks the repo itself, once: a follow-up message from Ludwig that wants a reply, saying exactly what doesn't fit and which command makes it true, such as "You said working, but no issue of yours is doing: run `ludwig doing --issue <N>`".
 - Only if the follow-up has no reply within `ANSWER` and the deck still doesn't fit, or its reply doesn't fit either, the coordinator gets one message saying what doesn't fit. If the repo makes it true, nobody hears of it.
 - A repo whose session ended since the check gets no follow-up it can't see: the coordinator hears at once that its session ended before Ludwig could ask again, or, while a follow-up waited, before it replied to that.
-- Every check ends, settled or told, within twice `ANSWER`; what the repo replies after that is not read.
+- Every check ends, settled or told, within twice `ANSWER` while Ludwig can tell what runs; while it can't (before the first look after a daemon start, or while looks fail), the check waits. What the repo replies after it ended is not read.
 - Each step happens once per check: that a message was a check, its follow-up, and that it was settled or told are facts, so a daemon that starts again doesn't repeat them. Checks from before this have no such fact and are not read.
 - `templates/guide.md` and `docs/overview.md` say so.
 
