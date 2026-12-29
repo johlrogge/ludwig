@@ -1503,31 +1503,32 @@ impl Writing<'_> {
         Ok(restarts)
     }
 
-    /// A message from Ludwig itself to the coordinator's repo.
-    /// Tell the coordinator of each block on the operator that still stands [`UNTAKEN`]
-    /// after he answered all it waited for; once per block.
+    /// Tell the coordinator what it hasn't heard yet of each standing block on the
+    /// operator: that he put off all it waits for, or that it still stands [`UNTAKEN`]
+    /// after he answered. Each once per block, marked only once it is told, so that a
+    /// failed send is tried again at the next check.
     fn tell_still_blocked(&mut self, now: DateTime<Utc>) -> Result<(), HubError> {
         let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
         let sources = self.sources();
-        let answered = sources.bus.blocks().filter_map(|(repo, block)| {
-            let standing = sources.block_of(repo).is_some() && *repo != coordinator;
-            let on_operator = block.on == WaitsOn::Operator;
-            match sources.bus.awaiting(repo, block.at) {
-                bus::Awaiting::Answered { at } if standing && on_operator => {
-                    Some((repo.clone(), block.clone(), at))
-                }
-                _ => None,
-            }
+        let heard = &self.checks;
+        let on_operator = sources.bus.blocks().filter(|(repo, block)| {
+            let standing = sources.block_of(repo).is_some() && **repo != coordinator;
+            standing && block.on == WaitsOn::Operator
         });
-        let answered: Vec<_> = answered.collect();
-        for (repo, block, at) in answered {
-            if self.checks.still_blocked(&repo, block.at, at, now) {
-                self.tell_coordinator(checks::still_blocked(&repo, &block))?;
-            }
+        let news = on_operator.filter_map(|(repo, block)| {
+            let awaiting = sources.bus.awaiting(repo, block.at);
+            let news = heard.block_news(repo, block.at, &awaiting, now)?;
+            Some((repo.clone(), block.clone(), news))
+        });
+        let news: Vec<_> = news.collect();
+        for (repo, block, news) in news {
+            self.tell_coordinator(checks::block_news(&repo, &block, news))?;
+            self.checks.told_block(&repo, block.at, news);
         }
         Ok(())
     }
 
+    /// A message from Ludwig itself to the coordinator's repo.
     fn tell_coordinator(&mut self, text: String) -> Result<(), HubError> {
         let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
         let now = (self.now)();

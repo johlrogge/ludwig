@@ -21,7 +21,7 @@ Run `ludwig blocked "why"` (`--issue N` for an issue) instead of waiting silentl
 - `--on <repo>` when you wait for another repo, best after `ludwig ask --to <repo>`: the coordinator hears which repo, and whether you asked it.
 - Nothing else waits on anything: the coordinator hears of it, to unblock you.
 
-An answer doesn't end the block: `ludwig unblocked` when you go on; a status with `ludwig say` ends the block too. A block still standing 15 minutes after the operator answered reaches the coordinator.
+An answer doesn't end the block: `ludwig unblocked` when you go on; a status with `ludwig say` ends the block too. The coordinator hears of a block once the operator puts off what it waits for, and of one still standing 15 minutes after he answered.
 
 ## Other repos
 
