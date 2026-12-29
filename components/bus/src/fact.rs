@@ -7,7 +7,9 @@ use issue::IssueNumber;
 use serde::{Deserialize, Serialize};
 use stainless_facts::Operation;
 
-use crate::{BlockNews, CheckStep, Options, Part, PartAnswer, PartNo, RepoName, SendKey, WaitsOn};
+use crate::{
+    BlockNews, CheckStep, Options, Part, PartAnswer, PartNo, Replies, RepoName, SendKey, WaitsOn,
+};
 
 /// One line of the log.
 pub type Fact = stainless_facts::Fact<Subject, Value, Source>;
@@ -85,6 +87,9 @@ pub enum Value {
         /// An issue of the repo that the fact is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         issue: Option<IssueNumber>,
+        /// Whether Ludwig wants a reply to its message: it does in lines from before.
+        #[serde(default, skip_serializing_if = "Replies::is_wanted")]
+        replies: Replies,
     },
     /// The session can't go on, and why. Its repo is blocked until a session of it says
     /// [`Unblocked`](Self::Unblocked) or a status to the operator.

@@ -44,7 +44,7 @@ pub use parts::{
 pub use pings::{CheckStep, FollowUp, OtherWord, Ping, Said};
 pub use repo::{BadRepoName, RepoName};
 use repo_messages::{Author, Origin, RepoMessage, RepoReply};
-pub use repo_messages::{Incoming, Wants};
+pub use repo_messages::{Incoming, Replies, Wants};
 pub use restarts::{Ended, Restart};
 pub use threads::{Thread, Threads};
 use view::View;
@@ -354,12 +354,19 @@ impl Bus {
             self.fold_check(repo, ping, step, source);
             return;
         }
-        if let Value::Message { id, text, issue } = value {
+        if let Value::Message {
+            id,
+            text,
+            issue,
+            replies,
+        } = value
+        {
             let from = match source {
                 Source::Ludwig => Author::Ludwig,
                 Source::Operator | Source::Session | Source::Started => Author::Operator,
             };
             let message = RepoMessage::new(from, repo, at, text, issue);
+            let message = RepoMessage { replies, ..message };
             self.repo_messages.insert(id, message);
         }
     }

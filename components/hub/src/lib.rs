@@ -1647,13 +1647,15 @@ impl Writing<'_> {
     /// A message from Ludwig itself to the coordinator's repo.
     fn tell_coordinator(&mut self, text: String) -> Result<(), HubError> {
         let coordinator: RepoName = COORDINATOR.parse().expect("a good name");
-        self.tell(coordinator, text)
+        let now = (self.now)();
+        let (_, facts) = self.bus.ludwig_writes_to(coordinator, |_| text, now)?;
+        Ok(self.record(facts)?)
     }
 
-    /// A message from Ludwig itself to a repo.
+    /// A message from Ludwig itself to a repo that only tells, and wants no reply.
     fn tell(&mut self, repo: RepoName, text: impl std::fmt::Display) -> Result<(), HubError> {
         let now = (self.now)();
-        let (_, facts) = self.bus.ludwig_writes_to(repo, |_| text.to_string(), now)?;
+        let (_, facts) = self.bus.ludwig_tells(repo, |_| text.to_string(), now)?;
         Ok(self.record(facts)?)
     }
 }

@@ -172,6 +172,16 @@ fn once_pushed_the_item_goes_at_the_next_look_and_the_repo_hears_it_once() {
     );
     pushing.hub.refresh_pushes();
     assert_eq!(pushing.told().len(), 1, "the same refs tell nothing again");
+    // It only tells: a session that takes it owes no reply.
+    let sender = Sender {
+        id: "session-m".parse().unwrap(),
+        dir: MDMA.into(),
+        repo: name("mdma"),
+    };
+    let speaker = pushing.hub.admit(&Door::Of(name("mdma")), sender).unwrap();
+    let told = pushing.hub.next_message(&speaker).unwrap();
+    assert_eq!(told.wants, bus::Wants::Nothing);
+    assert_eq!(pushing.hub.unanswered(&speaker), []);
 }
 
 #[test]
