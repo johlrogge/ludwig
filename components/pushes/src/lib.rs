@@ -308,16 +308,18 @@ impl Flow {
 }
 
 /// The url of each remote, by its name.
-fn remotes(list: &RefList) -> Vec<(RefName, RefName)> {
+/// The urls of each remote, by its name: a push goes to every one of them.
+fn remotes(list: &RefList) -> Vec<(RefName, Vec<RefName>)> {
     let urls = list.settings.iter().filter_map(|(key, url)| {
         let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
         Some((RefName::from(name), RefName::from(url.as_str())))
     });
-    let mut remotes: Vec<(RefName, RefName)> = Vec::new();
+    let mut remotes: Vec<(RefName, Vec<RefName>)> = Vec::new();
     for (name, url) in urls {
-        // As git, the last one counts.
-        remotes.retain(|(known, _)| *known != name);
-        remotes.push((name, url));
+        match remotes.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, urls)) => urls.push(url),
+            None => remotes.push((name, vec![url])),
+        }
     }
     remotes
 }
@@ -462,22 +464,22 @@ impl Seen {
             "git -C {dir} push {remote} {}",
             names.collect::<Vec<_>>().join(" ")
         );
-        let url = remotes(&self.list)
-            .into_iter()
-            .find(|(name, _)| name.0 == remote.to_string());
-        let url = url.map(|(_, url)| url).unwrap_or_default();
+        let mut urls = remotes(&self.list).into_iter();
+        let urls = urls.find(|(name, _)| name.0 == remote.to_string());
+        let urls = urls.map(|(_, urls)| urls).unwrap_or_default();
+        let shown: Vec<String> = urls.iter().map(|url| shown_url(url).0).collect();
         Some(Item {
             text: Line(format!("To push to {remote}: {}", parts.join(", "))),
             command: Line(command),
-            url: shown_url(&url),
-            warning: self.warning(remote, &url),
+            url: Line(shown.join(", ")),
+            warning: self.warning(remote, &urls),
         })
     }
 
     /// What stands out in `.git` that the push obeys, and a session can write: "Before you
     /// push, look at what a session could have set that the push obeys: .git/hooks/pre-push,
     /// core.sshcommand in .git/config."
-    fn warning(&self, remote: &Branch, url: &RefName) -> Option<Line> {
+    fn warning(&self, remote: &Branch, urls: &[RefName]) -> Option<Line> {
         let files = self.list.files.iter().map(|file| format!(".git/{file}"));
         let harmless = |key: &str| {
             HARMLESS
@@ -498,13 +500,24 @@ impl Seen {
                 keys.push(key);
             }
         }
-        let url = plain_url(url).is_none().then(|| {
+        let several = (urls.len() > 1).then(|| {
+            let shown: Vec<String> = urls.iter().map(|url| shown_url(url).0).collect();
             format!(
-                "{remote}'s url {}, which is neither ssh nor https",
-                shown_url(url)
+                "{remote}'s {} urls, to each of which a push goes: {}",
+                urls.len(),
+                shown.join(", ")
             )
         });
-        let found: Vec<String> = files.chain(keys).chain(url).collect();
+        let odd = urls
+            .iter()
+            .filter(|url| plain_url(url).is_none())
+            .map(|url| {
+                format!(
+                    "{remote}'s url {}, which is neither ssh nor https",
+                    shown_url(url)
+                )
+            });
+        let found: Vec<String> = files.chain(keys).chain(several).chain(odd).collect();
         (!found.is_empty()).then(|| {
             Line(format!(
                 "Before you push, look at what a session could have set that the push obeys: \
@@ -575,34 +588,59 @@ impl Seen {
 fn plain_url(url: &RefName) -> Option<()> {
     let url = &*url.0;
     let fine = |c: char| !c.is_whitespace() && !c.is_control();
+    // Neither part may pass for an option of ssh.
+    let user_fine = |user: &str| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+        !user.is_empty() && !user.starts_with('-') && user.chars().all(plain)
+    };
+    let host_fine = |host: &str| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
+        !host.is_empty() && !host.starts_with('-') && host.chars().all(plain)
+    };
     let scp = url.split_once(':').is_some_and(|(at, _)| {
-        at.split_once('@').is_some_and(|(user, host)| {
-            let user_fine = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
-            let host_fine = |c: char| c.is_ascii_alphanumeric() || ".-".contains(c);
-            !user.is_empty()
-                && !host.is_empty()
-                && !host.starts_with('-')
-                && user.chars().all(user_fine)
-                && host.chars().all(host_fine)
-        })
+        at.split_once('@')
+            .is_some_and(|(user, host)| user_fine(user) && host_fine(host))
     });
     let scheme = ["ssh://", "https://"].iter().any(|scheme| {
-        url.strip_prefix(scheme)
-            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('-'))
+        url.strip_prefix(scheme).is_some_and(|rest| {
+            let authority = rest
+                .split_once('/')
+                .map_or(rest, |(authority, _)| authority);
+            let (userinfo, host) = match authority.rsplit_once('@') {
+                Some((userinfo, host)) => (Some(userinfo), host),
+                None => (None, authority),
+            };
+            let host = host.split_once(':').map_or(host, |(host, _)| host);
+            let user = userinfo.map(|info| info.split_once(':').map_or(info, |(user, _)| user));
+            user.is_none_or(user_fine) && host_fine(host)
+        })
     });
     (url.chars().all(fine) && (scp || scheme)).then_some(())
 }
 
-/// A url as the page shows it: without what an https url holds before its host, which
-/// may be a password.
+/// A url as the page shows it, never with a password: an https url without what it holds
+/// before its host, which may be a token; an ssh url with its user, but not what follows
+/// a `:` there.
 fn shown_url(url: &RefName) -> Line {
     let url = &*url.0;
-    if let Some(rest) = url.strip_prefix("https://") {
-        let (authority, path) = rest.split_once('/').map_or((rest, ""), |(a, p)| (a, p));
-        if let Some((_, host)) = authority.rsplit_once('@') {
-            let slash = if rest.contains('/') { "/" } else { "" };
-            return Line(format!("https://…@{host}{slash}{path}"));
-        }
+    for scheme in ["https://", "ssh://"] {
+        let Some(rest) = url.strip_prefix(scheme) else {
+            continue;
+        };
+        let (authority, path) = match rest.split_once('/') {
+            Some((authority, path)) => (authority, Some(path)),
+            None => (rest, None),
+        };
+        let Some((userinfo, host)) = authority.rsplit_once('@') else {
+            continue;
+        };
+        let userinfo = match (scheme, userinfo.split_once(':')) {
+            ("https://", _) => "…".to_owned(),
+            (_, Some((user, _))) => format!("{user}:…"),
+            (_, None) => userinfo.to_owned(),
+        };
+        let path = path.map_or(String::new(), |path| format!("/{path}"));
+        return Line(format!("{scheme}{userinfo}@{host}{path}"));
     }
     Line(url.to_owned())
 }

@@ -130,6 +130,19 @@ impl MemoryRefs {
         self
     }
 
+    /// One more value of a setting of the repo's `.git/config`, after those it has, as a
+    /// key set twice.
+    pub fn more_setting(
+        &self,
+        repo: &Path,
+        key: impl Into<RefName>,
+        value: impl Into<RefName>,
+    ) -> &Self {
+        let (key, value) = (key.into().0, value.into().0);
+        self.with(repo, |known| known.list.settings.push((key, value)));
+        self
+    }
+
     /// Something in the repo's `.git` that a push could run, such as `hooks/pre-push`.
     pub fn file(&self, repo: &Path, name: impl Into<RefName>) -> &Self {
         let name = name.into().0;

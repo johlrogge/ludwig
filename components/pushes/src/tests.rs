@@ -339,6 +339,11 @@ fn the_item_says_where_the_push_goes_and_warns_unless_by_ssh_or_https() {
             false,
         ),
         ("git@-x:y", "git@-x:y", false),
+        ("-oFoo@host:path", "-oFoo@host:path", false),
+        ("ssh://-x@host/mdma", "ssh://-x@host/mdma", false),
+        ("ssh://git@-host/mdma", "ssh://git@-host/mdma", false),
+        ("ssh://n:secret@host/mdma", "ssh://n:…@host/mdma", true),
+        ("ssh://host:2222/mdma", "ssh://host:2222/mdma", true),
     ] {
         let (refs, base) = pushed();
         refs.setting(repo(), "remote.origin.url", url);
@@ -350,6 +355,28 @@ fn the_item_says_where_the_push_goes_and_warns_unless_by_ssh_or_https() {
         let expected = (!plain).then_some(warned);
         assert_eq!(item.warning.map(String::from), expected, "{url}");
     }
+}
+
+#[test]
+fn a_remote_with_several_urls_is_warned_of_and_each_is_shown_and_checked() {
+    let (refs, base) = pushed();
+    refs.setting(repo(), "remote.origin.url", "/srv/mdma.git");
+    refs.more_setting(repo(), "remote.origin.url", "git@github.com:n/mdma.git");
+    let master = refs.commit(repo(), &[&base]);
+    refs.head(repo(), "master", &master, None);
+    let item = seen(&refs).item(repo()).unwrap();
+    assert_eq!(
+        String::from(item.url),
+        "/srv/mdma.git, git@github.com:n/mdma.git"
+    );
+    assert_eq!(
+        item.warning.map(String::from),
+        Some(format!(
+            "{LOOK}origin's 2 urls, to each of which a push goes: /srv/mdma.git, \
+             git@github.com:n/mdma.git, origin's url /srv/mdma.git, which is neither ssh nor \
+             https."
+        ))
+    );
 }
 
 #[test]

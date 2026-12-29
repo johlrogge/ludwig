@@ -312,6 +312,27 @@ fn a_local_url_or_another_transport_is_warned_of() {
 }
 
 #[test]
+fn a_local_url_planted_before_the_real_one_is_warned_of_and_shown() {
+    let repo = Repo::new();
+    repo.work(&format!(
+        "git config --unset-all remote.origin.url && \
+         git config --add remote.origin.url ../origin.git && \
+         git config --add remote.origin.url {URL}"
+    ));
+    repo.work("git checkout -q master");
+    repo.commits(1);
+    let item = repo.seen().item(&repo.path()).unwrap();
+    assert_eq!(String::from(item.url), format!("../origin.git, {URL}"));
+    assert_eq!(
+        item.warning.map(String::from),
+        Some(format!(
+            "{LOOK}origin's 2 urls, to each of which a push goes: ../origin.git, {URL}, \
+             origin's url ../origin.git, which is neither ssh nor https."
+        ))
+    );
+}
+
+#[test]
 fn submodules_are_warned_of() {
     let repo = Repo::new();
     std::fs::create_dir(repo.path().join(".git/modules")).unwrap();
