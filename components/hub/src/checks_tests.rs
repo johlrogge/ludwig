@@ -1214,3 +1214,42 @@ fn a_block_on_something_is_asked_what_it_waits_on_once_and_never_told() {
     assert_eq!(utsikt.told_of_checks(), Vec::<String>::new());
     assert_eq!(utsikt.open_checks(), 0);
 }
+
+impl Checked {
+    /// utsikt's run stops, a minute on.
+    fn run_ends(&self) {
+        self.minutes(1);
+        let run = RunId("run-1".into());
+        self.hub.stop(&name("utsikt"), &run).unwrap();
+    }
+}
+
+#[test]
+fn a_check_whose_session_ended_before_it_was_taken_is_told_at_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.run_ends();
+    utsikt.check();
+    let told =
+        format!("utsikt, on Ludwig's check {ping}: its session ended before it took the check.");
+    assert_eq!(utsikt.told_coordinator(), std::slice::from_ref(&told));
+    assert_eq!(utsikt.open_checks(), 0);
+    utsikt.minutes(10);
+    utsikt.check();
+    assert_eq!(utsikt.told_coordinator(), [told], "once");
+}
+
+#[test]
+fn a_session_that_ends_while_a_follow_up_waits_is_told_at_once() {
+    let (utsikt, ping) = pinged();
+    utsikt.replies(ping, "working");
+    utsikt.check();
+    utsikt.follow_up();
+    utsikt.run_ends();
+    utsikt.check();
+    let told = format!(
+        "utsikt, on Ludwig's check {ping}: it says working, but no issue of it is doing; its \
+         session ended before it replied to Ludwig's follow-up."
+    );
+    assert_eq!(utsikt.told_coordinator(), [told]);
+    assert_eq!(utsikt.open_checks(), 0);
+}

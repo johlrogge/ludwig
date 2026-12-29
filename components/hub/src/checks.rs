@@ -381,6 +381,8 @@ pub struct Stands {
 /// How a reply to a check doesn't fit the deck.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Misfit {
+    /// Its session ended before it took the check.
+    NotTaken,
     /// It took the check, and gave no reply in time.
     NoReply,
     /// It is none of the words.
@@ -442,6 +444,8 @@ pub enum Unmade {
     Asked,
     /// The session that the check was for ended before Ludwig could ask.
     Ended,
+    /// It ended before it replied to Ludwig's follow-up.
+    EndedAsked,
 }
 
 /// What the run that the check was for did since.
@@ -453,8 +457,9 @@ pub enum Run {
 
 /// What to do with a check, from what the repo replied, to the follow-up or else to the
 /// check, held against what stands now. A reply is waited for [`ANSWER`], first to the
-/// check and then to the follow-up. A check that wasn't taken in time is settled: it is not
-/// responding, which the coordinator hears of. A session that ended gets no follow-up.
+/// check and then to the follow-up, while the run that it was for runs. A check that wasn't
+/// taken in time while it runs is settled: it is not responding, which the coordinator hears
+/// of. A session that ended gets no follow-up, and the coordinator hears of it at once.
 pub fn reply_step(
     ping: &bus::Ping,
     stands: &Stands,
@@ -464,10 +469,11 @@ pub fn reply_step(
     let due = |at| now - at >= ANSWER;
     match &ping.follow_up {
         None => {
-            let misfit = match (&ping.reply, ping.taken_by, due(ping.at)) {
-                (None, _, false) => return None,
+            let misfit = match (&ping.reply, ping.taken_by, due(ping.at), run) {
+                (None, None, _, Run::Ended) => Some(Misfit::NotTaken),
+                (None, _, false, Run::Runs) => return None,
                 // Not responding, which the coordinator hears of.
-                (None, None, true) => None,
+                (None, None, true, Run::Runs) => None,
                 (said, ..) => misfit(said.as_ref(), stands, Asked::Not),
             };
             Some(match (misfit, run) {
@@ -477,14 +483,23 @@ pub fn reply_step(
             })
         }
         Some(follow_up) => {
-            if follow_up.reply.is_none() && !due(follow_up.at) {
-                return None;
-            }
-            let said = follow_up.reply.as_ref().or(ping.reply.as_ref());
-            Some(match misfit(said, stands, Asked::Again) {
-                None => ReplyStep::Settle,
-                Some(misfit) => ReplyStep::Tell(misfit, Unmade::Asked),
-            })
+            let replied = &follow_up.reply;
+            let said = replied.as_ref().or(ping.reply.as_ref());
+            Some(
+                match (
+                    misfit(said, stands, Asked::Again),
+                    replied,
+                    due(follow_up.at),
+                    run,
+                ) {
+                    (_, None, false, Run::Runs) => return None,
+                    (None, ..) => ReplyStep::Settle,
+                    (Some(misfit), None, _, Run::Ended) => {
+                        ReplyStep::Tell(misfit, Unmade::EndedAsked)
+                    }
+                    (Some(misfit), ..) => ReplyStep::Tell(misfit, Unmade::Asked),
+                },
+            )
         }
     }
 }
@@ -515,6 +530,7 @@ fn joined<T: Display>(items: &[T]) -> String {
 // newtype: the text of a message, as for the other tellings here
 pub fn follow_up(ping: MessageId, misfit: &Misfit, id: MessageId) -> String {
     let what = match misfit {
+        Misfit::NotTaken => "You didn't take it.".to_owned(),
         Misfit::NoReply => "You took it, but didn't reply.".to_owned(),
         Misfit::Unknown(word) => format!(
             "Ludwig doesn't know `{word}`: the reply is one word, working, blocked or idle."
@@ -557,25 +573,36 @@ pub fn follow_up(ping: MessageId, misfit: &Misfit, id: MessageId) -> String {
 // newtype: the text of a message, as for the other tellings here
 pub fn misfit_told(repo: &RepoName, ping: MessageId, misfit: &Misfit, unmade: Unmade) -> String {
     let what = match misfit {
-        Misfit::NoReply => "it took it, but gave no reply".to_owned(),
-        Misfit::Unknown(word) => format!("it replied `{word}`, none of working, blocked or idle"),
-        Misfit::NotDoing => "it says working, but no issue of it is doing".to_owned(),
-        Misfit::NotBlocked => "it says blocked, but no block of it stands".to_owned(),
-        Misfit::WaitsOnUnknown => "it says blocked, and Ludwig doesn't know what on".to_owned(),
+        Misfit::NotTaken => None,
+        Misfit::NoReply => Some("it took it, but gave no reply".to_owned()),
+        Misfit::Unknown(word) => Some(format!(
+            "it replied `{word}`, none of working, blocked or idle"
+        )),
+        Misfit::NotDoing => Some("it says working, but no issue of it is doing".to_owned()),
+        Misfit::NotBlocked => Some("it says blocked, but no block of it stands".to_owned()),
+        Misfit::WaitsOnUnknown => {
+            Some("it says blocked, and Ludwig doesn't know what on".to_owned())
+        }
         Misfit::NotIdle(stands) => {
             let busy = stands.busy(
                 "a block stands",
                 |doing| format!("{doing} doing"),
                 |owes| format!("messages {owes} wait for it"),
             );
-            format!("it says idle, but {}", busy.join("; "))
+            Some(format!("it says idle, but {}", busy.join("; ")))
         }
     };
-    let unmade = match unmade {
-        Unmade::Asked => "it didn't make that true when Ludwig asked it again",
-        Unmade::Ended => "its session ended before Ludwig could ask again",
+    let unmade = match (misfit, unmade) {
+        (Misfit::NotTaken, _) => "its session ended before it took the check",
+        (_, Unmade::Asked) => "it didn't make that true when Ludwig asked it again",
+        (_, Unmade::Ended) => "its session ended before Ludwig could ask again",
+        (_, Unmade::EndedAsked) => "its session ended before it replied to Ludwig's follow-up",
     };
-    format!("{repo}, on Ludwig's check {ping}: {what}; {unmade}.")
+    let told = [what, Some(unmade.to_owned())].into_iter().flatten();
+    format!(
+        "{repo}, on Ludwig's check {ping}: {}.",
+        told.collect::<Vec<_>>().join("; ")
+    )
 }
 
 /// What the coordinator is told when a repo is not responding.
